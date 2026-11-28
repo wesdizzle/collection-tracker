@@ -567,15 +567,44 @@ function parseVgpProductToRetailItem(
   };
 }
 
-/**
- * Fetches newest game pre-orders & recent physical releases from VideoGamesPlus
- * via `/collections/pre-orders/products.json` with fallback to `/collections/all/products.json`.
- */
-export async function fetchVgpNewPreOrders(
+const RETAIL_USER_AGENT = 'CollectionTracker/2.0 (RetailCatalogSync)';
+
+async function fetchRetailResponse(
+  fetchFn: typeof fetch,
+  url: string,
+  timeoutMs = 15000,
+): Promise<Response> {
+  const attempt = () =>
+    fetchFn(url, {
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': RETAIL_USER_AGENT,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+  try {
+    const res = await attempt();
+    if (res.ok || (res.status !== 429 && res.status < 500)) {
+      return res;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    return await attempt();
+  } catch (err) {
+    await new Promise((r) => setTimeout(r, 50));
+    try {
+      return await attempt();
+    } catch {
+      throw err;
+    }
+  }
+}
+
+async function fetchVgpNewPreOrdersWithStatus(
   fetchFn: typeof fetch = fetch,
   maxPages = 2,
   cadToUsdRate = DEFAULT_CAD_TO_USD_RATE,
-): Promise<RetailDealItem[]> {
+): Promise<{ items: RetailDealItem[]; complete: boolean }> {
   const items: RetailDealItem[] = [];
   const todayIso = new Date().toISOString().slice(0, 10);
   const collectionBases = [
@@ -584,6 +613,7 @@ export async function fetchVgpNewPreOrders(
   ];
 
   let lastErrorStatus = '';
+  let complete = true;
   for (let cIdx = 0; cIdx < collectionBases.length; cIdx++) {
     const baseUrl = collectionBases[cIdx];
     const collected: RetailDealItem[] = [];
@@ -591,13 +621,19 @@ export async function fetchVgpNewPreOrders(
 
     for (let page = 1; page <= maxPages; page++) {
       const url = `${baseUrl}?limit=250&page=${page}`;
-      const res = await fetchFn(url, {
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': 'CollectionTracker/1.0',
-        },
-        signal: AbortSignal.timeout(15000),
-      });
+      let res: Response;
+      try {
+        res = await fetchRetailResponse(fetchFn, url);
+      } catch (err) {
+        lastErrorStatus = err instanceof Error ? err.message : String(err);
+        if (page === 1) {
+          collectionFailedOnPage1 = true;
+          break;
+        }
+        console.warn(`[RetailPreOrderSync] VGP page ${page} warning:`, err);
+        complete = false;
+        break;
+      }
 
       if (!res.ok) {
         lastErrorStatus = `${res.status}: ${res.statusText}`;
@@ -605,13 +641,30 @@ export async function fetchVgpNewPreOrders(
           collectionFailedOnPage1 = true;
           break;
         }
-        throw new Error(
-          `VGP Pre-Order API request failed with status ${lastErrorStatus}`,
+        console.warn(
+          `[RetailPreOrderSync] VGP Pre-Order API page ${page} returned status ${lastErrorStatus}`,
         );
+        complete = false;
+        break;
       }
 
-      const data = (await res.json()) as { products?: VgpShopifyProduct[] };
-      const products = data.products || [];
+      let products: VgpShopifyProduct[];
+      try {
+        const data = (await res.json()) as { products?: VgpShopifyProduct[] };
+        products = data.products || [];
+      } catch (err) {
+        lastErrorStatus = err instanceof Error ? err.message : String(err);
+        if (page === 1) {
+          collectionFailedOnPage1 = true;
+          break;
+        }
+        console.warn(
+          `[RetailPreOrderSync] VGP page ${page} JSON warning:`,
+          err,
+        );
+        complete = false;
+        break;
+      }
       if (products.length === 0) break;
 
       for (const prod of products) {
@@ -648,39 +701,64 @@ export async function fetchVgpNewPreOrders(
     }
   }
 
-  return items;
+  return { items, complete };
 }
 
 /**
- * Fetches active in-stock video game deals from VideoGamesPlus (videogamesplus.ca)
- * via their public Shopify JSON endpoint (/collections/sales/products.json).
- * Converts CAD prices to USD using cadToUsdRate.
+ * Fetches newest game pre-orders & recent physical releases from VideoGamesPlus
+ * via `/collections/pre-orders/products.json` with fallback to `/collections/all/products.json`.
  */
-export async function fetchVgpDeals(
+export async function fetchVgpNewPreOrders(
+  fetchFn: typeof fetch = fetch,
+  maxPages = 2,
+  cadToUsdRate = DEFAULT_CAD_TO_USD_RATE,
+): Promise<RetailDealItem[]> {
+  const { items } = await fetchVgpNewPreOrdersWithStatus(
+    fetchFn,
+    maxPages,
+    cadToUsdRate,
+  );
+  return items;
+}
+
+async function fetchVgpDealsWithStatus(
   fetchFn: typeof fetch = fetch,
   maxPages = 6,
   cadToUsdRate = DEFAULT_CAD_TO_USD_RATE,
-): Promise<RetailDealItem[]> {
+): Promise<{ items: RetailDealItem[]; complete: boolean }> {
   const deals: RetailDealItem[] = [];
+  let complete = true;
 
   for (let page = 1; page <= maxPages; page++) {
     const url = `https://videogamesplus.ca/collections/sales/products.json?limit=250&page=${page}`;
-    const res = await fetchFn(url, {
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'CollectionTracker/1.0',
-      },
-      signal: AbortSignal.timeout(15000),
-    });
-
-    if (!res.ok) {
-      throw new Error(
-        `VGP API request failed with status ${res.status}: ${res.statusText}`,
-      );
+    let res: Response;
+    try {
+      res = await fetchRetailResponse(fetchFn, url);
+    } catch (err) {
+      if (page === 1) throw err;
+      console.warn(`[RetailSync] VGP page ${page} fetch warning:`, err);
+      complete = false;
+      break;
     }
 
-    const data = (await res.json()) as { products?: VgpShopifyProduct[] };
-    const products = data.products || [];
+    if (!res.ok) {
+      const msg = `VGP API request failed with status ${res.status}: ${res.statusText}`;
+      if (page === 1) throw new Error(msg);
+      console.warn(`[RetailSync] ${msg} (salvaging ${deals.length} items)`);
+      complete = false;
+      break;
+    }
+
+    let products: VgpShopifyProduct[];
+    try {
+      const data = (await res.json()) as { products?: VgpShopifyProduct[] };
+      products = data.products || [];
+    } catch (err) {
+      if (page === 1) throw err;
+      console.warn(`[RetailSync] VGP page ${page} JSON warning:`, err);
+      complete = false;
+      break;
+    }
     if (products.length === 0) break;
 
     for (const prod of products) {
@@ -694,33 +772,41 @@ export async function fetchVgpDeals(
     if (products.length < 250) break;
   }
 
-  return deals;
+  return { items: deals, complete };
 }
 
 /**
- * Fetches in-stock amiibo & toys-to-life from VideoGamesPlus (videogamesplus.ca)
- * via their /collections/amiibo-collection/products.json endpoint and Shopify
- * predictive search (/search/suggest.json?q=amiibo).
- * Captures both on-sale and regular-price in-stock items in 2 subrequests.
+ * Fetches active in-stock video game deals from VideoGamesPlus (videogamesplus.ca)
+ * via their public Shopify JSON endpoint (/collections/sales/products.json).
+ * Converts CAD prices to USD using cadToUsdRate.
  */
-export async function fetchVgpAmiiboStock(
+export async function fetchVgpDeals(
   fetchFn: typeof fetch = fetch,
+  maxPages = 6,
   cadToUsdRate = DEFAULT_CAD_TO_USD_RATE,
 ): Promise<RetailDealItem[]> {
+  const { items } = await fetchVgpDealsWithStatus(
+    fetchFn,
+    maxPages,
+    cadToUsdRate,
+  );
+  return items;
+}
+
+async function fetchVgpAmiiboStockWithStatus(
+  fetchFn: typeof fetch = fetch,
+  cadToUsdRate = DEFAULT_CAD_TO_USD_RATE,
+): Promise<{ items: RetailDealItem[]; complete: boolean }> {
   const byUrl = new Map<string, RetailDealItem>();
+  let primaryOk = false;
 
   // 1. Primary amiibo-collection JSON feed
   try {
     const colUrl =
       'https://videogamesplus.ca/collections/amiibo-collection/products.json?limit=250&page=1';
-    const res = await fetchFn(colUrl, {
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'CollectionTracker/1.0',
-      },
-      signal: AbortSignal.timeout(15000),
-    });
+    const res = await fetchRetailResponse(fetchFn, colUrl);
     if (res.ok) {
+      primaryOk = true;
       const data = (await res.json()) as { products?: VgpShopifyProduct[] };
       for (const prod of data.products || []) {
         const tagStr = Array.isArray(prod.tags) ? prod.tags.join(' ') : '';
@@ -747,17 +833,13 @@ export async function fetchVgpAmiiboStock(
   }
 
   // 2. Predictive search endpoint to capture wave-specific amiibo sub-collections
+  let suggestOk = false;
   try {
     const suggestUrl =
       'https://videogamesplus.ca/search/suggest.json?q=amiibo&resources[type]=product&resources[limit]=250&resources[options][unavailable_products]=hide';
-    const res = await fetchFn(suggestUrl, {
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'CollectionTracker/1.0',
-      },
-      signal: AbortSignal.timeout(15000),
-    });
+    const res = await fetchRetailResponse(fetchFn, suggestUrl);
     if (res.ok) {
+      suggestOk = true;
       const data = (await res.json()) as {
         resources?: { results?: { products?: VgpSearchSuggestProduct[] } };
       };
@@ -812,7 +894,24 @@ export async function fetchVgpAmiiboStock(
     // Non-fatal if suggest endpoint fails
   }
 
-  return Array.from(byUrl.values());
+  return {
+    items: Array.from(byUrl.values()),
+    complete: primaryOk && suggestOk,
+  };
+}
+
+/**
+ * Fetches in-stock amiibo & toys-to-life from VideoGamesPlus (videogamesplus.ca)
+ * via their /collections/amiibo-collection/products.json endpoint and Shopify
+ * predictive search (/search/suggest.json?q=amiibo).
+ * Captures both on-sale and regular-price in-stock items in 2 subrequests.
+ */
+export async function fetchVgpAmiiboStock(
+  fetchFn: typeof fetch = fetch,
+  cadToUsdRate = DEFAULT_CAD_TO_USD_RATE,
+): Promise<RetailDealItem[]> {
+  const { items } = await fetchVgpAmiiboStockWithStatus(fetchFn, cadToUsdRate);
+  return items;
 }
 
 interface PnpWooProduct {
@@ -897,32 +996,33 @@ function parsePnpProductToRetailItem(
   };
 }
 
-/**
- * Fetches active & announced game pre-orders from PNP Games (category 13767 PREORDER).
- * Extracts estimated release/ship dates from product descriptions when present.
- */
-export async function fetchPnpPreOrders(
+async function fetchPnpPreOrdersWithStatus(
   fetchFn: typeof fetch = fetch,
   maxPages = 4,
   cadToUsdRate = DEFAULT_CAD_TO_USD_RATE,
-): Promise<RetailDealItem[]> {
+): Promise<{ items: RetailDealItem[]; complete: boolean }> {
   const items: RetailDealItem[] = [];
   let totalPages = maxPages;
+  let complete = true;
 
   for (let page = 1; page <= totalPages && page <= maxPages; page++) {
     const url = `https://pnpgamesonline.com/wp-json/wc/store/v1/products?category=13767&per_page=100&page=${page}`;
-    const res = await fetchFn(url, {
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'CollectionTracker/1.0',
-      },
-      signal: AbortSignal.timeout(15000),
-    });
+    let res: Response;
+    try {
+      res = await fetchRetailResponse(fetchFn, url);
+    } catch (err) {
+      if (page === 1) throw err;
+      console.warn(`[RetailPreOrderSync] PNP page ${page} warning:`, err);
+      complete = false;
+      break;
+    }
 
     if (!res.ok) {
-      throw new Error(
-        `PNP Games Pre-Order API request failed with status ${res.status}: ${res.statusText}`,
-      );
+      const msg = `PNP Games Pre-Order API request failed with status ${res.status}: ${res.statusText}`;
+      if (page === 1) throw new Error(msg);
+      console.warn(`[RetailPreOrderSync] ${msg}`);
+      complete = false;
+      break;
     }
 
     const headerTotalPages = res.headers?.get?.('x-wp-totalpages');
@@ -933,7 +1033,15 @@ export async function fetchPnpPreOrders(
       }
     }
 
-    const products = (await res.json()) as PnpWooProduct[];
+    let products: PnpWooProduct[];
+    try {
+      products = (await res.json()) as PnpWooProduct[];
+    } catch (err) {
+      if (page === 1) throw err;
+      console.warn(`[RetailPreOrderSync] PNP page ${page} JSON warning:`, err);
+      complete = false;
+      break;
+    }
     if (!Array.isArray(products) || products.length === 0) break;
 
     for (const prod of products) {
@@ -952,37 +1060,53 @@ export async function fetchPnpPreOrders(
     if (products.length < 100) break;
   }
 
-  return items;
+  return { items, complete };
 }
 
 /**
- * Fetches active in-stock new video game deals from PNP Games (pnpgamesonline.com)
- * via their public WooCommerce Store API v1.
- * Category 38368 = "ALL NEW SOFTWARE".
- * Converts CAD prices to USD using cadToUsdRate.
+ * Fetches active & announced game pre-orders from PNP Games (category 13767 PREORDER).
+ * Extracts estimated release/ship dates from product descriptions when present.
  */
-export async function fetchPnpDeals(
+export async function fetchPnpPreOrders(
+  fetchFn: typeof fetch = fetch,
+  maxPages = 4,
+  cadToUsdRate = DEFAULT_CAD_TO_USD_RATE,
+): Promise<RetailDealItem[]> {
+  const { items } = await fetchPnpPreOrdersWithStatus(
+    fetchFn,
+    maxPages,
+    cadToUsdRate,
+  );
+  return items;
+}
+
+async function fetchPnpDealsWithStatus(
   fetchFn: typeof fetch = fetch,
   maxPages = 8,
   cadToUsdRate = DEFAULT_CAD_TO_USD_RATE,
-): Promise<RetailDealItem[]> {
+): Promise<{ items: RetailDealItem[]; complete: boolean }> {
   const deals: RetailDealItem[] = [];
   let totalPages = maxPages;
+  let complete = true;
 
   for (let page = 1; page <= totalPages && page <= maxPages; page++) {
     const url = `https://pnpgamesonline.com/wp-json/wc/store/v1/products?on_sale=true&stock_status=instock&category=38368&per_page=100&page=${page}`;
-    const res = await fetchFn(url, {
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'CollectionTracker/1.0',
-      },
-      signal: AbortSignal.timeout(15000),
-    });
+    let res: Response;
+    try {
+      res = await fetchRetailResponse(fetchFn, url);
+    } catch (err) {
+      if (page === 1) throw err;
+      console.warn(`[RetailSync] PNP Games page ${page} warning:`, err);
+      complete = false;
+      break;
+    }
 
     if (!res.ok) {
-      throw new Error(
-        `PNP Games API request failed with status ${res.status}: ${res.statusText}`,
-      );
+      const msg = `PNP Games API request failed with status ${res.status}: ${res.statusText}`;
+      if (page === 1) throw new Error(msg);
+      console.warn(`[RetailSync] ${msg} (salvaging ${deals.length} items)`);
+      complete = false;
+      break;
     }
 
     const headerTotalPages = res.headers?.get?.('x-wp-totalpages');
@@ -993,7 +1117,15 @@ export async function fetchPnpDeals(
       }
     }
 
-    const products = (await res.json()) as PnpWooProduct[];
+    let products: PnpWooProduct[];
+    try {
+      products = (await res.json()) as PnpWooProduct[];
+    } catch (err) {
+      if (page === 1) throw err;
+      console.warn(`[RetailSync] PNP Games page ${page} JSON warning:`, err);
+      complete = false;
+      break;
+    }
     if (!Array.isArray(products) || products.length === 0) break;
 
     for (const prod of products) {
@@ -1007,37 +1139,55 @@ export async function fetchPnpDeals(
     if (products.length < 100) break;
   }
 
-  return deals;
+  return { items: deals, complete };
 }
 
 /**
- * Fetches active in-stock NEW amiibo from PNP Games (pnpgamesonline.com)
+ * Fetches active in-stock new video game deals from PNP Games (pnpgamesonline.com)
  * via their public WooCommerce Store API v1.
- * Category 6779 = "NEW - AMIIBO".
- * Captures both on-sale and regular-price in-stock items.
+ * Category 38368 = "ALL NEW SOFTWARE".
+ * Converts CAD prices to USD using cadToUsdRate.
  */
-export async function fetchPnpAmiiboStock(
+export async function fetchPnpDeals(
+  fetchFn: typeof fetch = fetch,
+  maxPages = 8,
+  cadToUsdRate = DEFAULT_CAD_TO_USD_RATE,
+): Promise<RetailDealItem[]> {
+  const { items } = await fetchPnpDealsWithStatus(
+    fetchFn,
+    maxPages,
+    cadToUsdRate,
+  );
+  return items;
+}
+
+async function fetchPnpAmiiboStockWithStatus(
   fetchFn: typeof fetch = fetch,
   maxPages = 2,
   cadToUsdRate = DEFAULT_CAD_TO_USD_RATE,
-): Promise<RetailDealItem[]> {
+): Promise<{ items: RetailDealItem[]; complete: boolean }> {
   const items: RetailDealItem[] = [];
   let totalPages = maxPages;
+  let complete = true;
 
   for (let page = 1; page <= totalPages && page <= maxPages; page++) {
     const url = `https://pnpgamesonline.com/wp-json/wc/store/v1/products?stock_status=instock&category=6779&per_page=100&page=${page}`;
-    const res = await fetchFn(url, {
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'CollectionTracker/1.0',
-      },
-      signal: AbortSignal.timeout(15000),
-    });
+    let res: Response;
+    try {
+      res = await fetchRetailResponse(fetchFn, url);
+    } catch (err) {
+      if (page === 1) throw err;
+      console.warn(`[RetailSync] PNP Games Amiibo page ${page} warning:`, err);
+      complete = false;
+      break;
+    }
 
     if (!res.ok) {
-      throw new Error(
-        `PNP Games Amiibo API request failed with status ${res.status}: ${res.statusText}`,
-      );
+      const msg = `PNP Games Amiibo API request failed with status ${res.status}: ${res.statusText}`;
+      if (page === 1) throw new Error(msg);
+      console.warn(`[RetailSync] ${msg}`);
+      complete = false;
+      break;
     }
 
     const headerTotalPages = res.headers?.get?.('x-wp-totalpages');
@@ -1048,7 +1198,18 @@ export async function fetchPnpAmiiboStock(
       }
     }
 
-    const products = (await res.json()) as PnpWooProduct[];
+    let products: PnpWooProduct[];
+    try {
+      products = (await res.json()) as PnpWooProduct[];
+    } catch (err) {
+      if (page === 1) throw err;
+      console.warn(
+        `[RetailSync] PNP Games Amiibo page ${page} JSON warning:`,
+        err,
+      );
+      complete = false;
+      break;
+    }
     if (!Array.isArray(products) || products.length === 0) break;
 
     for (const prod of products) {
@@ -1073,6 +1234,25 @@ export async function fetchPnpAmiiboStock(
     if (products.length < 100) break;
   }
 
+  return { items, complete };
+}
+
+/**
+ * Fetches active in-stock NEW amiibo from PNP Games (pnpgamesonline.com)
+ * via their public WooCommerce Store API v1.
+ * Category 6779 = "NEW - AMIIBO".
+ * Captures both on-sale and regular-price in-stock items.
+ */
+export async function fetchPnpAmiiboStock(
+  fetchFn: typeof fetch = fetch,
+  maxPages = 2,
+  cadToUsdRate = DEFAULT_CAD_TO_USD_RATE,
+): Promise<RetailDealItem[]> {
+  const { items } = await fetchPnpAmiiboStockWithStatus(
+    fetchFn,
+    maxPages,
+    cadToUsdRate,
+  );
   return items;
 }
 
@@ -1090,37 +1270,47 @@ export async function fetchAllRetailDeals(
 ): Promise<{
   deals: RetailDealItem[];
   sources: { vgp: number; pnp: number };
+  sourceStatus: {
+    vgpOk: boolean;
+    pnpOk: boolean;
+    vgpToysOk: boolean;
+    pnpToysOk: boolean;
+  };
   cadToUsdRate: number;
 }> {
   const fetchFn = options.fetchFn || fetch;
   const includeToys = options.includeToys ?? true;
   const cadToUsdRate = await fetchCadToUsdRate(fetchFn);
 
-  const [vgpDeals, vgpAmiibo, pnpDeals, pnpAmiibo] = await Promise.all([
-    fetchVgpDeals(fetchFn, options.maxVgpPages ?? 6, cadToUsdRate).catch(
-      (err) => {
-        console.warn('[RetailSync] VGP fetch warning:', err);
-        return [] as RetailDealItem[];
-      },
-    ),
+  const [vgpRes, vgpAmiiboRes, pnpRes, pnpAmiiboRes] = await Promise.all([
+    fetchVgpDealsWithStatus(
+      fetchFn,
+      options.maxVgpPages ?? 6,
+      cadToUsdRate,
+    ).catch((err) => {
+      console.warn('[RetailSync] VGP fetch warning:', err);
+      return { items: [] as RetailDealItem[], complete: false };
+    }),
     includeToys
-      ? fetchVgpAmiiboStock(fetchFn, cadToUsdRate).catch((err) => {
+      ? fetchVgpAmiiboStockWithStatus(fetchFn, cadToUsdRate).catch((err) => {
           console.warn('[RetailSync] VGP Amiibo fetch warning:', err);
-          return [] as RetailDealItem[];
+          return { items: [] as RetailDealItem[], complete: false };
         })
-      : Promise.resolve([] as RetailDealItem[]),
-    fetchPnpDeals(fetchFn, options.maxPnpPages ?? 8, cadToUsdRate).catch(
-      (err) => {
-        console.warn('[RetailSync] PNP Games fetch warning:', err);
-        return [] as RetailDealItem[];
-      },
-    ),
+      : Promise.resolve({ items: [] as RetailDealItem[], complete: true }),
+    fetchPnpDealsWithStatus(
+      fetchFn,
+      options.maxPnpPages ?? 8,
+      cadToUsdRate,
+    ).catch((err) => {
+      console.warn('[RetailSync] PNP Games fetch warning:', err);
+      return { items: [] as RetailDealItem[], complete: false };
+    }),
     includeToys
-      ? fetchPnpAmiiboStock(fetchFn, 2, cadToUsdRate).catch((err) => {
+      ? fetchPnpAmiiboStockWithStatus(fetchFn, 2, cadToUsdRate).catch((err) => {
           console.warn('[RetailSync] PNP Games Amiibo fetch warning:', err);
-          return [] as RetailDealItem[];
+          return { items: [] as RetailDealItem[], complete: false };
         })
-      : Promise.resolve([] as RetailDealItem[]),
+      : Promise.resolve({ items: [] as RetailDealItem[], complete: true }),
   ]);
 
   // Merge and deduplicate VGP and PNP items by URL so on-sale items from sales feeds
@@ -1142,14 +1332,20 @@ export async function fetchAllRetailDeals(
     return Array.from(byKey.values());
   };
 
-  const mergedVgp = mergeByUrl(vgpDeals, vgpAmiibo);
-  const mergedPnp = mergeByUrl(pnpDeals, pnpAmiibo);
+  const mergedVgp = mergeByUrl(vgpRes.items, vgpAmiiboRes.items);
+  const mergedPnp = mergeByUrl(pnpRes.items, pnpAmiiboRes.items);
 
   return {
     deals: [...mergedVgp, ...mergedPnp],
     sources: {
       vgp: mergedVgp.length,
       pnp: mergedPnp.length,
+    },
+    sourceStatus: {
+      vgpOk: vgpRes.complete,
+      pnpOk: pnpRes.complete,
+      vgpToysOk: vgpRes.complete && vgpAmiiboRes.complete,
+      pnpToysOk: pnpRes.complete && pnpAmiiboRes.complete,
     },
     cadToUsdRate,
   };
@@ -1167,31 +1363,40 @@ export async function fetchAllRetailPreOrders(
 ): Promise<{
   preOrders: RetailDealItem[];
   sources: { vgp: number; pnp: number };
+  sourceStatus: { vgpOk: boolean; pnpOk: boolean };
   cadToUsdRate: number;
 }> {
   const fetchFn = options.fetchFn || fetch;
   const cadToUsdRate = await fetchCadToUsdRate(fetchFn);
 
-  const [vgpPreOrders, pnpPreOrders] = await Promise.all([
-    fetchVgpNewPreOrders(fetchFn, options.maxVgpPages ?? 2, cadToUsdRate).catch(
-      (err) => {
-        console.warn('[RetailPreOrderSync] VGP fetch warning:', err);
-        return [] as RetailDealItem[];
-      },
-    ),
-    fetchPnpPreOrders(fetchFn, options.maxPnpPages ?? 4, cadToUsdRate).catch(
-      (err) => {
-        console.warn('[RetailPreOrderSync] PNP Games fetch warning:', err);
-        return [] as RetailDealItem[];
-      },
-    ),
+  const [vgpRes, pnpRes] = await Promise.all([
+    fetchVgpNewPreOrdersWithStatus(
+      fetchFn,
+      options.maxVgpPages ?? 2,
+      cadToUsdRate,
+    ).catch((err) => {
+      console.warn('[RetailPreOrderSync] VGP fetch warning:', err);
+      return { items: [] as RetailDealItem[], complete: false };
+    }),
+    fetchPnpPreOrdersWithStatus(
+      fetchFn,
+      options.maxPnpPages ?? 4,
+      cadToUsdRate,
+    ).catch((err) => {
+      console.warn('[RetailPreOrderSync] PNP Games fetch warning:', err);
+      return { items: [] as RetailDealItem[], complete: false };
+    }),
   ]);
 
   return {
-    preOrders: [...vgpPreOrders, ...pnpPreOrders],
+    preOrders: [...vgpRes.items, ...pnpRes.items],
     sources: {
-      vgp: vgpPreOrders.length,
-      pnp: pnpPreOrders.length,
+      vgp: vgpRes.items.length,
+      pnp: pnpRes.items.length,
+    },
+    sourceStatus: {
+      vgpOk: vgpRes.complete,
+      pnpOk: pnpRes.complete,
     },
     cadToUsdRate,
   };

@@ -1182,6 +1182,9 @@ export function reconcileGameReleasesWithCanonical(
       const isCanonicalUsedOnGameStmt = db.prepare(
         `SELECT 1 FROM game_releases WHERE game_id = ? AND canonical_release_id = ? AND id != ? LIMIT 1`,
       );
+      const isCrcUsedOnGameStmt = db.prepare(
+        `SELECT 1 FROM game_releases WHERE game_id = ? AND UPPER(rom_crc) = UPPER(?) AND id != ? LIMIT 1`,
+      );
 
       for (const gr of unlinkedWithRom) {
         const parentPlatId =
@@ -1225,6 +1228,8 @@ export function reconcileGameReleasesWithCanonical(
         if (
           match &&
           !isCanonicalUsedOnGameStmt.get(gr.game_id, match.id, gr.id) &&
+          (!match.rom_crc ||
+            !isCrcUsedOnGameStmt.get(gr.game_id, match.rom_crc, gr.id)) &&
           reconcileExclusivityGuard.canClaim(grDesc, {
             id: match.id,
             platform_id: match.platform_id,
@@ -1309,13 +1314,14 @@ export function reconcileGameReleasesWithCanonical(
               );
             }
           }
+          const relinkWhereSql = `WHERE id = ${escapeSqlGlobal(gr.id)} AND canonical_release_id IS NULL AND NOT EXISTS (SELECT 1 FROM game_releases gr2 WHERE gr2.game_id = game_releases.game_id AND (gr2.canonical_release_id = (SELECT id FROM canonical_releases WHERE rom_name = ${escapeSqlGlobal(match.rom_name)} AND platform_id = ${match.platform_id} LIMIT 1)${match.rom_crc ? ` OR UPPER(gr2.rom_crc) = UPPER(${escapeSqlGlobal(match.rom_crc)})` : ''}) AND gr2.id != game_releases.id)`;
           if (hasGrDenormPre) {
             relinkSqlStatements.push(
-              `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE rom_name = ${escapeSqlGlobal(match.rom_name)} AND platform_id = ${match.platform_id} LIMIT 1), rom_name = ${escapeSqlGlobal(match.rom_name)}, rom_crc = ${escapeSqlGlobal(match.rom_crc)}, variants = COALESCE(variants, ${escapeSqlGlobal(match.variants)}), also_released_as = COALESCE(also_released_as, ${escapeSqlGlobal(match.also_released_as)}), verified_source = ${escapeSqlGlobal(matchSource)}, serial_code = ${escapeSqlGlobal(match.serial_code)}, canonical_title = ${escapeSqlGlobal(match.raw_title)}, publisher = ${escapeSqlGlobal(match.publisher)} WHERE id = ${escapeSqlGlobal(gr.id)};`,
+              `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE rom_name = ${escapeSqlGlobal(match.rom_name)} AND platform_id = ${match.platform_id} LIMIT 1), rom_name = ${escapeSqlGlobal(match.rom_name)}, rom_crc = ${escapeSqlGlobal(match.rom_crc)}, variants = COALESCE(variants, ${escapeSqlGlobal(match.variants)}), also_released_as = COALESCE(also_released_as, ${escapeSqlGlobal(match.also_released_as)}), verified_source = ${escapeSqlGlobal(matchSource)}, serial_code = ${escapeSqlGlobal(match.serial_code)}, canonical_title = ${escapeSqlGlobal(match.raw_title)}, publisher = ${escapeSqlGlobal(match.publisher)} ${relinkWhereSql};`,
             );
           } else {
             relinkSqlStatements.push(
-              `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE rom_name = ${escapeSqlGlobal(match.rom_name)} AND platform_id = ${match.platform_id} LIMIT 1), rom_name = ${escapeSqlGlobal(match.rom_name)}, rom_crc = ${escapeSqlGlobal(match.rom_crc)}, variants = COALESCE(variants, ${escapeSqlGlobal(match.variants)}), also_released_as = COALESCE(also_released_as, ${escapeSqlGlobal(match.also_released_as)}) WHERE id = ${escapeSqlGlobal(gr.id)};`,
+              `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE rom_name = ${escapeSqlGlobal(match.rom_name)} AND platform_id = ${match.platform_id} LIMIT 1), rom_name = ${escapeSqlGlobal(match.rom_name)}, rom_crc = ${escapeSqlGlobal(match.rom_crc)}, variants = COALESCE(variants, ${escapeSqlGlobal(match.variants)}), also_released_as = COALESCE(also_released_as, ${escapeSqlGlobal(match.also_released_as)}) ${relinkWhereSql};`,
             );
           }
         }

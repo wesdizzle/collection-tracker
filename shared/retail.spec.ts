@@ -1116,5 +1116,111 @@ describe('Retail Deals & Stock Client (VGP, PNP Games)', () => {
         ),
       ).toBeNull();
     });
+
+    it('retries transient 503 responses once, salvages page-1 items on page-2 failure, and surfaces accurate sourceStatus flags', async () => {
+      let salesCalls = 0;
+      const p1Products = Array.from({ length: 250 }, (_, idx) => ({
+        id: 5000 + idx,
+        title: `Sale Game ${idx} - Nintendo Switch`,
+        handle: `sale-game-${idx}`,
+        product_type: 'Nintendo Switch',
+        variants: [
+          {
+            id: 6000 + idx,
+            price: '19.99',
+            compare_at_price: '39.99',
+            available: true,
+          },
+        ],
+      }));
+
+      const retryAndSalvageFetch = vi.fn().mockImplementation((url: string) => {
+        if (url.includes('open.er-api.com')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ rates: { USD: 0.75 } }),
+          });
+        }
+        if (url.includes('videogamesplus.ca/collections/sales/products.json')) {
+          salesCalls++;
+          if (url.includes('page=1')) {
+            if (salesCalls === 1) {
+              return Promise.resolve({
+                ok: false,
+                status: 503,
+                statusText: 'Service Unavailable',
+              });
+            }
+            return Promise.resolve({
+              ok: true,
+              json: () => Promise.resolve({ products: p1Products }),
+            });
+          }
+          // Page 2 persistently fails 503 (even after 1 retry)
+          return Promise.resolve({
+            ok: false,
+            status: 503,
+            statusText: 'Service Unavailable',
+          });
+        }
+        if (url.includes('videogamesplus.ca')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ products: [] }),
+          });
+        }
+        if (url.includes('pnpgamesonline.com')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve([]),
+          });
+        }
+        return Promise.resolve({
+          ok: false,
+          status: 404,
+          statusText: 'Not Found',
+        });
+      });
+
+      const partialRes = await fetchAllRetailDeals({
+        fetchFn: retryAndSalvageFetch as unknown as typeof fetch,
+        maxVgpPages: 2,
+        maxPnpPages: 1,
+        includeToys: false,
+      });
+      expect(partialRes.sources.vgp).toBe(250);
+      expect(partialRes.sourceStatus.vgpOk).toBe(false);
+      expect(partialRes.sourceStatus.pnpOk).toBe(true);
+
+      const page1FailFetch = vi.fn().mockImplementation((url: string) => {
+        if (url.includes('open.er-api.com')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ rates: { USD: 0.75 } }),
+          });
+        }
+        if (url.includes('videogamesplus.ca')) {
+          return Promise.resolve({
+            ok: false,
+            status: 503,
+            statusText: 'Service Unavailable',
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve([]),
+        });
+      });
+      const failedPreOrders = await fetchAllRetailPreOrders({
+        fetchFn: page1FailFetch as unknown as typeof fetch,
+        maxVgpPages: 1,
+        maxPnpPages: 1,
+      });
+      expect(failedPreOrders.sources.vgp).toBe(0);
+      expect(failedPreOrders.sourceStatus).toEqual({
+        vgpOk: false,
+        pnpOk: true,
+      });
+    });
   });
 });

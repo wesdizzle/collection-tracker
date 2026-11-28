@@ -90,9 +90,18 @@ export function hydrateCanonicalReleasesFromSnapshotFile(
   try {
     db.pragma('foreign_keys = OFF');
     const tx = db.transaction(() => {
+      const validColumns = new Set(
+        (
+          db.pragma('table_info("canonical_releases")') as Array<{
+            name: string;
+          }>
+        ).map((c) => c.name),
+      );
       db.prepare('DELETE FROM "canonical_releases"').run();
       if (rows.length === 0) return;
-      const columns = Object.keys(rows[0]).filter((c) => SAFE_IDENT_RE.test(c));
+      const columns = Object.keys(rows[0]).filter(
+        (c) => SAFE_IDENT_RE.test(c) && validColumns.has(c),
+      );
       const colList = columns.map((c) => `"${c}"`).join(', ');
       const placeholders = columns.map(() => '?').join(', ');
       const insertStmt = db.prepare(
@@ -131,6 +140,11 @@ export function hydrateTableFromChunkFiles(
     db.pragma('temp_store = MEMORY');
 
     const tx = db.transaction(() => {
+      const validColumns = new Set(
+        (
+          db.pragma(`table_info("${tableName}")`) as Array<{ name: string }>
+        ).map((c) => c.name),
+      );
       db.prepare(`DELETE FROM "${tableName}"`).run();
       let cachedSignature = '';
       let cachedColumns: string[] = [];
@@ -143,8 +157,8 @@ export function hydrateTableFromChunkFiles(
         const rows = Array.isArray(parsed) ? parsed : parsed?.rows;
         if (!Array.isArray(rows) || rows.length === 0) continue;
 
-        const columns = Object.keys(rows[0]).filter((c) =>
-          SAFE_IDENT_RE.test(c),
+        const columns = Object.keys(rows[0]).filter(
+          (c) => SAFE_IDENT_RE.test(c) && validColumns.has(c),
         );
         if (columns.length === 0) continue;
 

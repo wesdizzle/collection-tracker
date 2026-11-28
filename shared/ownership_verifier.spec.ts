@@ -153,9 +153,9 @@ describe('Isomorphic Ownership Verifier & SKU Reconciler', () => {
   ];
 
   describe('getScannedPlatformIds', () => {
-    it('should map NES (13) and Famicom (53) symmetrically', () => {
-      expect(getScannedPlatformIds(13)).toEqual([13, 53]);
-      expect(getScannedPlatformIds(53)).toEqual([13, 53]);
+    it('should return only the unified platform ID without retired legacy sub-platform aliases', () => {
+      expect(getScannedPlatformIds(13)).toEqual([13]);
+      expect(getScannedPlatformIds(23)).toEqual([23]);
       expect(getScannedPlatformIds(24)).toEqual([24]);
     });
 

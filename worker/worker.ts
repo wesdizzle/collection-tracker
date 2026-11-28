@@ -97,6 +97,7 @@ import {
   findCanonicalBundle,
   findUpgradeableCoarseRelease,
   getCanonicalSourcePriority,
+  hasSamePhysicalRomCrc,
   isCoarseExistenceRelease,
   isCoarseExistenceSource,
   isCoarseReleaseSubsumedByExisting,
@@ -105,6 +106,7 @@ import {
   isRedundantNullCrcReleaseForExisting,
   isStorefrontExistenceSource,
   isVariantRedundantWithTitleOrMedia,
+  mergeCanonicalRegions,
   normalizeSerialTokens,
   regionsOverlap,
   serialCodesOverlap,
@@ -4003,14 +4005,20 @@ async function attachReleasesToExistingCatalogGame(
       if (rel.canonicalReleaseId != null) {
         usedCanon.add(rel.canonicalReleaseId);
       }
-      if (relCrc) existingCrcs.add(relCrc);
+      const nextTargetCrc =
+        !relCrc ||
+        !existingCrcs.has(relCrc) ||
+        (upgradeTarget.rom_crc || '').trim().toUpperCase() === relCrc
+          ? (rel.romCrc ?? null)
+          : null;
+      if (nextTargetCrc) existingCrcs.add(nextTargetCrc.trim().toUpperCase());
       upgradeTarget.canonical_release_id =
         rel.canonicalReleaseId ?? upgradeTarget.canonical_release_id;
       upgradeTarget.verified_source =
         rel.verifiedSource ?? upgradeTarget.verified_source ?? null;
       upgradeTarget.variants = upgradedVariants;
       upgradeTarget.rom_name = rel.romName ?? upgradeTarget.rom_name ?? null;
-      upgradeTarget.rom_crc = rel.romCrc ?? upgradeTarget.rom_crc ?? null;
+      upgradeTarget.rom_crc = upgradeTarget.rom_crc ?? nextTargetCrc;
       upgradeTarget.serial_code =
         rel.serialCode ?? upgradeTarget.serial_code ?? null;
       stmts.push(
@@ -4020,7 +4028,17 @@ async function attachReleasesToExistingCatalogGame(
                verified_source = ?,
                variants = ?,
                rom_name = COALESCE(rom_name, ?),
-               rom_crc = COALESCE(rom_crc, ?),
+               rom_crc = CASE
+                 WHEN rom_crc IS NOT NULL THEN rom_crc
+                 WHEN ? IS NOT NULL AND ? != ''
+                   AND NOT EXISTS (
+                     SELECT 1 FROM game_releases gr3
+                     WHERE gr3.game_id = game_releases.game_id
+                       AND UPPER(gr3.rom_crc) = UPPER(?)
+                       AND gr3.id != game_releases.id
+                   ) THEN ?
+                 ELSE NULL
+               END,
                release_date = COALESCE(release_date, ?),
                barcode = COALESCE(barcode, ?),
                serial_code = COALESCE(serial_code, ?),
@@ -4039,7 +4057,10 @@ async function attachReleasesToExistingCatalogGame(
           rel.verifiedSource ?? null,
           upgradedVariants,
           rel.romName ?? null,
-          rel.romCrc ?? null,
+          nextTargetCrc,
+          nextTargetCrc,
+          nextTargetCrc,
+          nextTargetCrc,
           rel.releaseDate ?? null,
           rel.barcode ?? params.barcode ?? null,
           rel.serialCode ?? null,
@@ -11959,7 +11980,7 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
   sources?: { vgp: number; pnp: number };
   notifications?: { dispatchedCount: number; purgedCount: number };
 }> {
-  const { deals, sources } = await fetchAllRetailDeals({
+  const { deals, sources, sourceStatus } = await fetchAllRetailDeals({
     fetchFn: fetch,
     maxVgpPages: 6,
     maxPnpPages: 8,
@@ -11968,6 +11989,11 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
   if (deals.length === 0) {
     return { matchedCount: 0, totalDeals: 0, sources };
   }
+
+  const vgpOk = sourceStatus?.vgpOk ?? true;
+  const pnpOk = sourceStatus?.pnpOk ?? true;
+  const vgpToysOk = sourceStatus?.vgpToysOk ?? vgpOk;
+  const pnpToysOk = sourceStatus?.pnpToysOk ?? pnpOk;
 
   const targetPlatforms = expandPlatformsWithRevisionSiblings(
     Array.from(
@@ -12110,16 +12136,47 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
 
   let toyCandidates: CandidateToy[] = [];
   let prevToyRetailRows: Array<{ id: string }> = [];
+  const unhealthyToyById = new Map<
+    string,
+    { retail_price: number | null; retail_on_sale: number | null }
+  >();
   try {
     const toyRows = await env.DB.prepare(
       `SELECT id, name, line, series, type, region FROM toys`,
     ).all<CandidateToy>();
     toyCandidates = toyRows.results || [];
 
-    const prevToys = await env.DB.prepare(
-      `SELECT id FROM toys WHERE retail_store IN ('VGP', 'PNP Games') AND (retail_on_sale != 0 OR retail_price IS NOT NULL OR retail_url IS NOT NULL)`,
-    ).all<{ id: string }>();
-    prevToyRetailRows = prevToys.results || [];
+    const healthyToyStores: string[] = [];
+    const unhealthyToyStores: string[] = [];
+    if (vgpToysOk) healthyToyStores.push('VGP');
+    else unhealthyToyStores.push('VGP');
+    if (pnpToysOk) healthyToyStores.push('PNP Games');
+    else unhealthyToyStores.push('PNP Games');
+
+    if (healthyToyStores.length > 0) {
+      const ph = healthyToyStores.map(() => '?').join(', ');
+      const prevToys = await env.DB.prepare(
+        `SELECT id FROM toys WHERE retail_store IN (${ph}) AND (retail_on_sale != 0 OR retail_price IS NOT NULL OR retail_url IS NOT NULL)`,
+      )
+        .bind(...healthyToyStores)
+        .all<{ id: string }>();
+      prevToyRetailRows = prevToys.results || [];
+    }
+    if (unhealthyToyStores.length > 0) {
+      const ph = unhealthyToyStores.map(() => '?').join(', ');
+      const prevUnhealthy = await env.DB.prepare(
+        `SELECT id, retail_price, retail_on_sale FROM toys WHERE retail_store IN (${ph}) AND (retail_on_sale != 0 OR retail_price IS NOT NULL OR retail_url IS NOT NULL)`,
+      )
+        .bind(...unhealthyToyStores)
+        .all<{
+          id: string;
+          retail_price: number | null;
+          retail_on_sale: number | null;
+        }>();
+      for (const row of prevUnhealthy.results || []) {
+        unhealthyToyById.set(row.id, row);
+      }
+    }
   } catch {
     // Toys table or retail columns may not exist in minimal test schemas
   }
@@ -12142,11 +12199,46 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
       }
     }
   }
+  for (const [toyId, item] of Array.from(bestItemByToy.entries())) {
+    const prevUnhealthy = unhealthyToyById.get(toyId);
+    if (
+      prevUnhealthy &&
+      prevUnhealthy.retail_price != null &&
+      Math.round(item.salePrice * 100) >= prevUnhealthy.retail_price
+    ) {
+      bestItemByToy.delete(toyId);
+    }
+  }
 
-  // Track previously active retail sales so we only clear games whose deals actually expired
+  // Track previously active retail sales so we only expire healthy stores whose deals actually ended
   const prevSaleRows = await env.DB.prepare(
-    `SELECT stable_id FROM games WHERE retail_store IN ('VGP', 'PNP Games') AND retail_on_sale != 0`,
-  ).all<{ stable_id: number }>();
+    `SELECT stable_id, retail_store, retail_price FROM games WHERE retail_store IN ('VGP', 'PNP Games') AND retail_on_sale != 0`,
+  ).all<{
+    stable_id: number;
+    retail_store: string | null;
+    retail_price: number | null;
+  }>();
+
+  const expiredSaleIds: number[] = [];
+  for (const prev of prevSaleRows.results || []) {
+    const storeHealthy =
+      (prev.retail_store === 'VGP' && vgpOk) ||
+      (prev.retail_store === 'PNP Games' && pnpOk);
+    if (!storeHealthy) {
+      const replacement = bestDealByGame.get(prev.stable_id);
+      if (
+        replacement &&
+        prev.retail_price != null &&
+        Math.round(replacement.salePrice * 100) >= prev.retail_price
+      ) {
+        bestDealByGame.delete(prev.stable_id);
+      }
+      continue;
+    }
+    if (!bestDealByGame.has(prev.stable_id)) {
+      expiredSaleIds.push(prev.stable_id);
+    }
+  }
 
   const statements: D1PreparedStatement[] = [];
   const nowIso = new Date().toISOString();
@@ -12185,9 +12277,6 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
     );
   }
 
-  const expiredSaleIds = (prevSaleRows.results || [])
-    .map((r) => r.stable_id)
-    .filter((id) => !bestDealByGame.has(id));
   if (expiredSaleIds.length > 0) {
     const EXP_CHUNK = 80;
     for (let i = 0; i < expiredSaleIds.length; i += EXP_CHUNK) {
@@ -12585,13 +12674,94 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
     console.warn('[WorkerCron] Retail auto-ingestion failed:', retailIngestErr);
   }
 
+  const RETAIL_DEALS_NOTIFIED_KEY = 'retail_deals_notified_v1';
   let notificationResult = { dispatchedCount: 0, purgedCount: 0 };
-  if (bestDealByGame.size > 0) {
-    notificationResult = await dispatchDealPushNotifications(
-      env,
-      candidateLookup,
-      bestDealByGame,
-    );
+  if (bestDealByGame.size > 0 || expiredSaleIds.length > 0) {
+    let prevNotifiedRaw: string | null | undefined = undefined;
+    let hasSyncStateTable = true;
+    try {
+      const notifiedRow = await env.DB.prepare(
+        `SELECT value FROM sync_state WHERE key = '${RETAIL_DEALS_NOTIFIED_KEY}'`,
+      ).first<{ value: string }>();
+      prevNotifiedRaw = notifiedRow?.value ?? null;
+    } catch {
+      hasSyncStateTable = false;
+    }
+
+    if (!hasSyncStateTable) {
+      if (bestDealByGame.size > 0) {
+        notificationResult = await dispatchDealPushNotifications(
+          env,
+          candidateLookup,
+          bestDealByGame,
+        );
+      }
+    } else if (prevNotifiedRaw === null) {
+      // Seed active deal prices silently once both healthy feeds are present so
+      // recovering wiped VGP deals or restarting never triggers a false alert storm.
+      if (vgpOk && pnpOk && bestDealByGame.size > 0) {
+        const seedMap: Record<string, number> = {};
+        for (const [stableId, deal] of bestDealByGame.entries()) {
+          seedMap[String(stableId)] = Math.round(deal.salePrice * 100);
+        }
+        await env.DB.prepare(
+          `INSERT INTO sync_state (key, value, updated_at)
+           VALUES ('${RETAIL_DEALS_NOTIFIED_KEY}', ?, datetime('now'))
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
+        )
+          .bind(JSON.stringify(seedMap))
+          .run();
+      }
+    } else {
+      let prevNotified: Record<string, number> = {};
+      try {
+        const parsed = JSON.parse(prevNotifiedRaw || '{}');
+        if (parsed && typeof parsed === 'object') {
+          prevNotified = parsed as Record<string, number>;
+        }
+      } catch {
+        prevNotified = {};
+      }
+      const nextNotified: Record<string, number> = { ...prevNotified };
+      for (const expiredId of expiredSaleIds) {
+        delete nextNotified[String(expiredId)];
+      }
+      if (vgpOk && pnpOk) {
+        for (const key of Object.keys(nextNotified)) {
+          if (!bestDealByGame.has(Number(key))) {
+            delete nextNotified[key];
+          }
+        }
+      }
+      const notifiableDealByGame = new Map<number, RetailDealItem>();
+      for (const [stableId, deal] of bestDealByGame.entries()) {
+        const cents = Math.round(deal.salePrice * 100);
+        const prevCents = prevNotified[String(stableId)];
+        if (prevCents === undefined || cents <= prevCents - 100) {
+          notifiableDealByGame.set(stableId, deal);
+          nextNotified[String(stableId)] = cents;
+        } else if (cents > prevCents) {
+          nextNotified[String(stableId)] = cents;
+        }
+      }
+      if (notifiableDealByGame.size > 0) {
+        notificationResult = await dispatchDealPushNotifications(
+          env,
+          candidateLookup,
+          notifiableDealByGame,
+        );
+      }
+      const nextJson = JSON.stringify(nextNotified);
+      if (nextJson !== prevNotifiedRaw) {
+        await env.DB.prepare(
+          `INSERT INTO sync_state (key, value, updated_at)
+           VALUES ('${RETAIL_DEALS_NOTIFIED_KEY}', ?, datetime('now'))
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
+        )
+          .bind(nextJson)
+          .run();
+      }
+    }
   }
 
   return {
@@ -12614,7 +12784,7 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
   totalPreOrders: number;
   sources: { vgp: number; pnp: number };
 }> {
-  const { preOrders, sources } = await fetchAllRetailPreOrders({
+  const { preOrders, sources, sourceStatus } = await fetchAllRetailPreOrders({
     fetchFn: fetch,
     maxVgpPages: 2,
     maxPnpPages: 4,
@@ -13100,7 +13270,11 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
     }
   }
 
-  if (currentHash) {
+  if (
+    currentHash &&
+    (sourceStatus?.vgpOk ?? true) &&
+    (sourceStatus?.pnpOk ?? true)
+  ) {
     try {
       await env.DB.prepare(
         `INSERT INTO sync_state (key, value, updated_at)
@@ -14158,18 +14332,6 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
   }
 
   const nextMissJson = JSON.stringify(missMap);
-  if (nextMissJson !== prevMissJson) {
-    try {
-      await env.DB.prepare(
-        `INSERT INTO sync_state (key, value, updated_at) VALUES ('nscollectors_upcoming_missing_v1', ?, datetime('now'))
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
-      )
-        .bind(nextMissJson)
-        .run();
-    } catch {
-      // Ignore in minimal schemas
-    }
-  }
 
   const canonicalIdRows = await env.DB.prepare(
     `SELECT id, platform_id, normalized_title, region, source, variants
@@ -14341,6 +14503,60 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
           `${cr.platform_id}::${cr.normalized_title}::${cr.region || 'World'}::${cr.source}::${cr.variants || ''}`,
         );
         const targetGame = nsGameById.get(existingStableId);
+        const rels = existingRelsByGame.get(existingStableId) || [];
+        const existingMasterOrSame =
+          canonId != null
+            ? rels.find((r) => r.canonical_release_id === canonId)
+            : undefined;
+        if (canonId != null && existingMasterOrSame) {
+          if (cr.source === 'nscollectors') {
+            const upcomingDup = rels.find(
+              (r) =>
+                r.id !== existingMasterOrSame.id &&
+                r.verified_source === 'nscollectors_upcoming' &&
+                regionsOverlap(r.region, cr.region || 'USA'),
+            );
+            if (upcomingDup) {
+              linkOrUpgradeStmts.push(
+                env.DB.prepare(
+                  `INSERT INTO user_game_releases (user_id, release_id, ownership_status, has_media, has_case, has_manual)
+                   SELECT user_id, ?, ownership_status, has_media, has_case, has_manual
+                   FROM user_game_releases
+                   WHERE release_id = ?
+                   ON CONFLICT(user_id, release_id) DO UPDATE SET
+                     ownership_status = CASE
+                       WHEN user_game_releases.ownership_status = 1 OR excluded.ownership_status = 1 THEN 1
+                       WHEN user_game_releases.ownership_status = 3 OR excluded.ownership_status = 3 THEN 3
+                       WHEN user_game_releases.ownership_status = 4 OR excluded.ownership_status = 4 THEN 4
+                       WHEN user_game_releases.ownership_status = 2 OR excluded.ownership_status = 2 THEN 2
+                       ELSE excluded.ownership_status
+                     END,
+                     has_media = MAX(user_game_releases.has_media, excluded.has_media),
+                     has_case = CASE
+                       WHEN (user_game_releases.ownership_status IN (1, 3, 4) OR excluded.ownership_status IN (1, 3, 4))
+                       THEN MAX(user_game_releases.has_case, excluded.has_case)
+                       ELSE 0
+                     END,
+                     has_manual = CASE
+                       WHEN (user_game_releases.ownership_status IN (1, 3, 4) OR excluded.ownership_status IN (1, 3, 4))
+                       THEN MAX(user_game_releases.has_manual, excluded.has_manual)
+                       ELSE 0
+                     END`,
+                ).bind(existingMasterOrSame.id, upcomingDup.id),
+                env.DB.prepare(
+                  `DELETE FROM user_game_releases WHERE release_id = ?`,
+                ).bind(upcomingDup.id),
+                env.DB.prepare(`DELETE FROM game_releases WHERE id = ?`).bind(
+                  upcomingDup.id,
+                ),
+              );
+              const dupIdx = rels.indexOf(upcomingDup);
+              if (dupIdx >= 0) rels.splice(dupIdx, 1);
+              upgradedReleases++;
+            }
+          }
+          continue;
+        }
         if (
           canonId != null &&
           targetGame &&
@@ -14351,7 +14567,6 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
             variants: cr.variants,
           })
         ) {
-          const rels = existingRelsByGame.get(existingStableId) || [];
           const unlinked = rels.find(
             (r) =>
               r.canonical_release_id == null &&
@@ -14424,7 +14639,13 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
                        publisher = COALESCE(publisher, ?),
                        variants = COALESCE(?, variants),
                        release_date = COALESCE(?, release_date)
-                   WHERE id = ?`,
+                   WHERE id = ?
+                     AND NOT EXISTS (
+                       SELECT 1 FROM game_releases gr2
+                       WHERE gr2.game_id = game_releases.game_id
+                         AND gr2.canonical_release_id = ?
+                         AND gr2.id != game_releases.id
+                     )`,
                 ).bind(
                   canonId,
                   cr.serial_code ?? null,
@@ -14433,6 +14654,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
                   cr.variants ?? null,
                   entry.releaseDate ?? null,
                   upcomingRel.id,
+                  canonId,
                 ),
               );
             }
@@ -14722,6 +14944,18 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
     await invalidateCatalogManifest(env);
     await markDbDirty(env);
   }
+  if (nextMissJson !== prevMissJson) {
+    try {
+      await env.DB.prepare(
+        `INSERT INTO sync_state (key, value, updated_at) VALUES ('nscollectors_upcoming_missing_v1', ?, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
+      )
+        .bind(nextMissJson)
+        .run();
+    } catch {
+      // Ignore in minimal schemas
+    }
+  }
   await env.DB.prepare(
     `INSERT INTO sync_state (key, value, updated_at) VALUES ('nscollectors_sync_hash', ?, datetime('now'))
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
@@ -14995,7 +15229,7 @@ export async function syncWorkerDats(
 
       const existingRows = await loadWorkerCanonicalMergeRows(
         env,
-        `platform_id = ? AND is_verified_physical = 1`,
+        `platform_id = ?`,
         [target.platformId],
       );
 
@@ -15014,7 +15248,7 @@ export async function syncWorkerDats(
               const keyPh = chunk.map(() => '?').join(',');
               const r = await loadWorkerCanonicalMergeRows(
                 env,
-                `platform_id IN (${platPh}) AND normalized_title IN (${keyPh}) AND is_verified_physical = 1`,
+                `platform_id IN (${platPh}) AND normalized_title IN (${keyPh})`,
                 [...plats, ...chunk],
               );
               out.push(...r);
@@ -15196,8 +15430,10 @@ export async function applyWorkerCanonicalHierarchyMerge(
 }> {
   const byPlatKey = new Map<string, WorkerCanonicalMergeRow[]>();
   const byPlatCrc = new Map<string, WorkerCanonicalMergeRow[]>();
+  const ownerByPlatCrc = new Map<string, WorkerCanonicalMergeRow>();
   const byPlatSerial = new Map<string, WorkerCanonicalMergeRow[]>();
   const rowsById = new Map<number, WorkerCanonicalMergeRow>();
+  let nextSyntheticCanonicalId = -1;
   const pushIndexed = (
     map: Map<string, WorkerCanonicalMergeRow[]>,
     key: string,
@@ -15223,7 +15459,11 @@ export async function applyWorkerCanonicalHierarchyMerge(
     }
     const crcUpper = (row.rom_crc || '').trim().toUpperCase();
     if (crcUpper) {
-      pushIndexed(byPlatCrc, `${row.platform_id}::${crcUpper}`, row);
+      const platCrcKey = `${row.platform_id}::${crcUpper}`;
+      pushIndexed(byPlatCrc, platCrcKey, row);
+      if (!ownerByPlatCrc.has(platCrcKey)) {
+        ownerByPlatCrc.set(platCrcKey, row);
+      }
     }
     for (const st of normalizeSerialTokens(row.serial_code)) {
       pushIndexed(byPlatSerial, `${row.platform_id}::${st}`, row);
@@ -15380,7 +15620,14 @@ export async function applyWorkerCanonicalHierarchyMerge(
           : rel.normalized_title;
       const nextVariants = variantsVal ?? sameSourceLoose.variants ?? null;
       const nextRomName = romNameVal ?? sameSourceLoose.rom_name ?? null;
-      const nextRomCrc = romCrcVal ?? sameSourceLoose.rom_crc ?? null;
+      const crcOwnerSameSrc = romCrcUpper
+        ? ownerByPlatCrc.get(`${rel.platform_id}::${romCrcUpper}`)
+        : undefined;
+      const safeIncomingRomCrc =
+        romCrcVal && (!crcOwnerSameSrc || crcOwnerSameSrc === sameSourceLoose)
+          ? romCrcVal
+          : null;
+      const nextRomCrc = safeIncomingRomCrc ?? sameSourceLoose.rom_crc ?? null;
       const nextAlsoReleased =
         alsoReleasedVal ?? sameSourceLoose.also_released_as ?? null;
       const nextPackin =
@@ -15388,10 +15635,15 @@ export async function applyWorkerCanonicalHierarchyMerge(
       const nextSerial = serialVal ?? sameSourceLoose.serial_code ?? null;
       const nextBarcode = barcodeVal ?? sameSourceLoose.barcode ?? null;
       const nextPublisher = publisherVal ?? sameSourceLoose.publisher ?? null;
+      const nextRegionVal =
+        sameSourceByCrc === sameSourceLoose &&
+        sameSourceLoose.normalized_title !== nextNormTitle
+          ? mergeCanonicalRegions(sameSourceLoose.region, regionVal)
+          : regionVal;
       const hasDiff =
         sameSourceLoose.raw_title !== nextRawTitle ||
         sameSourceLoose.normalized_title !== nextNormTitle ||
-        sameSourceLoose.region !== regionVal ||
+        sameSourceLoose.region !== nextRegionVal ||
         (sameSourceLoose.variants ?? null) !== nextVariants ||
         (sameSourceLoose.rom_name ?? null) !== nextRomName ||
         (sameSourceLoose.rom_crc ?? null) !== nextRomCrc ||
@@ -15421,12 +15673,12 @@ export async function applyWorkerCanonicalHierarchyMerge(
           ).bind(
             nextRawTitle,
             nextNormTitle,
-            regionVal,
+            nextRegionVal,
             variantsVal,
             alsoReleasedVal,
             packinVal,
             romNameVal,
-            romCrcVal,
+            safeIncomingRomCrc,
             serialVal,
             barcodeVal,
             publisherVal,
@@ -15437,7 +15689,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
         mutatedExistingIds.add(sameSourceLoose.id);
         sameSourceLoose.raw_title = nextRawTitle;
         sameSourceLoose.normalized_title = nextNormTitle;
-        sameSourceLoose.region = regionVal;
+        sameSourceLoose.region = nextRegionVal;
         sameSourceLoose.variants = nextVariants;
         sameSourceLoose.also_released_as = nextAlsoReleased;
         sameSourceLoose.packin_host_normalized_title = nextPackin;
@@ -15499,7 +15751,15 @@ export async function applyWorkerCanonicalHierarchyMerge(
           !bestExisting.publisher && publisherVal ? publisherVal : null;
         const addRomName =
           !bestExisting.rom_name && romNameVal ? romNameVal : null;
-        const addRomCrc = !bestExisting.rom_crc && romCrcVal ? romCrcVal : null;
+        const crcOwnerEnrich = romCrcUpper
+          ? ownerByPlatCrc.get(`${rel.platform_id}::${romCrcUpper}`)
+          : undefined;
+        const addRomCrc =
+          !bestExisting.rom_crc &&
+          romCrcVal &&
+          (!crcOwnerEnrich || crcOwnerEnrich === bestExisting)
+            ? romCrcVal
+            : null;
         if (
           !addSerial &&
           !addBarcode &&
@@ -15550,7 +15810,15 @@ export async function applyWorkerCanonicalHierarchyMerge(
         const mergedRegion = regionVal || bestExisting.region;
         const mergedVariants = variantsVal || bestExisting.variants;
         const mergedRomName = romNameVal || bestExisting.rom_name || null;
-        const mergedRomCrc = romCrcVal || bestExisting.rom_crc || null;
+        const crcOwnerUpg = romCrcUpper
+          ? ownerByPlatCrc.get(`${rel.platform_id}::${romCrcUpper}`)
+          : undefined;
+        const mergedRomCrc =
+          (romCrcVal && (!crcOwnerUpg || crcOwnerUpg === bestExisting)
+            ? romCrcVal
+            : null) ||
+          bestExisting.rom_crc ||
+          null;
         const mergedAlsoReleased =
           alsoReleasedVal || bestExisting.also_released_as || null;
         const mergedPackin =
@@ -15606,13 +15874,82 @@ export async function applyWorkerCanonicalHierarchyMerge(
       continue;
     }
 
+    const existingCrcOwner = romCrcUpper
+      ? ownerByPlatCrc.get(`${rel.platform_id}::${romCrcUpper}`)
+      : undefined;
+    if (existingCrcOwner) {
+      if (
+        existingCrcOwner.id > 0 &&
+        getCanonicalSourcePriority(rel.source) <=
+          getCanonicalSourcePriority(existingCrcOwner.source)
+      ) {
+        const mergedOwnerRegion = mergeCanonicalRegions(
+          existingCrcOwner.region,
+          regionVal,
+        );
+        const mergedOwnerVariants = variantsVal || existingCrcOwner.variants;
+        const mergedOwnerRomName =
+          romNameVal || existingCrcOwner.rom_name || null;
+        const mergedOwnerSerial = serialVal || existingCrcOwner.serial_code;
+        const mergedOwnerBarcode = barcodeVal || existingCrcOwner.barcode;
+        const mergedOwnerPublisher = publisherVal || existingCrcOwner.publisher;
+        const mergedOwnerAlso =
+          alsoReleasedVal || existingCrcOwner.also_released_as || null;
+        const mergedOwnerPackin =
+          packinVal || existingCrcOwner.packin_host_normalized_title || null;
+        canonicalStmts.push(
+          env.DB.prepare(
+            `UPDATE canonical_releases
+             SET source = ?, raw_title = ?, normalized_title = ?, region = ?, variants = ?,
+                 also_released_as = COALESCE(?, also_released_as),
+                 packin_host_normalized_title = COALESCE(?, packin_host_normalized_title),
+                 rom_name = COALESCE(?, rom_name),
+                 serial_code = ?, barcode = ?, publisher = ?, is_verified_physical = ?
+             WHERE id = ?`,
+          ).bind(
+            rel.source,
+            rel.raw_title,
+            rel.normalized_title,
+            mergedOwnerRegion,
+            mergedOwnerVariants,
+            mergedOwnerAlso,
+            mergedOwnerPackin,
+            mergedOwnerRomName,
+            mergedOwnerSerial,
+            mergedOwnerBarcode,
+            mergedOwnerPublisher,
+            verifiedVal,
+            existingCrcOwner.id,
+          ),
+        );
+        mutatedExistingIds.add(existingCrcOwner.id);
+        existingCrcOwner.source = rel.source;
+        existingCrcOwner.raw_title = rel.raw_title;
+        existingCrcOwner.normalized_title = rel.normalized_title;
+        existingCrcOwner.region = mergedOwnerRegion;
+        existingCrcOwner.variants = mergedOwnerVariants;
+        existingCrcOwner.also_released_as = mergedOwnerAlso;
+        existingCrcOwner.packin_host_normalized_title = mergedOwnerPackin;
+        existingCrcOwner.rom_name = mergedOwnerRomName;
+        existingCrcOwner.serial_code = mergedOwnerSerial;
+        existingCrcOwner.barcode = mergedOwnerBarcode;
+        existingCrcOwner.publisher = mergedOwnerPublisher;
+        existingCrcOwner.is_verified_physical = verifiedVal;
+        indexRow(existingCrcOwner);
+        writesUsed += 5;
+        upgradedCanonical++;
+      }
+      continue;
+    }
+
     canonicalStmts.push(
       env.DB.prepare(
         `INSERT INTO canonical_releases (
            platform_id, raw_title, normalized_title, region, variants,
            also_released_as, packin_host_normalized_title, rom_name, rom_crc,
            serial_code, barcode, publisher, source, is_verified_physical
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT DO NOTHING`,
       ).bind(
         rel.platform_id,
         rel.raw_title,
@@ -15630,6 +15967,23 @@ export async function applyWorkerCanonicalHierarchyMerge(
         verifiedVal,
       ),
     );
+    indexRow({
+      id: nextSyntheticCanonicalId--,
+      platform_id: rel.platform_id,
+      raw_title: rel.raw_title,
+      normalized_title: rel.normalized_title,
+      region: regionVal,
+      variants: variantsVal,
+      also_released_as: alsoReleasedVal,
+      packin_host_normalized_title: packinVal,
+      rom_name: romNameVal,
+      rom_crc: romCrcVal,
+      serial_code: serialVal,
+      barcode: barcodeVal,
+      publisher: publisherVal,
+      source: rel.source,
+      is_verified_physical: verifiedVal,
+    });
     newlyInsertedNormKeys.add(rel.normalized_title);
     writesUsed += 5;
     addedCanonical++;
@@ -15676,7 +16030,17 @@ export async function applyWorkerCanonicalHierarchyMerge(
                    canonical_title = ?,
                    publisher = ?,
                    rom_name = COALESCE(rom_name, ?),
-                   rom_crc = COALESCE(rom_crc, ?)
+                   rom_crc = CASE
+                     WHEN rom_crc IS NOT NULL THEN rom_crc
+                     WHEN ? IS NOT NULL AND ? != ''
+                       AND NOT EXISTS (
+                         SELECT 1 FROM game_releases gr2
+                         WHERE gr2.game_id = game_releases.game_id
+                           AND UPPER(gr2.rom_crc) = UPPER(?)
+                           AND gr2.id != game_releases.id
+                       ) THEN ?
+                     ELSE NULL
+                   END
                WHERE canonical_release_id = ?
                  AND (
                    verified_source IS NOT ?
@@ -15684,7 +16048,16 @@ export async function applyWorkerCanonicalHierarchyMerge(
                    OR canonical_title IS NOT ?
                    OR publisher IS NOT ?
                    OR (rom_name IS NULL AND ? IS NOT NULL)
-                   OR (rom_crc IS NULL AND ? IS NOT NULL)
+                   OR (
+                     rom_crc IS NULL
+                     AND ? IS NOT NULL
+                     AND NOT EXISTS (
+                       SELECT 1 FROM game_releases gr2
+                       WHERE gr2.game_id = game_releases.game_id
+                         AND UPPER(gr2.rom_crc) = UPPER(?)
+                         AND gr2.id != game_releases.id
+                     )
+                   )
                  )`,
             ).bind(
               mutatedRow.source,
@@ -15693,12 +16066,16 @@ export async function applyWorkerCanonicalHierarchyMerge(
               mutatedRow.publisher,
               mutatedRow.rom_name ?? null,
               mutatedRow.rom_crc ?? null,
+              mutatedRow.rom_crc ?? null,
+              mutatedRow.rom_crc ?? null,
+              mutatedRow.rom_crc ?? null,
               hit.canonical_release_id,
               mutatedRow.source,
               mutatedRow.serial_code,
               mutatedRow.raw_title,
               mutatedRow.publisher,
               mutatedRow.rom_name ?? null,
+              mutatedRow.rom_crc ?? null,
               mutatedRow.rom_crc ?? null,
             ),
           );
@@ -15722,7 +16099,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
     const [unlinkedRes, existingLinkedRes, touchedGamesRes] = await Promise.all(
       [
         env.DB.prepare(
-          `SELECT gr.id, gr.game_id, gr.region, gr.variants, g.title, g.platform_id,
+          `SELECT gr.id, gr.game_id, gr.region, gr.variants, gr.rom_crc, g.title, g.platform_id,
                 g.igdb_id, g.bundle_parent_id
          FROM game_releases gr
          JOIN games g ON g.stable_id = gr.game_id
@@ -15735,13 +16112,14 @@ export async function applyWorkerCanonicalHierarchyMerge(
             game_id: number;
             region: string | null;
             variants: string | null;
+            rom_crc: string | null;
             title: string;
             platform_id: number;
             igdb_id: number | null;
             bundle_parent_id: number | null;
           }>(),
         env.DB.prepare(
-          `SELECT gr.game_id, gr.canonical_release_id, gr.variants,
+          `SELECT gr.game_id, gr.canonical_release_id, gr.variants, gr.rom_crc,
                 g.platform_id, g.title, g.igdb_id, g.bundle_parent_id,
                 cr.raw_title AS cr_raw_title, cr.rom_name AS cr_rom_name
          FROM game_releases gr
@@ -15755,6 +16133,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
             game_id: number;
             canonical_release_id: number;
             variants: string | null;
+            rom_crc: string | null;
             platform_id: number;
             title: string;
             igdb_id: number | null;
@@ -15782,7 +16161,22 @@ export async function applyWorkerCanonicalHierarchyMerge(
       touchedGamesRes.results || [],
     );
     const usedCanonicalByGame = new Map<number, Set<number>>();
+    const usedCrcByGame = new Map<number, Set<string>>();
+    const recordGameCrc = (gameId: number, crc: string | null | undefined) => {
+      const upper = (crc || '').trim().toUpperCase();
+      if (!upper) return;
+      let crcSet = usedCrcByGame.get(gameId);
+      if (!crcSet) {
+        crcSet = new Set<string>();
+        usedCrcByGame.set(gameId, crcSet);
+      }
+      crcSet.add(upper);
+    };
+    for (const gr of unlinkedRes.results || []) {
+      recordGameCrc(gr.game_id, gr.rom_crc);
+    }
     for (const row of existingLinkedRes.results || []) {
+      recordGameCrc(row.game_id, row.rom_crc);
       let set = usedCanonicalByGame.get(row.game_id);
       if (!set) {
         set = new Set<number>();
@@ -15811,6 +16205,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
     for (const gr of unlinkedRes.results || []) {
       if (writesUsed + 7 > options.maxWriteBudget) break;
       const usedForGame = usedCanonicalByGame.get(gr.game_id);
+      const grCrcUpper = (gr.rom_crc || '').trim().toUpperCase();
       const grDesc = {
         stable_id: gr.game_id,
         platform_id: gr.platform_id,
@@ -15827,6 +16222,14 @@ export async function applyWorkerCanonicalHierarchyMerge(
           seenCand.add(cand);
           if (cand.id <= 0 || cand.is_verified_physical !== 1) continue;
           if (usedForGame?.has(cand.id)) continue;
+          const candCrcUpper = (cand.rom_crc || '').trim().toUpperCase();
+          if (
+            candCrcUpper &&
+            candCrcUpper !== grCrcUpper &&
+            usedCrcByGame.get(gr.game_id)?.has(candCrcUpper)
+          ) {
+            continue;
+          }
           if (!areCanonicalTitlesSequelCompatible(gr.title, cand.raw_title)) {
             continue;
           }
@@ -15875,6 +16278,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
         usedCanonicalByGame.set(gr.game_id, gameSet);
       }
       gameSet.add(best.id);
+      recordGameCrc(gr.game_id, best.rom_crc);
       catExclusivityGuard.markClaimed(grDesc, best);
       linkStmts.push(
         env.DB.prepare(
@@ -15883,7 +16287,17 @@ export async function applyWorkerCanonicalHierarchyMerge(
                variants = COALESCE(variants, ?),
                also_released_as = COALESCE(also_released_as, ?),
                rom_name = COALESCE(rom_name, ?),
-               rom_crc = COALESCE(rom_crc, ?),
+               rom_crc = CASE
+                 WHEN rom_crc IS NOT NULL THEN rom_crc
+                 WHEN ? IS NOT NULL AND ? != ''
+                   AND NOT EXISTS (
+                     SELECT 1 FROM game_releases gr3
+                     WHERE gr3.game_id = game_releases.game_id
+                       AND UPPER(gr3.rom_crc) = UPPER(?)
+                       AND gr3.id != game_releases.id
+                   ) THEN ?
+                 ELSE NULL
+               END,
                barcode = COALESCE(barcode, ?),
                verified_source = ?,
                serial_code = ?,
@@ -15902,6 +16316,9 @@ export async function applyWorkerCanonicalHierarchyMerge(
           best.variants,
           best.also_released_as ?? null,
           best.rom_name ?? null,
+          best.rom_crc ?? null,
+          best.rom_crc ?? null,
+          best.rom_crc ?? null,
           best.rom_crc ?? null,
           best.barcode,
           best.source,
@@ -16019,7 +16436,7 @@ export async function syncWorkerPs5Db(env: Env): Promise<{
   const entries = parsePs5DbCsv(csv);
   const existingRows = await loadWorkerCanonicalMergeRows(
     env,
-    `platform_id = 35 AND is_verified_physical = 1`,
+    `platform_id = 35`,
     [],
   );
 
@@ -16037,7 +16454,7 @@ export async function syncWorkerPs5Db(env: Env): Promise<{
           const ph = chunk.map(() => '?').join(',');
           const rows = await loadWorkerCanonicalMergeRows(
             env,
-            `platform_id = 35 AND normalized_title IN (${ph}) AND is_verified_physical = 1`,
+            `platform_id = 35 AND normalized_title IN (${ph})`,
             chunk,
           );
           out.push(...rows);
@@ -16140,7 +16557,7 @@ export async function syncWorkerSerialStation(
     // Proceed in minimal schemas
   }
 
-  const maxPages = Math.max(1, options?.maxPages ?? 5);
+  const maxPages = Math.max(1, options?.maxPages ?? 2);
   const rawItems: SerialStationReleaseItem[] = [];
   let pagesFetched = 0;
   let lastSucceededOffset: number | null = null;
@@ -16161,7 +16578,7 @@ export async function syncWorkerSerialStation(
       if (!res.ok) {
         fetchError = `HTTP ${res.status} ${res.statusText}`;
         if (res.status === 429) break;
-        if (page < maxPages - 1) continue;
+        if (pagesFetched === 0 && page === 0 && maxPages > 1) continue;
         break;
       }
       const payload = (await res.json()) as {
@@ -16174,7 +16591,7 @@ export async function syncWorkerSerialStation(
         !Array.isArray(payload.items)
       ) {
         fetchError = 'Unexpected SerialStation JSON payload';
-        if (page < maxPages - 1) continue;
+        if (pagesFetched === 0 && page === 0 && maxPages > 1) continue;
         break;
       }
       pagesFetched++;
@@ -16192,7 +16609,6 @@ export async function syncWorkerSerialStation(
       }
     } catch (err) {
       fetchError = err instanceof Error ? err.message : String(err);
-      if (page < maxPages - 1) continue;
       break;
     }
   }
@@ -16253,7 +16669,7 @@ export async function syncWorkerSerialStation(
         const ph = chunk.map(() => '?').join(',');
         const loaded = await loadWorkerCanonicalMergeRows(
           env,
-          `platform_id = ? AND normalized_title IN (${ph}) AND is_verified_physical = 1`,
+          `platform_id = ? AND normalized_title IN (${ph})`,
           [platId, ...chunk],
         );
         rows.push(...loaded);
@@ -16312,7 +16728,6 @@ export async function syncWorkerSerialStation(
   return {
     checked: true,
     skipped: false,
-    ...(fetchError ? { error: fetchError } : {}),
     pagesFetched,
     addedCanonical: mergeRes.addedCanonical,
     upgradedCanonical: mergeRes.upgradedCanonical,
@@ -18104,12 +18519,17 @@ export async function mergeDuplicateGameIntoTarget(
   }
 
   const tgtByCanonId = new Map<number, MergeReleaseRow>();
+  const tgtCrcOwner = new Map<string, MergeReleaseRow>();
   for (const tr of tgtRels) {
     if (
       tr.canonical_release_id != null &&
       !tgtByCanonId.has(tr.canonical_release_id)
     ) {
       tgtByCanonId.set(tr.canonical_release_id, tr);
+    }
+    const trCrc = (tr.rom_crc || '').trim().toUpperCase();
+    if (trCrc && !tgtCrcOwner.has(trCrc)) {
+      tgtCrcOwner.set(trCrc, tr);
     }
   }
 
@@ -18128,6 +18548,7 @@ export async function mergeDuplicateGameIntoTarget(
       (sr.canonical_release_id != null
         ? tgtByCanonId.get(sr.canonical_release_id)
         : undefined) ??
+      tgtRels.find((tr) => hasSamePhysicalRomCrc(tr, sr)) ??
       tgtRels.find((tr) => {
         if (isIdenticalPhysicalMediaSignature(tr, sr, params.targetTitle)) {
           return true;
@@ -18306,8 +18727,22 @@ export async function mergeDuplicateGameIntoTarget(
         srcCleanVariant ||
         (promotedFromOwnedSource ? extractedEdition : null);
       const nextVariants = candidateVariant ?? tgtCleanVariant;
+      const nextRegion = !existingTargetRel.region
+        ? (sr.region ?? null)
+        : sr.region && !regionsOverlap(existingTargetRel.region, sr.region)
+          ? mergeCanonicalRegions(existingTargetRel.region, sr.region)
+          : existingTargetRel.region;
       const nextRomName = existingTargetRel.rom_name || sr.rom_name || null;
-      const nextRomCrc = existingTargetRel.rom_crc || sr.rom_crc || null;
+      const srCrcUpper = (sr.rom_crc || '').trim().toUpperCase();
+      const existingCrcOwner = srCrcUpper
+        ? tgtCrcOwner.get(srCrcUpper)
+        : undefined;
+      const nextRomCrc =
+        existingTargetRel.rom_crc ||
+        (sr.rom_crc &&
+        (!existingCrcOwner || existingCrcOwner.id === existingTargetRel.id)
+          ? sr.rom_crc
+          : null);
       const nextSerialCode =
         existingTargetRel.serial_code || sr.serial_code || null;
       const nextCanonicalTitle =
@@ -18327,6 +18762,7 @@ export async function mergeDuplicateGameIntoTarget(
         upgradeCanonicalId !==
           (existingTargetRel.canonical_release_id ?? null) ||
         upgradeSource !== (existingTargetRel.verified_source ?? null) ||
+        (nextRegion ?? null) !== (existingTargetRel.region ?? null) ||
         (nextVariants ?? null) !== (existingTargetRel.variants ?? null) ||
         nextRomName !== (existingTargetRel.rom_name ?? null) ||
         nextRomCrc !== (existingTargetRel.rom_crc ?? null) ||
@@ -18341,7 +18777,8 @@ export async function mergeDuplicateGameIntoTarget(
         try {
           await env.DB.prepare(
             `UPDATE game_releases
-             SET canonical_release_id = ?,
+             SET region = ?,
+                 canonical_release_id = ?,
                  verified_source = ?,
                  variants = ?,
                  rom_name = ?,
@@ -18355,6 +18792,7 @@ export async function mergeDuplicateGameIntoTarget(
              WHERE id = ?`,
           )
             .bind(
+              nextRegion,
               upgradeCanonicalId,
               upgradeSource,
               nextVariants,
@@ -18381,6 +18819,11 @@ export async function mergeDuplicateGameIntoTarget(
         if (upgradeCanonicalId != null) {
           tgtByCanonId.set(upgradeCanonicalId, existingTargetRel);
         }
+        const nextCrcUpper = (nextRomCrc || '').trim().toUpperCase();
+        if (nextCrcUpper && !tgtCrcOwner.has(nextCrcUpper)) {
+          tgtCrcOwner.set(nextCrcUpper, existingTargetRel);
+        }
+        existingTargetRel.region = nextRegion;
         existingTargetRel.canonical_release_id = upgradeCanonicalId;
         existingTargetRel.verified_source = upgradeSource;
         existingTargetRel.variants = nextVariants;
@@ -18409,28 +18852,79 @@ export async function mergeDuplicateGameIntoTarget(
             extractedEdition,
             params.targetTitle,
           );
-      await env.DB.prepare(
-        `UPDATE game_releases
-         SET game_id = ?,
-             variants = ?
-         WHERE id = ? AND game_id = ?`,
-      )
-        .bind(
-          params.targetStableId,
-          composedMovedVariant,
-          sr.id,
-          params.sourceStableId,
-        )
-        .run();
-      writesUsed += 7;
-      movedReleases++;
-      const movedRow: MergeReleaseRow = {
-        ...sr,
-        variants: composedMovedVariant,
-      };
-      tgtRels.push(movedRow);
-      if (sr.canonical_release_id != null) {
-        tgtByCanonId.set(sr.canonical_release_id, movedRow);
+      const srCrcUpper = (sr.rom_crc || '').trim().toUpperCase();
+      let movedOk = false;
+      if (!srCrcUpper || !tgtCrcOwner.has(srCrcUpper)) {
+        try {
+          await env.DB.prepare(
+            `UPDATE game_releases
+             SET game_id = ?,
+                 variants = ?
+             WHERE id = ? AND game_id = ?`,
+          )
+            .bind(
+              params.targetStableId,
+              composedMovedVariant,
+              sr.id,
+              params.sourceStableId,
+            )
+            .run();
+          movedOk = true;
+        } catch {
+          movedOk = false;
+        }
+      }
+      if (movedOk) {
+        writesUsed += 7;
+        movedReleases++;
+        const movedRow: MergeReleaseRow = {
+          ...sr,
+          variants: composedMovedVariant,
+        };
+        tgtRels.push(movedRow);
+        if (sr.canonical_release_id != null) {
+          tgtByCanonId.set(sr.canonical_release_id, movedRow);
+        }
+        if (srCrcUpper && !tgtCrcOwner.has(srCrcUpper)) {
+          tgtCrcOwner.set(srCrcUpper, movedRow);
+        }
+      } else {
+        const fallbackTgt =
+          (srCrcUpper ? tgtCrcOwner.get(srCrcUpper) : undefined) ?? tgtRels[0];
+        if (fallbackTgt) {
+          await env.DB.prepare(
+            `INSERT INTO user_game_releases (user_id, release_id, ownership_status, has_media, has_case, has_manual)
+             SELECT user_id, ?, ownership_status, has_media, has_case, has_manual
+             FROM user_game_releases
+             WHERE release_id = ?
+             ON CONFLICT(user_id, release_id) DO UPDATE SET
+               ownership_status = CASE
+                 WHEN user_game_releases.ownership_status = 1 OR excluded.ownership_status = 1 THEN 1
+                 WHEN user_game_releases.ownership_status = 3 OR excluded.ownership_status = 3 THEN 3
+                 WHEN user_game_releases.ownership_status = 4 OR excluded.ownership_status = 4 THEN 4
+                 WHEN user_game_releases.ownership_status = 2 OR excluded.ownership_status = 2 THEN 2
+                 ELSE excluded.ownership_status
+               END,
+               has_media = MAX(user_game_releases.has_media, excluded.has_media),
+               has_case = CASE
+                 WHEN (user_game_releases.ownership_status IN (1, 3, 4) OR excluded.ownership_status IN (1, 3, 4))
+                 THEN MAX(user_game_releases.has_case, excluded.has_case)
+                 ELSE 0
+               END,
+               has_manual = CASE
+                 WHEN (user_game_releases.ownership_status IN (1, 3, 4) OR excluded.ownership_status IN (1, 3, 4))
+                 THEN MAX(user_game_releases.has_manual, excluded.has_manual)
+                 ELSE 0
+               END`,
+          )
+            .bind(fallbackTgt.id, sr.id)
+            .run();
+        }
+        await env.DB.prepare(`DELETE FROM game_releases WHERE id = ?`)
+          .bind(sr.id)
+          .run();
+        writesUsed += 10;
+        dedupedReleases++;
       }
     }
   }
@@ -23798,7 +24292,17 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
                      variants = ?,
                      also_released_as = COALESCE(also_released_as, ?),
                      rom_name = COALESCE(rom_name, ?),
-                     rom_crc = COALESCE(rom_crc, ?),
+                     rom_crc = CASE
+                       WHEN rom_crc IS NOT NULL THEN rom_crc
+                       WHEN ? IS NOT NULL AND ? != ''
+                         AND NOT EXISTS (
+                           SELECT 1 FROM game_releases gr3
+                           WHERE gr3.game_id = game_releases.game_id
+                             AND UPPER(gr3.rom_crc) = UPPER(?)
+                             AND gr3.id != game_releases.id
+                         ) THEN ?
+                       ELSE NULL
+                     END,
                      release_date = COALESCE(release_date, ?),
                      serial_code = COALESCE(serial_code, ?),
                      canonical_title = COALESCE(?, canonical_title),
@@ -23817,6 +24321,9 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
                 cr.variants || null,
                 cr.also_released_as || null,
                 cr.rom_name || null,
+                cr.rom_crc || null,
+                cr.rom_crc || null,
+                cr.rom_crc || null,
                 cr.rom_crc || null,
                 relReleaseDate,
                 cr.serial_code || null,
@@ -23837,7 +24344,17 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
                      variants = COALESCE(variants, ?),
                      also_released_as = COALESCE(also_released_as, ?),
                      rom_name = COALESCE(rom_name, ?),
-                     rom_crc = COALESCE(rom_crc, ?),
+                     rom_crc = CASE
+                       WHEN rom_crc IS NOT NULL THEN rom_crc
+                       WHEN ? IS NOT NULL AND ? != ''
+                         AND NOT EXISTS (
+                           SELECT 1 FROM game_releases gr3
+                           WHERE gr3.game_id = game_releases.game_id
+                             AND UPPER(gr3.rom_crc) = UPPER(?)
+                             AND gr3.id != game_releases.id
+                         ) THEN ?
+                       ELSE NULL
+                     END,
                      release_date = COALESCE(release_date, ?),
                      verified_source = ?,
                      serial_code = ?,
@@ -23857,6 +24374,9 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
                 cr.variants || null,
                 cr.also_released_as || null,
                 cr.rom_name || null,
+                cr.rom_crc || null,
+                cr.rom_crc || null,
+                cr.rom_crc || null,
                 cr.rom_crc || null,
                 relReleaseDate,
                 cr.source || null,

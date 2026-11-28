@@ -11940,9 +11940,9 @@ describe('Worker API Logic', () => {
       }
     });
 
-    it('syncWorkerSerialStation defaults to 5 pages per run and aborts immediately on HTTP 429', async () => {
+    it('syncWorkerSerialStation defaults to 2 pages per run, breaks on timeout without skipping offsets, and aborts immediately on HTTP 429', async () => {
       let fetchedOffsets: number[] = [];
-      const fivePageSpy = vi
+      const twoPageSpy = vi
         .spyOn(globalThis, 'fetch')
         .mockImplementation(async (input) => {
           const url = new URL(String(input));
@@ -11962,11 +11962,49 @@ describe('Worker API Logic', () => {
 
       try {
         const res = await syncWorkerSerialStation(mockEnv, { force: true });
-        expect(res.pagesFetched).toBe(5);
-        expect(fetchedOffsets).toEqual([0, 100, 200, 300, 400]);
-        expect(res.nextOffset).toBe(500);
+        expect(res.pagesFetched).toBe(2);
+        expect(res.error).toBeUndefined();
+        expect(fetchedOffsets).toEqual([0, 100]);
+        expect(res.nextOffset).toBe(200);
       } finally {
-        fivePageSpy.mockRestore();
+        twoPageSpy.mockRestore();
+      }
+
+      fetchedOffsets = [];
+      const timeoutPage2Spy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) => {
+          const url = new URL(String(input));
+          const off = parseInt(url.searchParams.get('offset') || '0', 10);
+          fetchedOffsets.push(off);
+          if (off === 200) {
+            return Response.json({
+              count: 5000,
+              items: Array.from({ length: 100 }, (_, i) => ({
+                name: `PS3 Skip ${off + i}`,
+                regions: ['America'],
+                title_id: `BLUS${String(10000 + off + i)}`,
+                edition: 'Original',
+                release_type: 'PHYSICAL',
+              })),
+            });
+          }
+          throw new DOMException(
+            'The operation was aborted due to timeout',
+            'TimeoutError',
+          );
+        });
+
+      try {
+        const partialTimeoutRes = await syncWorkerSerialStation(mockEnv, {
+          force: true,
+        });
+        expect(partialTimeoutRes.pagesFetched).toBe(1);
+        expect(partialTimeoutRes.error).toBeUndefined();
+        expect(fetchedOffsets).toEqual([200, 300]);
+        expect(partialTimeoutRes.nextOffset).toBe(300);
+      } finally {
+        timeoutPage2Spy.mockRestore();
       }
 
       fetchedOffsets = [];
@@ -11983,8 +12021,8 @@ describe('Worker API Logic', () => {
         const rlRes = await syncWorkerSerialStation(mockEnv, { force: true });
         expect(rlRes.error).toContain('429');
         expect(rlRes.pagesFetched).toBe(0);
-        expect(fetchedOffsets).toEqual([500]);
-        expect(rlRes.nextOffset).toBe(500);
+        expect(fetchedOffsets).toEqual([300]);
+        expect(rlRes.nextOffset).toBe(300);
       } finally {
         rateLimitSpy.mockRestore();
       }
@@ -14406,6 +14444,333 @@ describe('Worker API Logic', () => {
       } finally {
         fetchSpy.mockRestore();
       }
+    });
+
+    it('syncWorkerNsCollectors collapses graduating upcoming duplicates cleanly when master canonical_release_id is already held', async () => {
+      db.exec(`
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical) VALUES
+          (9601, 26, 'Hollow Knight: Silksong', 'hollowknightsilksong', 'USA', 'nscollectors_upcoming', 1),
+          (9602, 26, 'Hollow Knight: Silksong', 'hollowknightsilksong', 'USA', 'nscollectors', 1);
+        INSERT INTO games (stable_id, id, title, platform_id, region) VALUES
+          (9610, '9610', 'Hollow Knight: Silksong', 26, 'USA');
+        INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source) VALUES
+          ('9610-1', 9610, 'USA', 9602, 'nscollectors'),
+          ('9610-2', 9610, 'USA', 9601, 'nscollectors_upcoming');
+        INSERT INTO user_game_releases (user_id, release_id, ownership_status, has_media) VALUES
+          (1, '9610-1', 2, 0),
+          (1, '9610-2', 1, 1);
+      `);
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) => {
+          const urlStr = String(input);
+          if (urlStr.includes('gid=2004832329')) {
+            return new Response(
+              [
+                'Title,Region,Release Date,Publisher',
+                'Hollow Knight: Silksong,NA,2026-06-01,Team Cherry',
+              ].join('\n'),
+              { status: 200, headers: { 'Content-Type': 'text/csv' } },
+            );
+          }
+          return new Response('Title,Region\n', {
+            status: 200,
+            headers: { 'Content-Type': 'text/csv' },
+          });
+        });
+
+      try {
+        const res = await syncWorkerNsCollectors(mockEnv);
+        expect(res.upgradedReleases).toBe(1);
+        const rels = db
+          .prepare(
+            `SELECT id, canonical_release_id, verified_source FROM game_releases WHERE game_id = 9610`,
+          )
+          .all();
+        expect(rels).toEqual([
+          {
+            id: '9610-1',
+            canonical_release_id: 9602,
+            verified_source: 'nscollectors',
+          },
+        ]);
+        const ugr = db
+          .prepare(
+            `SELECT ownership_status, has_media FROM user_game_releases WHERE user_id = 1 AND release_id = '9610-1'`,
+          )
+          .get();
+        expect(ugr).toEqual({ ownership_status: 1, has_media: 1 });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('syncWorkerRetailDeals preserves VGP deals/toys on VGP outage and deduplicates 12h deal notifications via retail_deals_notified_v1', async () => {
+      db.exec(`
+        INSERT INTO games (stable_id, id, title, platform_id, retail_on_sale, retail_price, retail_regular_price, retail_discount_pct, retail_store, retail_url) VALUES
+          (9620, '9620', 'Active VGP Sale Game', 26, 1, 1999, 5999, 67, 'VGP', 'https://videogamesplus.ca/products/active-vgp'),
+          (9621, '9621', 'Active PNP Sale Game', 26, 1, 2999, 5999, 50, 'PNP Games', 'https://pnpgamesonline.com/product/active-pnp/'),
+          (9622, '9622', 'New PNP Sale Game', 26, 0, NULL, NULL, 0, NULL, NULL);
+        INSERT INTO game_releases (id, game_id, region) VALUES
+          ('9620-1', 9620, 'USA'),
+          ('9621-1', 9621, 'USA'),
+          ('9622-1', 9622, 'USA');
+        INSERT INTO user_game_releases (user_id, release_id, ownership_status) VALUES
+          (1, '9620-1', 2),
+          (1, '9621-1', 2),
+          (1, '9622-1', 2);
+        INSERT INTO toys (id, stable_id, name, line, retail_store, retail_on_sale, retail_price, retail_regular_price, retail_discount_pct, retail_url) VALUES
+          ('samus-vgp-toy', 99001, 'Samus Aran', 'amiibo', 'VGP', 1, 1499, 2499, 40, 'https://videogamesplus.ca/products/samus-amiibo');
+        INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, preferences_json, created_at, updated_at) VALUES
+          ('sub-retail-dedup', 1, 'https://fcm.googleapis.com/fcm/send/dedup', 'p256', 'auth', '{"enabled":true,"scope":"seeking_only","minDiscountPct":10}', datetime('now'), datetime('now'));
+      `);
+
+      let scenario: 'healthy' | 'vgp_outage_new_pnp' | 'vgp_drop' = 'healthy';
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) => {
+          const urlStr = String(input);
+          if (urlStr.includes('open.er-api.com')) {
+            return Response.json({ rates: { USD: 0.75 } });
+          }
+          if (
+            urlStr.includes('videogamesplus.ca/collections/sales/products.json')
+          ) {
+            if (scenario === 'vgp_outage_new_pnp') {
+              return new Response('Bad Gateway', { status: 502 });
+            }
+            const vgpPrice = scenario === 'vgp_drop' ? '19.99' : '26.65';
+            return Response.json({
+              products: [
+                {
+                  id: 1,
+                  title: 'Active VGP Sale Game - Nintendo Switch',
+                  handle: 'active-vgp',
+                  product_type: 'Nintendo Switch',
+                  variants: [
+                    {
+                      id: 11,
+                      price: vgpPrice,
+                      compare_at_price: '79.99',
+                      available: true,
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          if (
+            urlStr.includes('videogamesplus.ca/collections/amiibo-collection')
+          ) {
+            if (scenario === 'vgp_outage_new_pnp') {
+              return new Response('Bad Gateway', { status: 502 });
+            }
+            return Response.json({
+              products: [
+                {
+                  id: 901,
+                  title: 'Nintendo Amiibo - Samus Aran [Metroid Series]',
+                  handle: 'samus-amiibo',
+                  variants: [
+                    {
+                      id: 9011,
+                      price: '19.99',
+                      compare_at_price: '33.32',
+                      available: true,
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          if (urlStr.includes('videogamesplus.ca')) {
+            if (scenario === 'vgp_outage_new_pnp') {
+              return new Response('Bad Gateway', { status: 502 });
+            }
+            return Response.json({ products: [] });
+          }
+          if (
+            urlStr.includes('pnpgamesonline.com') &&
+            urlStr.includes('38368')
+          ) {
+            const pnpList = [
+              {
+                id: 2,
+                name: 'Active PNP Sale Game - Switch',
+                permalink: 'https://pnpgamesonline.com/product/active-pnp/',
+                on_sale: true,
+                is_in_stock: true,
+                prices: {
+                  price: '3999',
+                  regular_price: '7999',
+                  sale_price: '3999',
+                  currency_minor_unit: 2,
+                },
+                attributes: [
+                  {
+                    taxonomy: 'pa_platform',
+                    terms: [{ name: 'Nintendo Switch' }],
+                  },
+                ],
+              },
+            ];
+            if (scenario !== 'healthy') {
+              pnpList.push({
+                id: 3,
+                name: 'New PNP Sale Game - Switch',
+                permalink: 'https://pnpgamesonline.com/product/new-pnp/',
+                on_sale: true,
+                is_in_stock: true,
+                prices: {
+                  price: '2999',
+                  regular_price: '5999',
+                  sale_price: '2999',
+                  currency_minor_unit: 2,
+                },
+                attributes: [
+                  {
+                    taxonomy: 'pa_platform',
+                    terms: [{ name: 'Nintendo Switch' }],
+                  },
+                ],
+              });
+            }
+            return Response.json(pnpList);
+          }
+          if (urlStr.includes('pnpgamesonline.com')) {
+            return Response.json([]);
+          }
+          return Response.json({ products: [] });
+        });
+
+      const webPushSpy = vi
+        .spyOn(webPush, 'sendWebPushNotification')
+        .mockResolvedValue({ success: true, status: 201, shouldDelete: false });
+
+      try {
+        // 1. Initial run silently seeds retail_deals_notified_v1 without spamming
+        const r1 = await syncWorkerRetailDeals(mockEnv);
+        expect(r1.notifications?.dispatchedCount).toBe(0);
+        expect(webPushSpy).not.toHaveBeenCalled();
+
+        // 2. Unchanged 12h run suppresses repeat notifications
+        const r2 = await syncWorkerRetailDeals(mockEnv);
+        expect(r2.notifications?.dispatchedCount).toBe(0);
+        expect(webPushSpy).not.toHaveBeenCalled();
+
+        // 3. VGP outage must NOT wipe existing VGP games/toys; only genuinely new PNP deal notifies
+        scenario = 'vgp_outage_new_pnp';
+        const r3 = await syncWorkerRetailDeals(mockEnv);
+        expect(
+          db
+            .prepare(
+              `SELECT retail_on_sale, retail_store FROM games WHERE stable_id = 9620`,
+            )
+            .get(),
+        ).toEqual({ retail_on_sale: 1, retail_store: 'VGP' });
+        expect(
+          db
+            .prepare(
+              `SELECT retail_store, retail_price FROM toys WHERE id = 'samus-vgp-toy'`,
+            )
+            .get(),
+        ).toEqual({ retail_store: 'VGP', retail_price: 1499 });
+        expect(r3.notifications?.dispatchedCount).toBe(1);
+        expect(webPushSpy).toHaveBeenCalledTimes(1);
+        expect(webPushSpy.mock.calls[0][1].title).toContain(
+          'New PNP Sale Game',
+        );
+
+        // 4. VGP recovers with >= $1.00 drop on 9620 -> notifies only 9620
+        webPushSpy.mockClear();
+        scenario = 'vgp_drop';
+        const r4 = await syncWorkerRetailDeals(mockEnv);
+        expect(r4.notifications?.dispatchedCount).toBe(1);
+        expect(webPushSpy).toHaveBeenCalledTimes(1);
+        expect(webPushSpy.mock.calls[0][1].title).toContain(
+          'Active VGP Sale Game',
+        );
+      } finally {
+        webPushSpy.mockRestore();
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('mergeDuplicateGameIntoTarget and applyWorkerCanonicalHierarchyMerge handle cross-region identical CRCs and unverified same-CRC renames cleanly', async () => {
+      db.exec(`
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source, is_verified_physical) VALUES
+          (9630, 34, 'Old Dat Title', 'olddattitle', 'USA', 'Old Dat Title (USA).iso', 'FACE1234', 'dat', 0),
+          (9635, 34, 'Cross Region CRC Game (USA)', 'crossregioncrcgame', 'USA', 'Cross Region.iso', 'CAFE5678', 'dat', 1);
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id) VALUES
+          (9631, '9631', 'Cross Region CRC Game', 34, 888001),
+          (9632, '9632', 'Cross Region CRC Game Stub', 34, NULL);
+        INSERT INTO game_releases (id, game_id, region, rom_name, rom_crc, canonical_release_id, verified_source) VALUES
+          ('9631-1', 9631, 'USA', 'Cross Region.iso', 'CAFE5678', 9635, 'dat'),
+          ('9632-1', 9632, 'Japan', 'Cross Region.iso', 'cafe5678', NULL, NULL);
+        INSERT INTO user_game_releases (user_id, release_id, ownership_status) VALUES
+          (1, '9632-1', 2);
+      `);
+
+      const mergeGameRes = await mergeDuplicateGameIntoTarget(mockEnv, {
+        sourceStableId: 9632,
+        sourceTitle: 'Cross Region CRC Game Stub',
+        sourceSlug: '9632',
+        targetStableId: 9631,
+        targetTitle: 'Cross Region CRC Game',
+        platformId: 34,
+      });
+      expect(mergeGameRes.merged).toBe(true);
+      expect(mergeGameRes.dedupedReleases).toBe(1);
+      expect(
+        db
+          .prepare(
+            `SELECT region, rom_crc FROM game_releases WHERE game_id = 9631`,
+          )
+          .all(),
+      ).toEqual([{ region: 'USA, Japan', rom_crc: 'CAFE5678' }]);
+
+      const canonExisting = db
+        .prepare(`SELECT * FROM canonical_releases WHERE platform_id = 34`)
+        .all() as WorkerCanonicalMergeRow[];
+      const canonRes = await applyWorkerCanonicalHierarchyMerge(
+        mockEnv,
+        [
+          {
+            platform_id: 34,
+            raw_title: 'Renamed Completely Different Title',
+            normalized_title: 'renamedcompletelydifferenttitle',
+            region: 'Europe',
+            variants: null,
+            rom_name: 'Renamed (Europe).iso',
+            rom_crc: 'face1234',
+            serial_code: null,
+            barcode: null,
+            publisher: 'NewPub',
+            source: 'dat',
+            is_verified_physical: 1,
+          },
+        ],
+        canonExisting,
+        {
+          touchedPlatforms: [34],
+          maxWriteBudget: 500,
+          loadPostInsertRows: async () => [],
+        },
+      );
+      expect(canonRes.enrichedCanonical).toBe(1);
+      expect(canonRes.addedCanonical).toBe(0);
+      expect(
+        db
+          .prepare(
+            `SELECT raw_title, region, is_verified_physical FROM canonical_releases WHERE id = 9630`,
+          )
+          .get(),
+      ).toEqual({
+        raw_title: 'Renamed Completely Different Title',
+        region: 'USA, Europe',
+        is_verified_physical: 1,
+      });
     });
   });
 });

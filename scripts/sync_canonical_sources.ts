@@ -267,9 +267,11 @@ export async function syncCanonicalSources(
       ),
     );
     const hasDenormalizedCols = grCols.has('verified_source');
+    const unlinkRomNameExpr =
+      "CASE WHEN LOWER(COALESCE(rom_name, '')) LIKE '%.psv' THEN rom_name ELSE NULL END";
     const unlinkSetSql = hasDenormalizedCols
-      ? 'canonical_release_id = NULL, verified_source = NULL, serial_code = NULL, canonical_title = NULL, publisher = NULL'
-      : 'canonical_release_id = NULL';
+      ? `canonical_release_id = NULL, verified_source = NULL, serial_code = NULL, canonical_title = NULL, publisher = NULL, rom_crc = NULL, rom_name = ${unlinkRomNameExpr}`
+      : `canonical_release_id = NULL, rom_crc = NULL, rom_name = ${unlinkRomNameExpr}`;
 
     const hasLinkedReleaseStmt = db.prepare(
       `SELECT 1 FROM game_releases WHERE canonical_release_id = ? LIMIT 1`,
@@ -284,12 +286,37 @@ export async function syncCanonicalSources(
       : hasDenormalizedCols
         ? db.prepare(
             `UPDATE game_releases
-             SET rom_name = ?, rom_crc = ?, verified_source = 'dat',
-                 serial_code = ?, canonical_title = ?, publisher = ?
+             SET rom_name = ?,
+                 rom_crc = CASE
+                   WHEN ? IS NOT NULL AND ? != ''
+                     AND NOT EXISTS (
+                       SELECT 1 FROM game_releases gr2
+                       WHERE gr2.game_id = game_releases.game_id
+                         AND UPPER(gr2.rom_crc) = UPPER(?)
+                         AND gr2.id != game_releases.id
+                     ) THEN ?
+                   ELSE NULL
+                 END,
+                 verified_source = 'dat',
+                 serial_code = ?,
+                 canonical_title = ?,
+                 publisher = ?
              WHERE canonical_release_id = ?`,
           )
         : db.prepare(
-            `UPDATE game_releases SET rom_name = ?, rom_crc = ? WHERE canonical_release_id = ?`,
+            `UPDATE game_releases
+             SET rom_name = ?,
+                 rom_crc = CASE
+                   WHEN ? IS NOT NULL AND ? != ''
+                     AND NOT EXISTS (
+                       SELECT 1 FROM game_releases gr2
+                       WHERE gr2.game_id = game_releases.game_id
+                         AND UPPER(gr2.rom_crc) = UPPER(?)
+                         AND gr2.id != game_releases.id
+                     ) THEN ?
+                   ELSE NULL
+                 END
+             WHERE canonical_release_id = ?`,
           );
     const deleteStmt = isDryRun
       ? null
@@ -492,6 +519,52 @@ export async function syncCanonicalSources(
       let platUpdated = 0;
       let platDeleted = 0;
 
+      // Remove obsolete DAT canonical rows BEFORE inserts/updates so stale CRCs
+      // or ROM filenames cannot collide with updated rows during batch execution.
+      const rowsToDelete = existingRows.filter(
+        (existing) => !seenExistingIds.has(existing.id),
+      );
+      const romsToDelete = rowsToDelete
+        .map((r) => r.rom_name)
+        .filter((r): r is string => Boolean(r));
+      const idsWithoutRom = rowsToDelete
+        .filter((r) => !r.rom_name)
+        .map((r) => r.id);
+
+      const UNLINK_CHUNK = 50;
+      for (let i = 0; i < romsToDelete.length; i += UNLINK_CHUNK) {
+        const chunk = romsToDelete.slice(i, i + UNLINK_CHUNK);
+        sqlStatements.push(
+          `UPDATE game_releases SET ${unlinkSetSql} WHERE canonical_release_id IN (SELECT id FROM canonical_releases WHERE platform_id = ${plat.id} AND rom_name IN (${chunk.map((r) => escapeSql(r)).join(', ')}));`,
+        );
+      }
+      for (let i = 0; i < idsWithoutRom.length; i += UNLINK_CHUNK) {
+        const chunk = idsWithoutRom.slice(i, i + UNLINK_CHUNK);
+        sqlStatements.push(
+          `UPDATE game_releases SET ${unlinkSetSql} WHERE canonical_release_id IN (${chunk.join(', ')});`,
+        );
+      }
+
+      for (const existing of rowsToDelete) {
+        if (hasLinkedReleaseStmt.get(existing.id) && unlinkReleaseStmt) {
+          unlinkReleaseStmt.run(existing.id);
+        }
+        if (deleteStmt) {
+          deleteStmt.run(existing.id);
+        }
+        if (existing.rom_name) {
+          sqlStatements.push(
+            `DELETE FROM canonical_releases WHERE platform_id = ${plat.id} AND rom_name = ${escapeSql(existing.rom_name)};`,
+          );
+        } else {
+          sqlStatements.push(
+            `DELETE FROM canonical_releases WHERE id = ${existing.id};`,
+          );
+        }
+        deletedCount++;
+        platDeleted++;
+      }
+
       for (let idx = 0; idx < deduplicated.length; idx++) {
         const rel = deduplicated[idx];
         const romCrcVal = rel.rom_crc || null;
@@ -528,7 +601,7 @@ export async function syncCanonicalSources(
             );
           }
           sqlStatements.push(
-            `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, variants, also_released_as, packin_host_normalized_title, redump_disc_id, rom_name, rom_crc, serial_code, barcode, publisher, source, is_verified_physical) VALUES (${plat.id}, ${escapeSql(rel.raw_title)}, ${escapeSql(rel.normalized_title)}, ${escapeSql(regionVal)}, ${escapeSql(variantsVal)}, ${escapeSql(alsoReleasedVal)}, ${escapeSql(packinVal)}, ${escapeSql(redumpIdVal)}, ${escapeSql(romNameVal)}, ${escapeSql(romCrcVal)}, ${escapeSql(serialVal)}, ${escapeSql(barcodeVal)}, ${escapeSql(publisherVal)}, 'dat', ${verifiedVal});`,
+            `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, variants, also_released_as, packin_host_normalized_title, redump_disc_id, rom_name, rom_crc, serial_code, barcode, publisher, source, is_verified_physical) VALUES (${plat.id}, ${escapeSql(rel.raw_title)}, ${escapeSql(rel.normalized_title)}, ${escapeSql(regionVal)}, ${escapeSql(variantsVal)}, ${escapeSql(alsoReleasedVal)}, ${escapeSql(packinVal)}, ${escapeSql(redumpIdVal)}, ${escapeSql(romNameVal)}, ${escapeSql(romCrcVal)}, ${escapeSql(serialVal)}, ${escapeSql(barcodeVal)}, ${escapeSql(publisherVal)}, 'dat', ${verifiedVal}) ON CONFLICT DO NOTHING;`,
           );
           insertedCount++;
           platInserted++;
@@ -590,6 +663,9 @@ export async function syncCanonicalSources(
                   updateLinkedReleaseRomStmt.run(
                     romNameVal,
                     romCrcVal,
+                    romCrcVal,
+                    romCrcVal,
+                    romCrcVal,
                     serialVal,
                     rel.raw_title,
                     publisherVal,
@@ -599,6 +675,9 @@ export async function syncCanonicalSources(
                   updateLinkedReleaseRomStmt.run(
                     romNameVal,
                     romCrcVal,
+                    romCrcVal,
+                    romCrcVal,
+                    romCrcVal,
                     existing.id,
                   );
                 }
@@ -606,13 +685,16 @@ export async function syncCanonicalSources(
               const linkedWhere = romNameVal
                 ? `WHERE canonical_release_id = (SELECT id FROM canonical_releases WHERE rom_name = ${escapeSql(romNameVal)} AND platform_id = ${plat.id} LIMIT 1)`
                 : `WHERE canonical_release_id = ${existing.id}`;
+              const guardedSqlCrcExpr = romCrcVal
+                ? `CASE WHEN NOT EXISTS (SELECT 1 FROM game_releases gr2 WHERE gr2.game_id = game_releases.game_id AND UPPER(gr2.rom_crc) = UPPER(${escapeSql(romCrcVal)}) AND gr2.id != game_releases.id) THEN ${escapeSql(romCrcVal)} ELSE NULL END`
+                : 'NULL';
               if (hasDenormalizedCols) {
                 sqlStatements.push(
-                  `UPDATE game_releases SET rom_name = ${escapeSql(romNameVal)}, rom_crc = ${escapeSql(romCrcVal)}, verified_source = 'dat', serial_code = ${escapeSql(serialVal)}, canonical_title = ${escapeSql(rel.raw_title)}, publisher = ${escapeSql(publisherVal)} ${linkedWhere};`,
+                  `UPDATE game_releases SET rom_name = ${escapeSql(romNameVal)}, rom_crc = ${guardedSqlCrcExpr}, verified_source = 'dat', serial_code = ${escapeSql(serialVal)}, canonical_title = ${escapeSql(rel.raw_title)}, publisher = ${escapeSql(publisherVal)} ${linkedWhere};`,
                 );
               } else {
                 sqlStatements.push(
-                  `UPDATE game_releases SET rom_name = ${escapeSql(romNameVal)}, rom_crc = ${escapeSql(romCrcVal)} ${linkedWhere};`,
+                  `UPDATE game_releases SET rom_name = ${escapeSql(romNameVal)}, rom_crc = ${guardedSqlCrcExpr} ${linkedWhere};`,
                 );
               }
             }
@@ -620,50 +702,6 @@ export async function syncCanonicalSources(
             platUpdated++;
           }
         }
-      }
-
-      const rowsToDelete = existingRows.filter(
-        (existing) => !seenExistingIds.has(existing.id),
-      );
-      const romsToDelete = rowsToDelete
-        .map((r) => r.rom_name)
-        .filter((r): r is string => Boolean(r));
-      const idsWithoutRom = rowsToDelete
-        .filter((r) => !r.rom_name)
-        .map((r) => r.id);
-
-      const UNLINK_CHUNK = 50;
-      for (let i = 0; i < romsToDelete.length; i += UNLINK_CHUNK) {
-        const chunk = romsToDelete.slice(i, i + UNLINK_CHUNK);
-        sqlStatements.push(
-          `UPDATE game_releases SET ${unlinkSetSql} WHERE canonical_release_id IN (SELECT id FROM canonical_releases WHERE platform_id = ${plat.id} AND rom_name IN (${chunk.map((r) => escapeSql(r)).join(', ')}));`,
-        );
-      }
-      for (let i = 0; i < idsWithoutRom.length; i += UNLINK_CHUNK) {
-        const chunk = idsWithoutRom.slice(i, i + UNLINK_CHUNK);
-        sqlStatements.push(
-          `UPDATE game_releases SET ${unlinkSetSql} WHERE canonical_release_id IN (${chunk.join(', ')});`,
-        );
-      }
-
-      for (const existing of rowsToDelete) {
-        if (hasLinkedReleaseStmt.get(existing.id) && unlinkReleaseStmt) {
-          unlinkReleaseStmt.run(existing.id);
-        }
-        if (deleteStmt) {
-          deleteStmt.run(existing.id);
-        }
-        if (existing.rom_name) {
-          sqlStatements.push(
-            `DELETE FROM canonical_releases WHERE platform_id = ${plat.id} AND rom_name = ${escapeSql(existing.rom_name)};`,
-          );
-        } else {
-          sqlStatements.push(
-            `DELETE FROM canonical_releases WHERE id = ${existing.id};`,
-          );
-        }
-        deletedCount++;
-        platDeleted++;
       }
 
       console.log(

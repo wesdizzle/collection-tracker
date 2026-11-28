@@ -802,7 +802,35 @@ export function deduplicateDatReleases(
     }
   }
 
-  return Array.from(releaseMap.values());
+  const dedupedByCrc: CanonicalRelease[] = [];
+  const byUpperCrc = new Map<string, CanonicalRelease>();
+  for (const entry of releaseMap.values()) {
+    const crcUpper = (entry.rom_crc || '').trim().toUpperCase();
+    if (!crcUpper) {
+      dedupedByCrc.push(entry);
+      continue;
+    }
+    const prev = byUpperCrc.get(crcUpper);
+    if (!prev) {
+      byUpperCrc.set(crcUpper, entry);
+      dedupedByCrc.push(entry);
+      continue;
+    }
+    prev.region = mergeCanonicalRegions(prev.region, entry.region);
+    if (entry.is_verified_physical === 1 && prev.is_verified_physical !== 1) {
+      prev.is_verified_physical = 1;
+      prev.rom_name = entry.rom_name;
+      prev.raw_title = entry.raw_title;
+      prev.normalized_title = entry.normalized_title;
+    }
+    if (!prev.variants && entry.variants) prev.variants = entry.variants;
+    if (!prev.serial_code && entry.serial_code) {
+      prev.serial_code = entry.serial_code;
+    }
+    if (!prev.publisher && entry.publisher) prev.publisher = entry.publisher;
+  }
+
+  return dedupedByCrc;
 }
 
 const REGION_OVERLAP_ALIAS_MAP: Record<string, string> = {
@@ -909,6 +937,49 @@ export function regionsOverlap(
     if (setB.has(tok)) return true;
   }
   return false;
+}
+
+/**
+ * Merges two release region strings into a canonical comma-delimited string without
+ * duplicating overlapping aliases (or losing distinct regions when folding cross-region
+ * identical-CRC releases).
+ */
+export function mergeCanonicalRegions(
+  regA: string | null | undefined,
+  regB: string | null | undefined,
+): string | null {
+  const a = (regA || '').trim();
+  const b = (regB || '').trim();
+  if (!a && !b) return null;
+  if (!a) return b;
+  if (!b) return a;
+  const tokA = normalizeRegionTokens(a);
+  const tokB = normalizeRegionTokens(b);
+  if (tokA.has('World') || tokB.has('World')) return 'World';
+  if (a.toLowerCase() === b.toLowerCase()) return a;
+
+  const isSubset = (sub: Set<string>, sup: Set<string>): boolean => {
+    for (const tok of sub) {
+      if (!sup.has(tok)) return false;
+    }
+    return true;
+  };
+  if (isSubset(tokB, tokA)) return a;
+  if (isSubset(tokA, tokB)) return b;
+
+  const mergedParts: string[] = [];
+  const seenNorm = new Set<string>();
+  for (const raw of [...a.split(/[,/]+/), ...b.split(/[,/]+/)]) {
+    const part = raw.trim();
+    if (!part) continue;
+    const normSet = normalizeRegionTokens(part);
+    const normKey =
+      normSet.size === 1 ? Array.from(normSet)[0] : part.toLowerCase();
+    if (seenNorm.has(normKey)) continue;
+    seenNorm.add(normKey);
+    mergedParts.push(part);
+  }
+  return mergedParts.length > 0 ? mergedParts.join(', ') : a;
 }
 
 /**
@@ -1131,6 +1202,25 @@ export interface PhysicalMediaSignatureLike {
 }
 
 /**
+ * Returns true when two release rows share a non-empty physical ROM CRC without
+ * conflicting multi-disc indicators (independent of region string).
+ */
+export function hasSamePhysicalRomCrc(
+  a: Pick<PhysicalMediaSignatureLike, 'rom_crc' | 'rom_name'>,
+  b: Pick<PhysicalMediaSignatureLike, 'rom_crc' | 'rom_name'>,
+): boolean {
+  const crcA = (a.rom_crc || '').trim().toUpperCase();
+  const crcB = (b.rom_crc || '').trim().toUpperCase();
+  if (!crcA || !crcB || crcA !== crcB) return false;
+  const discA = a.rom_name ? extractDiscLabel(a.rom_name) : null;
+  const discB = b.rom_name ? extractDiscLabel(b.rom_name) : null;
+  if (discA && discB && discA.toLowerCase() !== discB.toLowerCase()) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Returns true when two release rows represent the exact same physical media unit
  * (same non-empty ROM CRC in an overlapping region without distinct disc labels, OR
  * same 5-char Switch product code and cart revision in an overlapping region).
@@ -1142,14 +1232,7 @@ export function isIdenticalPhysicalMediaSignature(
 ): boolean {
   if (!regionsOverlap(a.region, b.region)) return false;
 
-  const crcA = (a.rom_crc || '').trim().toUpperCase();
-  const crcB = (b.rom_crc || '').trim().toUpperCase();
-  if (crcA && crcB && crcA === crcB) {
-    const discA = a.rom_name ? extractDiscLabel(a.rom_name) : null;
-    const discB = b.rom_name ? extractDiscLabel(b.rom_name) : null;
-    if (discA && discB && discA.toLowerCase() !== discB.toLowerCase()) {
-      return false;
-    }
+  if (hasSamePhysicalRomCrc(a, b)) {
     return true;
   }
 

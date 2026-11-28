@@ -33,7 +33,7 @@ export interface PlatformRow {
   display_name: string | null;
   brand: string | null;
   launch_date: string | null;
-  parent_platform_id: number | null;
+  parent_platform_id?: number | null;
 }
 
 export interface ReleaseRow {
@@ -310,10 +310,8 @@ function cleanPlatformName(name: string): string {
 }
 
 /**
- * Resolves platform ID to an array of platform IDs that are scanned together.
- * Specifically, NES (13) and Famicom (53) are mapped symmetrically,
- * and child platforms (e.g. New 3DS under 3DS, Famicom under NES)
- * are included when scanning parent platforms.
+ * Resolves the database platform IDs scanned for a target folder platform,
+ * including any dynamic child platforms when `allPlatforms` supplies hierarchy links.
  */
 export function getScannedPlatformIds(
   platformId: number,
@@ -321,21 +319,12 @@ export function getScannedPlatformIds(
 ): number[] {
   const ids = new Set<number>([platformId]);
 
-  // Symmetrical platforms (NES & Famicom)
-  if (platformId === 13 || platformId === 53) {
-    return [13, 53];
-  }
-
-  // Child platforms resolution
   if (allPlatforms) {
     for (const p of allPlatforms) {
       if (p.parent_platform_id === platformId) {
         ids.add(p.id);
       }
     }
-  } else {
-    // Known hierarchy fallbacks
-    if (platformId === 23) ids.add(25); // New 3DS under 3DS
   }
 
   return Array.from(ids);

@@ -25,6 +25,8 @@ import {
   isCoarseReleaseSubsumedByExisting,
   findUpgradeableCoarseRelease,
   isIdenticalPhysicalMediaSignature,
+  hasSamePhysicalRomCrc,
+  mergeCanonicalRegions,
   composeMergedReleaseVariant,
   CanonicalLinkingExclusivityGuard,
   CanonicalRelease,
@@ -1507,6 +1509,51 @@ describe('Canonical Releases & Physical Verification Engine', () => {
       ]);
       expect(result).toHaveLength(1);
       expect(result[0].raw_title).toBe('Bloodborne');
+    });
+
+    it('collapses same-CRC entries in deduplicateDatReleases and merges cross-region labels via hasSamePhysicalRomCrc/mergeCanonicalRegions', () => {
+      expect(
+        hasSamePhysicalRomCrc(
+          { rom_crc: 'deadbeef', rom_name: 'Game (USA).iso' },
+          { rom_crc: 'DEADBEEF', rom_name: 'Game (Europe).iso' },
+        ),
+      ).toBe(true);
+      expect(
+        hasSamePhysicalRomCrc(
+          { rom_crc: 'deadbeef', rom_name: 'Game (USA) (Disc 1).iso' },
+          { rom_crc: 'DEADBEEF', rom_name: 'Game (USA) (Disc 2).iso' },
+        ),
+      ).toBe(false);
+      expect(mergeCanonicalRegions('USA', 'Europe')).toBe('USA, Europe');
+      expect(mergeCanonicalRegions('USA, Europe', 'USA')).toBe('USA, Europe');
+      expect(mergeCanonicalRegions('USA', 'World')).toBe('World');
+
+      const deduped = deduplicateDatReleases(34, [
+        {
+          name: 'Regional Alias Alpha (USA)',
+          publisher: 'PubA',
+          roms: [
+            {
+              name: 'Regional Alias Alpha (USA).iso',
+              crc: 'aaaa1234',
+              serial: 'CUSA-00001',
+            },
+          ],
+        },
+        {
+          name: 'Regional Alias Beta (Europe)',
+          roms: [
+            {
+              name: 'Regional Alias Beta (Europe).iso',
+              crc: 'AAAA1234',
+            },
+          ],
+        },
+      ]);
+      expect(deduped).toHaveLength(1);
+      expect(deduped[0].region).toBe('USA, Europe');
+      expect(deduped[0].serial_code).toBe('CUSA-00001');
+      expect(deduped[0].publisher).toBe('PubA');
     });
   });
 
