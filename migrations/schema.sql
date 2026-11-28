@@ -15,8 +15,7 @@ CREATE TABLE IF NOT EXISTS platforms (
     image_url TEXT,
     description TEXT,
     display_name TEXT,
-    igdb_id INTEGER,
-    parent_platform_id INTEGER
+    igdb_id INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS toy_series (
@@ -272,6 +271,9 @@ CREATE INDEX IF NOT EXISTS idx_canonical_releases_packin_host
     ON canonical_releases (platform_id, packin_host_normalized_title)
     WHERE packin_host_normalized_title IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_canonical_rom_name ON canonical_releases (rom_name);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_canonical_unique_crc
+    ON canonical_releases (platform_id, UPPER(rom_crc))
+    WHERE rom_crc IS NOT NULL AND rom_crc != '';
 
 CREATE INDEX IF NOT EXISTS idx_game_releases_canonical_release_id ON game_releases (canonical_release_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_game_releases_unique_canonical
@@ -283,6 +285,9 @@ CREATE INDEX IF NOT EXISTS idx_game_releases_rom_crc
     ON game_releases (rom_crc)
     WHERE rom_crc IS NOT NULL AND rom_crc != '';
 CREATE INDEX IF NOT EXISTS idx_game_releases_rom_name ON game_releases (rom_name);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_game_releases_unique_crc
+    ON game_releases (game_id, UPPER(rom_crc))
+    WHERE rom_crc IS NOT NULL AND rom_crc != '';
 
 CREATE INDEX IF NOT EXISTS idx_toys_amiibo_id ON toys (amiibo_id);
 CREATE INDEX IF NOT EXISTS idx_toys_line ON toys (line);
@@ -300,60 +305,59 @@ CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions (user_id);
 -- 4. BASE REFERENCE CATALOG (PLATFORMS & TOY SERIES)
 -- ============================================================================
 
-INSERT OR IGNORE INTO platforms (id, name, brand, launch_date, image_url, description, display_name, igdb_id, parent_platform_id) VALUES
-  (1, '3DO Interactive Multiplayer', '3DO', '1993-10-04', NULL, NULL, '3DO Interactive Multiplayer', 50, NULL),
-  (2, 'Atari 2600', 'Atari', '1977-09-11', NULL, NULL, 'Atari 2600', 59, NULL),
-  (3, 'Atari 5200', 'Atari', '1982-01-01', NULL, NULL, 'Atari 5200', 66, NULL),
-  (4, 'Atari 7800', 'Atari', '1986-05-01', NULL, NULL, 'Atari 7800', 60, NULL),
-  (5, 'Atari Lynx', 'Atari', '1989-09-01', NULL, NULL, 'Atari Lynx', 61, NULL),
-  (6, 'Atari Jaguar', 'Atari', '1993-11-23', NULL, NULL, 'Atari Jaguar', 62, NULL),
-  (7, 'ColecoVision', 'Coleco', '1982-08-01', NULL, NULL, 'ColecoVision', 68, NULL),
-  (8, 'Intellivision', 'Intellivision', '1979-01-01', NULL, NULL, 'Intellivision', 67, NULL),
-  (9, 'Neo Geo AES', 'Neo Geo', '1991-07-01', NULL, NULL, 'Neo Geo AES', 80, NULL),
-  (10, 'Neo Geo CD', 'Neo Geo', '1994-09-09', NULL, NULL, 'Neo Geo CD', 136, NULL),
-  (11, 'Neo Geo Pocket Color', 'Neo Geo', '1999-03-19', NULL, NULL, 'Neo Geo Pocket Color', 120, NULL),
-  (12, 'Neo Geo X', 'Neo Geo', '2012-12-18', NULL, NULL, 'Neo Geo X', 377, NULL),
-  (13, 'Nintendo Entertainment System', 'Nintendo', '1983-07-15', NULL, NULL, 'Nintendo Entertainment System / Famicom', 18, NULL),
-  (14, 'Game Boy', 'Nintendo', '1989-04-21', NULL, NULL, 'Game Boy', 33, NULL),
-  (15, 'Super Nintendo Entertainment System', 'Nintendo', '1990-11-21', NULL, NULL, 'Super Nintendo Entertainment System / Super Famicom', 19, NULL),
-  (16, 'Virtual Boy', 'Nintendo', '1995-07-21', NULL, NULL, 'Virtual Boy', 87, NULL),
-  (17, 'Nintendo 64', 'Nintendo', '1996-06-23', NULL, NULL, 'Nintendo 64', 4, NULL),
-  (18, 'Game Boy Color', 'Nintendo', '1998-10-21', NULL, NULL, 'Game Boy Color', 22, NULL),
-  (19, 'Game Boy Advance', 'Nintendo', '2001-03-21', NULL, NULL, 'Game Boy Advance', 24, NULL),
-  (20, 'Nintendo GameCube', 'Nintendo', '2001-09-14', NULL, NULL, 'Nintendo GameCube', 21, NULL),
-  (21, 'Nintendo DS', 'Nintendo', '2004-11-21', NULL, NULL, 'Nintendo DS', 20, NULL),
-  (22, 'Wii', 'Nintendo', '2006-11-19', NULL, NULL, 'Wii', 5, NULL),
-  (23, 'Nintendo 3DS', 'Nintendo', '2011-02-26', NULL, NULL, 'Nintendo 3DS', 37, NULL),
-  (24, 'Wii U', 'Nintendo', '2012-11-18', NULL, NULL, 'Wii U', 41, NULL),
-  (25, 'New Nintendo 3DS', 'Nintendo', '2014-10-11', NULL, NULL, 'New Nintendo 3DS', 137, NULL),
-  (26, 'Nintendo Switch', 'Nintendo', '2017-03-03', NULL, NULL, 'Nintendo Switch', 130, NULL),
-  (27, 'Nintendo Switch 2', 'Nintendo', '2025-06-05', NULL, NULL, 'Nintendo Switch 2', 508, NULL),
-  (28, 'Philips CD-i', 'Philips', '1991-12-03', NULL, NULL, 'Philips CD-i', 117, NULL),
-  (29, 'PlayStation', 'PlayStation', '1994-12-03', NULL, NULL, 'PlayStation', 7, NULL),
-  (30, 'PlayStation 2', 'PlayStation', '2000-03-04', NULL, NULL, 'PlayStation 2', 8, NULL),
-  (31, 'PlayStation Portable', 'PlayStation', '2004-12-12', NULL, NULL, 'PlayStation Portable', 38, NULL),
-  (32, 'PlayStation 3', 'PlayStation', '2006-11-11', NULL, NULL, 'PlayStation 3', 9, NULL),
-  (33, 'PlayStation Vita', 'PlayStation', '2011-12-17', NULL, NULL, 'PlayStation Vita', 46, NULL),
-  (34, 'PlayStation 4', 'PlayStation', '2013-11-15', NULL, NULL, 'PlayStation 4', 48, NULL),
-  (35, 'PlayStation 5', 'PlayStation', '2020-11-12', NULL, NULL, 'PlayStation 5', 167, NULL),
-  (36, 'Sega Master System', 'Sega', '1985-10-20', NULL, NULL, 'Sega Master System', 64, NULL),
-  (37, 'Sega Genesis', 'Sega', '1988-10-29', NULL, NULL, 'Genesis / Mega Drive', 29, NULL),
-  (38, 'Sega Game Gear', 'Sega', '1990-10-06', NULL, NULL, 'Sega Game Gear', 35, NULL),
-  (39, 'Sega CD', 'Sega', '1991-12-12', NULL, NULL, 'Sega CD / Mega-CD', 78, NULL),
-  (40, 'Sega Pico', 'Sega', '1993-06-26', NULL, NULL, 'Sega Pico', 339, NULL),
-  (41, 'Sega 32X', 'Sega', '1994-11-21', NULL, NULL, 'Sega 32X', 30, NULL),
-  (42, 'Sega Saturn', 'Sega', '1994-11-22', NULL, NULL, 'Sega Saturn', 32, NULL),
-  (43, 'Dreamcast', 'Sega', '1998-11-27', NULL, NULL, 'Dreamcast', 23, NULL),
-  (44, 'Game.com', 'Tiger Electronics', '1997-08-01', NULL, NULL, 'Game.com', 379, NULL),
-  (45, 'TurboGrafx-16', 'TurboGrafx', '1987-10-30', NULL, NULL, 'TurboGrafx-16 / PC Engine', 86, NULL),
-  (46, 'TurboGrafx CD', 'TurboGrafx', '1988-12-04', NULL, NULL, 'TurboGrafx CD / PC Engine CD', 150, NULL),
-  (47, 'Xbox', 'Xbox', '2001-11-15', NULL, NULL, 'Xbox', 11, NULL),
-  (48, 'Xbox 360', 'Xbox', '2005-11-22', NULL, NULL, 'Xbox 360', 12, NULL),
-  (49, 'Xbox One', 'Xbox', '2013-11-22', NULL, NULL, 'Xbox One', 49, NULL),
-  (50, 'Xbox Series X', 'Xbox', '2020-11-10', NULL, NULL, 'Xbox Series X', 169, NULL),
-  (53, 'Famicom', 'Nintendo', '1983-07-15', NULL, NULL, 'Famicom', 99, 13),
-  (54, 'Famicom Disk System', 'Nintendo', '1986-02-21', NULL, NULL, 'Famicom Disk System', 51, NULL),
-  (55, 'Nintendo 64DD', 'Nintendo', '1999-12-01', NULL, NULL, 'Nintendo 64DD', 416, NULL);
+INSERT OR IGNORE INTO platforms (id, name, brand, launch_date, image_url, description, display_name, igdb_id) VALUES
+  (1, '3DO Interactive Multiplayer', '3DO', '1993-10-04', NULL, NULL, '3DO Interactive Multiplayer', 50),
+  (2, 'Atari 2600', 'Atari', '1977-09-11', NULL, NULL, 'Atari 2600', 59),
+  (3, 'Atari 5200', 'Atari', '1982-01-01', NULL, NULL, 'Atari 5200', 66),
+  (4, 'Atari 7800', 'Atari', '1986-05-01', NULL, NULL, 'Atari 7800', 60),
+  (5, 'Atari Lynx', 'Atari', '1989-09-01', NULL, NULL, 'Atari Lynx', 61),
+  (6, 'Atari Jaguar', 'Atari', '1993-11-23', NULL, NULL, 'Atari Jaguar', 62),
+  (7, 'ColecoVision', 'Coleco', '1982-08-01', NULL, NULL, 'ColecoVision', 68),
+  (8, 'Intellivision', 'Intellivision', '1979-01-01', NULL, NULL, 'Intellivision', 67),
+  (9, 'Neo Geo AES', 'Neo Geo', '1991-07-01', NULL, NULL, 'Neo Geo AES', 80),
+  (10, 'Neo Geo CD', 'Neo Geo', '1994-09-09', NULL, NULL, 'Neo Geo CD', 136),
+  (11, 'Neo Geo Pocket Color', 'Neo Geo', '1999-03-19', NULL, NULL, 'Neo Geo Pocket Color', 120),
+  (12, 'Neo Geo X', 'Neo Geo', '2012-12-18', NULL, NULL, 'Neo Geo X', 377),
+  (13, 'Nintendo Entertainment System', 'Nintendo', '1983-07-15', NULL, NULL, 'Nintendo Entertainment System / Famicom', 18),
+  (14, 'Game Boy', 'Nintendo', '1989-04-21', NULL, NULL, 'Game Boy', 33),
+  (15, 'Super Nintendo Entertainment System', 'Nintendo', '1990-11-21', NULL, NULL, 'Super Nintendo Entertainment System / Super Famicom', 19),
+  (16, 'Virtual Boy', 'Nintendo', '1995-07-21', NULL, NULL, 'Virtual Boy', 87),
+  (17, 'Nintendo 64', 'Nintendo', '1996-06-23', NULL, NULL, 'Nintendo 64', 4),
+  (18, 'Game Boy Color', 'Nintendo', '1998-10-21', NULL, NULL, 'Game Boy Color', 22),
+  (19, 'Game Boy Advance', 'Nintendo', '2001-03-21', NULL, NULL, 'Game Boy Advance', 24),
+  (20, 'Nintendo GameCube', 'Nintendo', '2001-09-14', NULL, NULL, 'Nintendo GameCube', 21),
+  (21, 'Nintendo DS', 'Nintendo', '2004-11-21', NULL, NULL, 'Nintendo DS', 20),
+  (22, 'Wii', 'Nintendo', '2006-11-19', NULL, NULL, 'Wii', 5),
+  (23, 'Nintendo 3DS', 'Nintendo', '2011-02-26', NULL, NULL, 'Nintendo 3DS', 37),
+  (24, 'Wii U', 'Nintendo', '2012-11-18', NULL, NULL, 'Wii U', 41),
+  (25, 'New Nintendo 3DS', 'Nintendo', '2014-10-11', NULL, NULL, 'New Nintendo 3DS', 137),
+  (26, 'Nintendo Switch', 'Nintendo', '2017-03-03', NULL, NULL, 'Nintendo Switch', 130),
+  (27, 'Nintendo Switch 2', 'Nintendo', '2025-06-05', NULL, NULL, 'Nintendo Switch 2', 508),
+  (28, 'Philips CD-i', 'Philips', '1991-12-03', NULL, NULL, 'Philips CD-i', 117),
+  (29, 'PlayStation', 'PlayStation', '1994-12-03', NULL, NULL, 'PlayStation', 7),
+  (30, 'PlayStation 2', 'PlayStation', '2000-03-04', NULL, NULL, 'PlayStation 2', 8),
+  (31, 'PlayStation Portable', 'PlayStation', '2004-12-12', NULL, NULL, 'PlayStation Portable', 38),
+  (32, 'PlayStation 3', 'PlayStation', '2006-11-11', NULL, NULL, 'PlayStation 3', 9),
+  (33, 'PlayStation Vita', 'PlayStation', '2011-12-17', NULL, NULL, 'PlayStation Vita', 46),
+  (34, 'PlayStation 4', 'PlayStation', '2013-11-15', NULL, NULL, 'PlayStation 4', 48),
+  (35, 'PlayStation 5', 'PlayStation', '2020-11-12', NULL, NULL, 'PlayStation 5', 167),
+  (36, 'Sega Master System', 'Sega', '1985-10-20', NULL, NULL, 'Sega Master System', 64),
+  (37, 'Sega Genesis', 'Sega', '1988-10-29', NULL, NULL, 'Genesis / Mega Drive', 29),
+  (38, 'Sega Game Gear', 'Sega', '1990-10-06', NULL, NULL, 'Sega Game Gear', 35),
+  (39, 'Sega CD', 'Sega', '1991-12-12', NULL, NULL, 'Sega CD / Mega-CD', 78),
+  (40, 'Sega Pico', 'Sega', '1993-06-26', NULL, NULL, 'Sega Pico', 339),
+  (41, 'Sega 32X', 'Sega', '1994-11-21', NULL, NULL, 'Sega 32X', 30),
+  (42, 'Sega Saturn', 'Sega', '1994-11-22', NULL, NULL, 'Sega Saturn', 32),
+  (43, 'Dreamcast', 'Sega', '1998-11-27', NULL, NULL, 'Dreamcast', 23),
+  (44, 'Game.com', 'Tiger Electronics', '1997-08-01', NULL, NULL, 'Game.com', 379),
+  (45, 'TurboGrafx-16', 'TurboGrafx', '1987-10-30', NULL, NULL, 'TurboGrafx-16 / PC Engine', 86),
+  (46, 'TurboGrafx CD', 'TurboGrafx', '1988-12-04', NULL, NULL, 'TurboGrafx CD / PC Engine CD', 150),
+  (47, 'Xbox', 'Xbox', '2001-11-15', NULL, NULL, 'Xbox', 11),
+  (48, 'Xbox 360', 'Xbox', '2005-11-22', NULL, NULL, 'Xbox 360', 12),
+  (49, 'Xbox One', 'Xbox', '2013-11-22', NULL, NULL, 'Xbox One', 49),
+  (50, 'Xbox Series X', 'Xbox', '2020-11-10', NULL, NULL, 'Xbox Series X', 169),
+  (54, 'Famicom Disk System', 'Nintendo', '1986-02-21', NULL, NULL, 'Famicom Disk System', 51),
+  (55, 'Nintendo 64DD', 'Nintendo', '1999-12-01', NULL, NULL, 'Nintendo 64DD', 416);
 
 INSERT OR IGNORE INTO toy_series (id, line, name, sort_index) VALUES
   ('amiibo-animal-crossing', 'amiibo', 'Animal Crossing', NULL),

@@ -27,7 +27,7 @@ describe('bootstrapInstance & hydrateCanonicalReleasesFromSnapshotFile', () => {
       skipDatsSync: true,
     });
 
-    expect(result.platformsCount).toBe(53);
+    expect(result.platformsCount).toBe(52);
     expect(result.toySeriesCount).toBe(41);
     expect(result.retiredToysCount).toBe(547);
     expect(result.curatedGamesCount).toBe(3);

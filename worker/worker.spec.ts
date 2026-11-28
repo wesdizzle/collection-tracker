@@ -14032,6 +14032,7 @@ describe('Worker API Logic', () => {
 
       // 2) Seed null-CRC DAT rows for Darksiders #2808/#2809 and Doom v01.00 + distinct Doom v02.00 past cursor
       db.exec(`
+        DELETE FROM canonical_releases WHERE platform_id = 34 AND rom_crc = 'f41c8bae';
         INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_name, rom_crc, serial_code, source, is_verified_physical) VALUES
           (1216347, 34, 'Darksiders - Warmastered Edition', 'darksiderswarmastered', 'USA', 'Warmastered Edition', NULL, NULL, 'CUSA-05347', 'dat', 1),
           (1216349, 34, 'Darksiders II - Deathinitive Edition', 'darksidersiideathinitive', 'USA', 'Deathinitive Edition', NULL, NULL, 'CUSA-02420', 'dat', 1),
