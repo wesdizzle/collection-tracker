@@ -13914,5 +13914,178 @@ describe('Worker API Logic', () => {
         fetchSpy.mockRestore();
       }
     });
+
+    it('preserves rom_name/rom_crc in applyWorkerCanonicalHierarchyMerge and collapses redundant null-CRC releases without false series alerts', async () => {
+      db.exec(`
+        INSERT OR IGNORE INTO platforms (id, name, display_name, igdb_id) VALUES (34, 'ps4', 'PlayStation 4', 48);
+        UPDATE users SET home_region = 'USA', auto_seek_release_scope = 'all_releases' WHERE id = 1;
+        INSERT INTO users (id, username, home_region, auto_seek_release_scope)
+        VALUES (2, 'onepergame_user', 'USA', 'one_per_game');
+        INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored) VALUES
+          (1, 'series', 'Darksiders', 2, 'home', 0),
+          (1, 'series', 'Doom', 2, 'home', 0),
+          (2, 'series', 'Doom', 2, 'home', 0);
+        INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, preferences_json, user_agent, created_at, updated_at) VALUES
+          ('sub-darksiders-1', 1, 'https://push.example.com/u1-ds', 'p256', 'auth', '{"enabled":true,"notify_watched_series":true}', 'agent', datetime('now'), datetime('now'));
+
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id, canonical_series, collections) VALUES
+          (2808, '2808', 'Darksiders II: Deathinitive Edition', 34, 20048, 'Darksiders', 'Darksiders'),
+          (2809, '2809', 'Darksiders: Warmastered Edition', 34, 25081, 'Darksiders', 'Darksiders'),
+          (2847, '2847', 'Doom: The Classics Collection', 34, 144510, 'Doom', 'Doom');
+
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_name, rom_crc, serial_code, source, is_verified_physical) VALUES
+          (725078, 34, 'Darksiders II - Deathinitive Edition', 'darksidersiideathinitive', 'USA', NULL, 'Darksiders II - Deathinitive Edition (USA) (En,Fr,Es).iso', '4c06cb69', 'CUSA-02420', 'dat', 1),
+          (725162, 34, 'Darksiders - Warmastered Edition', 'darksiderswarmastered', 'USA', NULL, 'Darksiders - Warmastered Edition (USA).iso', 'bdaaf829', 'CUSA-05347', 'dat', 1),
+          (726702, 34, 'Doom - The Classics Collection', 'doomclassicscollection', 'USA', NULL, 'Doom - The Classics Collection (USA) (En,Ja,Fr,De,Es,It) (v01.00).iso', 'eb629249', 'CUSA-28429', 'dat', 1);
+
+        INSERT INTO game_releases (id, game_id, region, variants, rom_name, rom_crc, serial_code, canonical_release_id, verified_source) VALUES
+          ('2808-1', 2808, 'USA', NULL, 'Darksiders II - Deathinitive Edition (USA) (En,Fr,Es).iso', '4c06cb69', 'CUSA-02420', 725078, 'dat'),
+          ('2809-1', 2809, 'USA', NULL, 'Darksiders - Warmastered Edition (USA).iso', 'bdaaf829', 'CUSA-05347', 725162, 'dat'),
+          ('2847-1', 2847, 'USA', NULL, 'Doom - The Classics Collection (USA) (En,Ja,Fr,De,Es,It) (v01.00).iso', 'eb629249', 'CUSA-28429', 726702, 'dat');
+
+        INSERT INTO user_game_releases (user_id, release_id, ownership_status, has_media) VALUES
+          (1, '2808-1', 1, 1),
+          (1, '2809-1', 1, 1),
+          (1, '2847-1', 1, 1),
+          (2, '2847-1', 1, 1);
+
+        INSERT INTO sync_state (key, value) VALUES
+          ('catalog_seed_cursor', '1216340');
+      `);
+
+      // 1) Verify applyWorkerCanonicalHierarchyMerge preserves rom_name/rom_crc and does NOT insert null-CRC DAT duplicates
+      const initialExisting = db
+        .prepare(
+          `SELECT id, platform_id, raw_title, normalized_title, region, variants,
+                  also_released_as, packin_host_normalized_title, rom_name, rom_crc,
+                  serial_code, barcode, publisher, source, is_verified_physical
+           FROM canonical_releases WHERE platform_id = 34`,
+        )
+        .all() as WorkerCanonicalMergeRow[];
+
+      const mergeRes = await applyWorkerCanonicalHierarchyMerge(
+        mockEnv,
+        [
+          // Same release missing CRC with edition variant must NOT create duplicate canonical row
+          {
+            platform_id: 34,
+            raw_title: 'Darksiders - Warmastered Edition',
+            normalized_title: 'darksiderswarmastered',
+            region: 'USA',
+            variants: 'Warmastered Edition',
+            rom_name: null,
+            rom_crc: null,
+            serial_code: 'CUSA-05347',
+            source: 'dat',
+            is_verified_physical: 1,
+          },
+          // Distinct v02.00 Redump release MUST preserve rom_name & rom_crc on INSERT
+          {
+            platform_id: 34,
+            raw_title: 'Doom - The Classics Collection',
+            normalized_title: 'doomclassicscollection',
+            region: 'USA',
+            variants: 'v02.00',
+            rom_name: 'Doom - The Classics Collection (USA) (v02.00).iso',
+            rom_crc: 'f41c8bae',
+            serial_code: 'CUSA-28429',
+            source: 'dat',
+            is_verified_physical: 1,
+          },
+        ],
+        initialExisting,
+        {
+          touchedPlatforms: [34],
+          maxWriteBudget: 500,
+          loadPostInsertRows: async () => [],
+        },
+      );
+      expect(mergeRes.addedCanonical).toBe(1);
+      const v02Row = db
+        .prepare(
+          `SELECT rom_name, rom_crc, variants FROM canonical_releases WHERE platform_id = 34 AND rom_crc = 'f41c8bae'`,
+        )
+        .get() as {
+        rom_name: string | null;
+        rom_crc: string | null;
+        variants: string | null;
+      };
+      expect(v02Row).toEqual({
+        rom_name: 'Doom - The Classics Collection (USA) (v02.00).iso',
+        rom_crc: 'f41c8bae',
+        variants: 'v02.00',
+      });
+      const existingWarmastered = db
+        .prepare(
+          `SELECT rom_name, rom_crc FROM canonical_releases WHERE id = 725162`,
+        )
+        .get() as { rom_name: string | null; rom_crc: string | null };
+      expect(existingWarmastered.rom_crc).toBe('bdaaf829');
+
+      // 2) Seed null-CRC DAT rows for Darksiders #2808/#2809 and Doom v01.00 + distinct Doom v02.00 past cursor
+      db.exec(`
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_name, rom_crc, serial_code, source, is_verified_physical) VALUES
+          (1216347, 34, 'Darksiders - Warmastered Edition', 'darksiderswarmastered', 'USA', 'Warmastered Edition', NULL, NULL, 'CUSA-05347', 'dat', 1),
+          (1216349, 34, 'Darksiders II - Deathinitive Edition', 'darksidersiideathinitive', 'USA', 'Deathinitive Edition', NULL, NULL, 'CUSA-02420', 'dat', 1),
+          (1216499, 34, 'Doom - The Classics Collection', 'doomclassicscollection', 'USA', 'v01.00', NULL, NULL, 'CUSA-28429', 'dat', 1),
+          (1216500, 34, 'Doom - The Classics Collection', 'doomclassicscollection', 'USA', 'v02.00', 'Doom - The Classics Collection (USA) (v02.00).iso', 'f41c8bae', 'CUSA-28429', 'dat', 1);
+      `);
+
+      const webPushSpy = vi
+        .spyOn(webPush, 'sendWebPushNotification')
+        .mockResolvedValue({ success: true, status: 201, shouldDelete: false });
+      try {
+        await syncWorkerBroadCatalogPopulation(mockEnv);
+
+        // Redundant null-CRC Darksiders & Doom v01.00 rows must collapse (0 added)
+        expect(
+          db
+            .prepare(
+              `SELECT id FROM game_releases WHERE game_id IN (2808, 2809)`,
+            )
+            .all(),
+        ).toHaveLength(2);
+        const doomRels = db
+          .prepare(
+            `SELECT id, variants, rom_crc FROM game_releases WHERE game_id = 2847 ORDER BY id ASC`,
+          )
+          .all() as Array<{
+          id: string;
+          variants: string | null;
+          rom_crc: string | null;
+        }>;
+        expect(doomRels).toEqual([
+          { id: '2847-1', variants: null, rom_crc: 'eb629249' },
+          { id: '2847-2', variants: 'v02.00', rom_crc: 'f41c8bae' },
+        ]);
+
+        // Under all_releases (user 1), distinct Doom v02.00 is Seeking (2) while one_per_game (user 2) stays untracked
+        const u1Seek = db
+          .prepare(
+            `SELECT ownership_status FROM user_game_releases WHERE user_id = 1 AND release_id = '2847-2'`,
+          )
+          .get() as { ownership_status: number } | undefined;
+        const u2Seek = db
+          .prepare(
+            `SELECT ownership_status FROM user_game_releases WHERE user_id = 2 AND release_id = '2847-2'`,
+          )
+          .get();
+        expect(u1Seek?.ownership_status).toBe(2);
+        expect(u2Seek).toBeUndefined();
+
+        // Only Doom v02.00 triggers a push notification, formatted with full game title + variant (never bare series name)
+        expect(webPushSpy).toHaveBeenCalledTimes(1);
+        expect(webPushSpy).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            title: '✨ New in Doom: Doom: The Classics Collection — v02.00',
+            body: 'Added to your Seeking list (PlayStation 4).',
+          }),
+          expect.anything(),
+        );
+      } finally {
+        webPushSpy.mockRestore();
+      }
+    });
   });
 });

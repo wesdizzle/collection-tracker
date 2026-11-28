@@ -16,7 +16,10 @@ import {
   hasEraDiscrepancy,
   findCanonicalBundle,
   normalizeRegionTokens,
+  normalizeSerialTokens,
   regionsOverlap,
+  serialCodesOverlap,
+  isRedundantNullCrcReleaseForExisting,
   CanonicalRelease,
 } from './canonical_releases.js';
 import {
@@ -1514,6 +1517,95 @@ describe('Canonical Releases & Physical Verification Engine', () => {
       expect(regionsOverlap(null, 'USA')).toBe(true);
       expect(regionsOverlap('Japan', 'Asia')).toBe(false);
       expect(regionsOverlap('USA', 'Europe')).toBe(false);
+    });
+  });
+
+  describe('normalizeSerialTokens, serialCodesOverlap, and isRedundantNullCrcReleaseForExisting', () => {
+    it('collapses same-serial null-CRC duplicates while preserving distinct disc/cart revisions', () => {
+      expect(normalizeSerialTokens('CUSA-01022, CUSA-01022/RUS')).toEqual([
+        'CUSA01022',
+        'CUSA01022RUS',
+      ]);
+      expect(serialCodesOverlap('CUSA05347', 'CUSA-05347')).toBe(true);
+
+      // Same release: Darksiders: Warmastered Edition null-CRC duplicate with edition variant
+      expect(
+        isRedundantNullCrcReleaseForExisting(
+          {
+            region: 'USA',
+            variants: null,
+            rom_name:
+              'Darksiders - Warmastered Edition (USA) (En,Ja,Fr,De,Es,It,Pt,Ko,Pl,Ru,Cs).iso',
+            serial_code: 'CUSA-05347',
+          },
+          {
+            region: 'USA',
+            variants: 'Warmastered Edition',
+            rom_crc: null,
+            serial_code: 'CUSA-05347',
+          },
+          'Darksiders: Warmastered Edition',
+        ),
+      ).toBe(true);
+
+      // Same release: Doom v01.00 null-CRC duplicate matching existing v01.00 ISO
+      expect(
+        isRedundantNullCrcReleaseForExisting(
+          {
+            region: 'USA',
+            variants: null,
+            rom_name:
+              'Doom - The Classics Collection (USA) (En,Ja,Fr,De,Es,It) (v01.00).iso',
+            serial_code: 'CUSA-28429',
+          },
+          {
+            region: 'USA',
+            variants: 'v01.00',
+            rom_crc: null,
+            serial_code: 'CUSA-28429',
+          },
+          'Doom: The Classics Collection',
+        ),
+      ).toBe(true);
+
+      // Distinct release: Doom v02.00 with CRC does NOT collapse
+      expect(
+        isRedundantNullCrcReleaseForExisting(
+          {
+            region: 'USA',
+            variants: null,
+            rom_name:
+              'Doom - The Classics Collection (USA) (En,Ja,Fr,De,Es,It) (v01.00).iso',
+            serial_code: 'CUSA-28429',
+          },
+          {
+            region: 'USA',
+            variants: 'v02.00',
+            rom_crc: 'f41c8bae',
+            serial_code: 'CUSA-28429',
+          },
+          'Doom: The Classics Collection',
+        ),
+      ).toBe(false);
+
+      // Distinct cartridge revision: Switch Rev 000 vs Rev 001 with same serial
+      expect(
+        isRedundantNullCrcReleaseForExisting(
+          {
+            region: 'Europe',
+            variants: 'Rev 000 (v1.0.0)',
+            rom_name: null,
+            serial_code: 'LA-H-ACBAA-EUR',
+          },
+          {
+            region: 'Europe',
+            variants: 'Rev 001 (v1.1.0)',
+            rom_crc: null,
+            serial_code: 'LA-H-ACBAA-EUR',
+          },
+          'Animal Crossing: New Horizons',
+        ),
+      ).toBe(false);
     });
   });
 

@@ -906,6 +906,154 @@ export function regionsOverlap(
 }
 
 /**
+ * Splits a comma/slash/semicolon-delimited physical serial string (e.g.
+ * `"CUSA-01022, CUSA-01022/RUS"`) into uppercase punctuation-free tokens for
+ * cross-source serial matching (`CUSA01022`).
+ */
+export function normalizeSerialTokens(
+  serial: string | null | undefined,
+): string[] {
+  if (!serial) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const addTok = (raw: string) => {
+    const token = raw
+      .trim()
+      .toUpperCase()
+      .replace(/[\s-]+/g, '');
+    if (!token || seen.has(token)) return;
+    seen.add(token);
+    out.push(token);
+  };
+  for (const part of serial.split(/[,;]+/)) {
+    const slashParts = part.split('/');
+    if (slashParts.length === 1) {
+      addTok(part);
+      continue;
+    }
+    const suffixClean = slashParts[slashParts.length - 1]
+      .trim()
+      .replace(/[\s-]+/g, '');
+    if (slashParts.length === 2 && suffixClean.length <= 3) {
+      // Preserve region-suffixed disc IDs such as CUSA-01022/RUS while also indexing base prefix
+      addTok(`${slashParts[0]}${slashParts[1]}`);
+      addTok(slashParts[0]);
+    } else {
+      for (const sp of slashParts) {
+        addTok(sp);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Returns true if two `serial_code` values share at least one normalized serial token.
+ */
+export function serialCodesOverlap(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const toksA = normalizeSerialTokens(a);
+  if (toksA.length === 0) return false;
+  const setB = new Set(normalizeSerialTokens(b));
+  if (setB.size === 0) return false;
+  return toksA.some((t) => setB.has(t));
+}
+
+const EXPLICIT_CART_REVISION_RE = /\bRev\s+(\d+)\b/i;
+
+/**
+ * Returns true when an incoming variant string adds no distinct physical release
+ * beyond the existing game title, ROM filename, serial code, or existing variant
+ * (while preserving distinct explicit cartridge revisions such as `Rev 000` vs `Rev 001`).
+ */
+export function isVariantRedundantWithTitleOrMedia(
+  variants: string | null | undefined,
+  context: {
+    gameTitle?: string | null;
+    romName?: string | null;
+    serialCode?: string | null;
+    existingVariants?: string | null;
+  },
+): boolean {
+  const rawVar = (variants || '').trim();
+  if (!rawVar || /^standard(?:\s+edition)?$/i.test(rawVar)) {
+    return true;
+  }
+  const existingVar = (context.existingVariants || '').trim();
+  if (existingVar && existingVar.toLowerCase() === rawVar.toLowerCase()) {
+    return true;
+  }
+  const incRevMatch = EXPLICIT_CART_REVISION_RE.exec(rawVar);
+  const exRevMatch = existingVar
+    ? EXPLICIT_CART_REVISION_RE.exec(existingVar)
+    : null;
+  if (incRevMatch && exRevMatch && incRevMatch[1] !== exRevMatch[1]) {
+    return false;
+  }
+
+  if (context.gameTitle) {
+    const varNorm = normalizeTitleForMatching(rawVar);
+    const titleNorm = normalizeTitleForMatching(context.gameTitle);
+    if (varNorm.length >= 4 && titleNorm.endsWith(varNorm)) {
+      return true;
+    }
+  }
+
+  const compactVar = rawVar.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (compactVar.length >= 4 && context.romName) {
+    const compactRom = context.romName.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    if (compactRom.includes(compactVar)) {
+      return true;
+    }
+  }
+
+  if (context.serialCode && serialCodesOverlap(context.serialCode, rawVar)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Returns true when an incoming release without a ROM hash (`!rom_crc`) duplicates
+ * an existing release on the same game (overlapping region + serial code) without
+ * representing a genuinely distinct variant or cartridge revision.
+ */
+export function isRedundantNullCrcReleaseForExisting(
+  existingRel: {
+    region: string | null;
+    variants?: string | null;
+    rom_name?: string | null;
+    serial_code?: string | null;
+  },
+  incoming: {
+    region?: string | null;
+    variants?: string | null;
+    rom_crc?: string | null;
+    serial_code?: string | null;
+  },
+  gameTitle?: string | null,
+): boolean {
+  if (incoming.rom_crc && incoming.rom_crc.trim()) {
+    return false;
+  }
+  if (!regionsOverlap(existingRel.region, incoming.region || 'USA')) {
+    return false;
+  }
+  if (!serialCodesOverlap(existingRel.serial_code, incoming.serial_code)) {
+    return false;
+  }
+  return isVariantRedundantWithTitleOrMedia(incoming.variants, {
+    gameTitle,
+    romName: existingRel.rom_name,
+    serialCode: existingRel.serial_code,
+    existingVariants: existingRel.variants,
+  });
+}
+
+/**
  * Authoritative source precedence hierarchy (lower numeric rank = higher authority).
  * Tier 1 (checksum/official): dat, mame, nintendo_revised
  * Tier 2 (serial/catalog DB): serialstation
