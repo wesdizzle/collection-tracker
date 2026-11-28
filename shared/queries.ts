@@ -104,12 +104,11 @@ export function buildGamesListQuery(userId?: number | null): string {
            g.retail_store,
            g.retail_url,
            g.retail_updated_at,
-           COALESCE(pp.display_name, p.display_name) as display_name, 
-           COALESCE(pp.display_name, p.display_name) as platform, 
-           COALESCE(pp.brand, p.brand) as brand, 
-           COALESCE(pp.launch_date, p.launch_date) as platform_launch_date, 
-           COALESCE(pp.image_url, p.image_url) as platform_logo,
-           p.parent_platform_id,
+           p.display_name as display_name,
+           p.display_name as platform,
+           p.brand as brand,
+           p.launch_date as platform_launch_date,
+           p.image_url as platform_logo,
            r.canonical_release_id,
            r.verified_source as source,
            r.serial_code as serial_code,
@@ -121,7 +120,6 @@ export function buildGamesListQuery(userId?: number | null): string {
     LEFT JOIN game_releases r ON g.stable_id = r.game_id
     ${userJoin}
     LEFT JOIN platforms p ON g.platform_id = p.id
-    LEFT JOIN platforms pp ON p.parent_platform_id = pp.id
     LEFT JOIN (
         SELECT bundle_parent_id, COUNT(*) as bundle_count 
         FROM games 
@@ -340,12 +338,11 @@ export function buildGameDetailQuery(userId?: number | null): string {
             g.retail_store,
             g.retail_url,
             g.retail_updated_at,
-            COALESCE(pp.display_name, p.display_name) as display_name, 
-            COALESCE(pp.display_name, p.display_name) as platform, 
-            COALESCE(pp.brand, p.brand) as brand, 
-            COALESCE(pp.launch_date, p.launch_date) as platform_launch_date, 
-            COALESCE(pp.image_url, p.image_url) as platform_logo,
-            p.parent_platform_id,
+            p.display_name as display_name,
+            p.display_name as platform,
+            p.brand as brand,
+            p.launch_date as platform_launch_date,
+            p.image_url as platform_logo,
             r.canonical_release_id,
             r.verified_source as source,
             r.serial_code as serial_code,
@@ -364,8 +361,7 @@ export function buildGameDetailQuery(userId?: number | null): string {
           LIMIT 1)
      )
      ${userJoin}
-     LEFT JOIN platforms p ON g.platform_id = p.id 
-     LEFT JOIN platforms pp ON p.parent_platform_id = pp.id
+     LEFT JOIN platforms p ON g.platform_id = p.id
      WHERE g.stable_id = (
          SELECT stable_id FROM games WHERE stable_id = ?
          UNION ALL
@@ -475,13 +471,12 @@ export function buildBundledGamesByParentQuery(userId?: number | null): string {
            g.bundle_disc_number,
            COALESCE(r.rom_name, g.title) as rom_name,
            ${hasMediaCol} as has_media,
-           COALESCE(pp.display_name, p.display_name) as platform_name,
-           COALESCE(pp.display_name, p.display_name) as platform
+           p.display_name as platform_name,
+           p.display_name as platform
     FROM games g
     LEFT JOIN game_releases r ON g.stable_id = r.game_id
     ${userJoin}
     LEFT JOIN platforms p ON g.platform_id = p.id
-    LEFT JOIN platforms pp ON p.parent_platform_id = pp.id
     WHERE g.bundle_parent_id = ?
     ORDER BY g.bundle_disc_number ASC, g.title ASC
 `;
@@ -495,15 +490,13 @@ export const PLATFORMS_LIST_QUERY = `
     WHERE (
         EXISTS (
             SELECT 1 FROM games g 
-            WHERE g.platform_id = p.id 
-            OR g.platform_id IN (SELECT id FROM platforms WHERE parent_platform_id = p.id)
+            WHERE g.platform_id = p.id
         )
         OR EXISTS (
             SELECT 1 FROM canonical_releases cr WHERE cr.platform_id = p.id
         )
     )
-    AND p.parent_platform_id IS NULL
-    AND p.id != 0
+    AND p.id NOT IN (0, 51, 52, 53)
     ORDER BY p.launch_date IS NULL ASC, p.launch_date ASC, p.id ASC
 `;
 
@@ -614,7 +607,7 @@ export function buildCompatibleGamesForToyQuery(
            g.id,
            g.title,
            g.platform_id,
-           COALESCE(pp.display_name, p.display_name) as platform_name,
+           p.display_name as platform_name,
            g.image_url,
            ${ownershipExpr} as ownership_status,
            c.can_read,
@@ -623,11 +616,9 @@ export function buildCompatibleGamesForToyQuery(
     FROM toy_game_compatibility c
     JOIN games g ON g.stable_id = c.game_stable_id
     LEFT JOIN platforms p ON g.platform_id = p.id
-    LEFT JOIN platforms pp ON p.parent_platform_id = pp.id
     WHERE c.toy_stable_id = ?
-    ORDER BY COALESCE(pp.launch_date, p.launch_date) IS NULL ASC,
-             COALESCE(pp.launch_date, p.launch_date) ASC,
-             COALESCE(p.parent_platform_id, p.id) ASC,
+    ORDER BY p.launch_date IS NULL ASC,
+             p.launch_date ASC,
              g.platform_id ASC,
              g.title ASC
   `;
@@ -637,9 +628,8 @@ export function buildCompatibleGamesForToyQuery(
  * Common Sorters and Filters can also be added here if they share SQL syntax.
  */
 export const GAMES_ORDER_BY = `
-    ORDER BY COALESCE(pp.launch_date, p.launch_date) IS NULL ASC,
-             COALESCE(pp.launch_date, p.launch_date) ASC, 
-             COALESCE(p.parent_platform_id, p.id) ASC, 
+    ORDER BY p.launch_date IS NULL ASC,
+             p.launch_date ASC, 
              g.platform_id ASC, 
              CASE WHEN COALESCE(g.canonical_series, g.title) COLLATE NOCASE LIKE 'the %' THEN SUBSTR(COALESCE(g.canonical_series, g.title), 5) WHEN COALESCE(g.canonical_series, g.title) COLLATE NOCASE LIKE 'a %' THEN SUBSTR(COALESCE(g.canonical_series, g.title), 3) ELSE COALESCE(g.canonical_series, g.title) END COLLATE NOCASE ASC, 
              r.release_date IS NULL ASC, r.release_date ASC, g.sort_index IS NULL ASC, g.sort_index ASC, 
@@ -1951,18 +1941,101 @@ function formatCoverUrl(rawUrl?: string | null): string | null {
   return replaced.startsWith('http') ? replaced : `https:${replaced}`;
 }
 
+export interface IgdbLocalizationEntry {
+  name?: string;
+  region?:
+    | number
+    | { id?: number; name?: string | null; identifier?: string | null };
+  region_name?: string | null;
+  region_identifier?: string | null;
+  cover?: { url?: string | null; image_id?: string | null } | number | null;
+  cover_image_id?: string | null;
+}
+
+const IGDB_LOCALIZATION_REGION_NAME_TOKENS: Record<string, number> = {
+  europe: 4,
+  eu: 4,
+  pal: 4,
+  'en-gb': 4,
+  'fr-fr': 4,
+  'de-de': 4,
+  'es-es': 4,
+  'it-it': 4,
+  'north america': 1,
+  na: 1,
+  us: 1,
+  usa: 1,
+  'en-us': 1,
+  korea: 2,
+  kr: 2,
+  'ko-kr': 2,
+  japan: 3,
+  jp: 3,
+  'ja-jp': 3,
+  australia: 5,
+  au: 5,
+  'en-au': 5,
+  asia: 7,
+  as: 7,
+  worldwide: 8,
+  world: 8,
+};
+
+function resolveLocalizationRegionId(
+  loc: IgdbLocalizationEntry,
+): number | null {
+  if (typeof loc.region === 'number' && Number.isFinite(loc.region)) {
+    return loc.region;
+  }
+  if (loc.region && typeof loc.region === 'object') {
+    const rawIdentifier = (loc.region.identifier || '').trim().toLowerCase();
+    const rawName = (loc.region.name || '').trim().toLowerCase();
+    if (rawIdentifier && IGDB_LOCALIZATION_REGION_NAME_TOKENS[rawIdentifier]) {
+      return IGDB_LOCALIZATION_REGION_NAME_TOKENS[rawIdentifier];
+    }
+    if (rawName && IGDB_LOCALIZATION_REGION_NAME_TOKENS[rawName]) {
+      return IGDB_LOCALIZATION_REGION_NAME_TOKENS[rawName];
+    }
+    if (typeof loc.region.id === 'number' && Number.isFinite(loc.region.id)) {
+      return loc.region.id;
+    }
+  }
+  const extraToken = (loc.region_identifier || loc.region_name || '')
+    .trim()
+    .toLowerCase();
+  if (extraToken && IGDB_LOCALIZATION_REGION_NAME_TOKENS[extraToken]) {
+    return IGDB_LOCALIZATION_REGION_NAME_TOKENS[extraToken];
+  }
+  return null;
+}
+
+function extractLocalizationCoverUrl(
+  loc: IgdbLocalizationEntry,
+): string | null {
+  if (loc.cover && typeof loc.cover === 'object') {
+    if (loc.cover.image_id) {
+      return `https://images.igdb.com/igdb/image/upload/t_cover_big/${loc.cover.image_id}.jpg`;
+    }
+    if (loc.cover.url) {
+      return formatCoverUrl(loc.cover.url);
+    }
+  }
+  if (loc.cover_image_id) {
+    return `https://images.igdb.com/igdb/image/upload/t_cover_big/${loc.cover_image_id}.jpg`;
+  }
+  return null;
+}
+
 export function resolveRegionalCoverUrl(
   game: {
-    cover?: { url?: string | null };
-    game_localizations?: Array<{
-      name?: string;
-      region?: number;
-      cover?: { url?: string | null };
-    }>;
+    cover?: { url?: string | null; image_id?: string | null };
+    game_localizations?: IgdbLocalizationEntry[];
   },
   regionStr?: string | null,
 ): string | null {
-  const defaultCover = formatCoverUrl(game.cover?.url);
+  const defaultCover = game.cover?.image_id
+    ? `https://images.igdb.com/igdb/image/upload/t_cover_big/${game.cover.image_id}.jpg`
+    : formatCoverUrl(game.cover?.url);
   if (
     !regionStr ||
     !game.game_localizations ||
@@ -1982,16 +2055,41 @@ export function resolveRegionalCoverUrl(
     if (!candidateRegionIds) continue;
 
     for (const regId of candidateRegionIds) {
-      const loc = game.game_localizations.find(
-        (l) => l.region === regId && l.cover?.url,
-      );
-      if (loc?.cover?.url) {
-        return formatCoverUrl(loc.cover.url);
+      for (const loc of game.game_localizations) {
+        if (resolveLocalizationRegionId(loc) !== regId) continue;
+        const locCover = extractLocalizationCoverUrl(loc);
+        if (locCover) {
+          return locCover;
+        }
       }
     }
   }
 
   return defaultCover;
+}
+
+/**
+ * Resolves a distinct release-level regional cover URL from IGDB `game_localizations`
+ * when it differs from the game's primary `gameCoverUrl`.
+ */
+export function resolveIgdbLocalizedCoverUrl(
+  localizations: IgdbLocalizationEntry[] | undefined | null,
+  releaseRegion: string | null | undefined,
+  gameCoverUrl: string | null | undefined,
+): string | null {
+  if (!releaseRegion || !localizations || localizations.length === 0) {
+    return null;
+  }
+  const resolved = resolveRegionalCoverUrl(
+    {
+      cover: gameCoverUrl ? { url: gameCoverUrl } : undefined,
+      game_localizations: localizations,
+    },
+    releaseRegion,
+  );
+  if (!resolved) return null;
+  if (gameCoverUrl && resolved === gameCoverUrl) return null;
+  return resolved;
 }
 
 export const OFFICIAL_IGDB_CATEGORIES = [
@@ -2650,7 +2748,7 @@ export function postProcessGameListRows(
       plat0: row['platform_id'] === 0 ? 1 : 0,
       launch,
       launchNull: launch === null ? 1 : 0,
-      parentPlat: Number(row['parent_platform_id'] ?? plat),
+      parentPlat: plat,
       plat,
       seriesKey: getCachedArticleLower(rawSeries),
       rel,

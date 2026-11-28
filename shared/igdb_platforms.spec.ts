@@ -13,11 +13,15 @@ import {
 } from './igdb_platforms.js';
 
 describe('igdb_platforms compatibility layer', () => {
-  it('consolidates retired PSVR/PSVR2 IDs onto PS4 and PS5', () => {
-    expect(LEGACY_PLATFORM_CONSOLIDATION).toEqual({ 51: 34, 52: 35 });
+  it('consolidates retired PSVR/PSVR2 and Famicom IDs onto base platforms', () => {
+    expect(LEGACY_PLATFORM_CONSOLIDATION).toEqual({
+      51: 34,
+      52: 35,
+      53: 13,
+    });
     expect(normalizeLegacyPlatformId(51)).toBe(34);
     expect(normalizeLegacyPlatformId(52)).toBe(35);
-    expect(normalizeLegacyPlatformId(53)).toBe(53); // Famicom remains intact
+    expect(normalizeLegacyPlatformId(53)).toBe(13);
     expect(normalizeLegacyPlatformId(34)).toBe(34);
     expect(HARDWARE_REVISION_SIBLING_MAP).toEqual({
       23: 25,
@@ -48,17 +52,27 @@ describe('igdb_platforms compatibility layer', () => {
     expect(getIgdbQueryPlatformIds(35)).toEqual([167, 390]);
     expect(getIgdbQueryPlatformIds(52)).toEqual([167, 390]);
     expect(getIgdbQueryPlatformIds(13, 18)).toEqual([18, 99]);
+    expect(getIgdbQueryPlatformIds(13)).toEqual([18, 99]);
+    expect(getIgdbQueryPlatformIds(53)).toEqual([18, 99]);
+    expect(getIgdbQueryPlatformIds(15)).toEqual([19, 58]);
     expect(getIgdbQueryPlatformIds(26, 130)).toEqual([130]);
     expect(getIgdbQueryPlatformIds(26)).toEqual([]);
   });
 
-  it('maps inbound IGDB VR platform IDs back to PS4 and PS5 and registers aliases', () => {
+  it('maps inbound IGDB VR and Famicom/SFC platform IDs back to base platforms and registers aliases', () => {
+    expect(IGDB_PLATFORM_TO_TRACKER_PLATFORM[18]).toBe(13);
+    expect(IGDB_PLATFORM_TO_TRACKER_PLATFORM[99]).toBe(13);
+    expect(IGDB_PLATFORM_TO_TRACKER_PLATFORM[19]).toBe(15);
+    expect(IGDB_PLATFORM_TO_TRACKER_PLATFORM[58]).toBe(15);
     expect(IGDB_PLATFORM_TO_TRACKER_PLATFORM[165]).toBe(34);
     expect(IGDB_PLATFORM_TO_TRACKER_PLATFORM[390]).toBe(35);
+    expect(mapIgdbPlatformIdToTrackerPlatformId(99)).toBe(13);
+    expect(mapIgdbPlatformIdToTrackerPlatformId(58)).toBe(15);
     expect(mapIgdbPlatformIdToTrackerPlatformId(165)).toBe(34);
     expect(mapIgdbPlatformIdToTrackerPlatformId(390)).toBe(35);
     expect(mapIgdbPlatformIdToTrackerPlatformId(130, 26)).toBe(26);
     expect(mapIgdbPlatformIdToTrackerPlatformId(130, 51)).toBe(34);
+    expect(mapIgdbPlatformIdToTrackerPlatformId(130, 53)).toBe(13);
     expect(mapIgdbPlatformIdToTrackerPlatformId(999)).toBeNull();
 
     expect(getIgdbCompanionPlatformIds(48)).toEqual([48, 165]);

@@ -17,9 +17,16 @@ import {
   findCanonicalBundle,
   normalizeRegionTokens,
   normalizeSerialTokens,
+  normalizeSwitchCartProductCode,
   regionsOverlap,
   serialCodesOverlap,
   isRedundantNullCrcReleaseForExisting,
+  isCoarseExistenceRelease,
+  isCoarseReleaseSubsumedByExisting,
+  findUpgradeableCoarseRelease,
+  isIdenticalPhysicalMediaSignature,
+  composeMergedReleaseVariant,
+  CanonicalLinkingExclusivityGuard,
   CanonicalRelease,
 } from './canonical_releases.js';
 import {
@@ -1606,6 +1613,164 @@ describe('Canonical Releases & Physical Verification Engine', () => {
           'Animal Crossing: New Horizons',
         ),
       ).toBe(false);
+    });
+  });
+
+  describe('Cross-tier subsumption, identical-media packaging collapse, and exclusivity guard', () => {
+    it('subsumes and upgrades coarse existence releases across Switch, Redump, and PS5 Limited Print', () => {
+      const switchRev = {
+        id: '1451-1',
+        region: 'USA',
+        variants: 'Rev 000 (v1.0.0)',
+        serial_code: 'LA-H-AZRMA-USA',
+        verified_source: 'nintendo_revised',
+      };
+      const nscoll = {
+        id: '1451-5',
+        region: 'USA',
+        variants: null,
+        source: 'nscollectors',
+      };
+      const retail = {
+        id: '1451-6',
+        region: 'USA',
+        variants: "Collector's Edition",
+        source: 'retail_catalog',
+      };
+
+      expect(isCoarseExistenceRelease(nscoll)).toBe(true);
+      expect(isCoarseExistenceRelease(retail)).toBe(true);
+      expect(isCoarseExistenceRelease(switchRev)).toBe(false);
+      expect(isCoarseReleaseSubsumedByExisting([switchRev], nscoll)).toBe(true);
+      expect(isCoarseReleaseSubsumedByExisting([switchRev], retail)).toBe(true);
+      expect(findUpgradeableCoarseRelease([nscoll], switchRev)?.id).toBe(
+        '1451-5',
+      );
+
+      // PS5 Limited Print: single-print upgrades serialstation / subsumes retail_catalog;
+      // two-print (ps5db + ps5db) remains separate.
+      const ltdPrint = {
+        id: '3265-1',
+        region: 'USA',
+        variants: 'Limited Print',
+        verified_source: 'ps5db',
+      };
+      expect(
+        findUpgradeableCoarseRelease([ltdPrint], {
+          region: 'USA',
+          variants: null,
+          serial_code: 'PPSA07397',
+          source: 'serialstation',
+        })?.id,
+      ).toBe('3265-1');
+      expect(
+        findUpgradeableCoarseRelease(
+          [
+            ltdPrint,
+            {
+              id: '60144-2',
+              region: 'USA',
+              variants: null,
+              verified_source: 'ps5db',
+            },
+          ],
+          {
+            region: 'USA',
+            variants: null,
+            serial_code: 'PPSA07397',
+            source: 'serialstation',
+          },
+        )?.id,
+      ).toBe('60144-2');
+    });
+
+    it('detects identical Switch cart product codes + Rev and composes distinct edition variants', () => {
+      expect(normalizeSwitchCartProductCode('LA-H-AXSEB-USA')).toBe('AXSEB');
+      expect(
+        isIdenticalPhysicalMediaSignature(
+          {
+            region: 'USA',
+            variants: 'Rev 000 (v1.0.0)',
+            serial_code: 'LA-H-AXSEB-USA',
+          },
+          {
+            region: 'USA',
+            variants: 'Rev 000 (v1.0.0)',
+            serial_code: 'LA-H-AXSEB-USA',
+          },
+        ),
+      ).toBe(true);
+      expect(
+        isIdenticalPhysicalMediaSignature(
+          {
+            region: 'USA',
+            variants: 'Rev 000 (v1.0.0)',
+            serial_code: 'LA-H-ANXTA-USA',
+          },
+          {
+            region: 'USA',
+            variants: 'Rev 000 (v1.8.0)',
+            serial_code: 'LA-H-ANXTN-USA',
+          },
+        ),
+      ).toBe(false);
+      expect(
+        composeMergedReleaseVariant(
+          'Rev 000 (v1.8.0)',
+          "Prisoner's Edition",
+          'Dead Cells',
+        ),
+      ).toBe("Prisoner's Edition — Rev 000 (v1.8.0)");
+    });
+
+    it('blocks base Switch games from claiming + Expansion Pass carts owned by standalone entries while keeping compilations exempt', () => {
+      const guard = new CanonicalLinkingExclusivityGuard([
+        { stable_id: 1655, platform_id: 26, title: 'Mario Kart 8 Deluxe' },
+        {
+          stable_id: 1656,
+          platform_id: 26,
+          title: 'Mario Kart 8 Deluxe + Booster Course Pass',
+        },
+        { stable_id: 2516, platform_id: 32, title: 'Mass Effect 2' },
+        { stable_id: 2518, platform_id: 32, title: 'Mass Effect Trilogy' },
+      ]);
+      const expansionCart = {
+        id: 1187900,
+        platform_id: 26,
+        raw_title: 'Mario Kart 8 Deluxe + Booster Course Pass',
+      };
+      expect(
+        guard.canClaim(
+          { stable_id: 1655, platform_id: 26, title: 'Mario Kart 8 Deluxe' },
+          expansionCart,
+        ),
+      ).toBe(false);
+      expect(
+        guard.canClaim(
+          {
+            stable_id: 1656,
+            platform_id: 26,
+            title: 'Mario Kart 8 Deluxe + Booster Course Pass',
+          },
+          expansionCart,
+        ),
+      ).toBe(true);
+
+      const me2Disc = {
+        id: 717339,
+        platform_id: 32,
+        raw_title: 'Mass Effect 2',
+      };
+      guard.recordExistingLink(
+        { stable_id: 2516, platform_id: 32, title: 'Mass Effect 2' },
+        me2Disc,
+      );
+      expect(
+        guard.canClaim(
+          { stable_id: 2518, platform_id: 32, title: 'Mass Effect Trilogy' },
+          me2Disc,
+        ),
+      ).toBe(true);
     });
   });
 

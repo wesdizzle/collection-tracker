@@ -13390,7 +13390,7 @@ describe('Worker API Logic', () => {
           db
             .prepare(`SELECT variants FROM game_releases WHERE game_id = ?`)
             .get(oddworldRow.stable_id),
-        ).toEqual({ variants: 'Limited Oddition' });
+        ).toEqual({ variants: null });
         // Merch vinyl listing must never be ingested
         expect(
           db
@@ -13467,20 +13467,28 @@ describe('Worker API Logic', () => {
         ).toBeUndefined();
         const movedRel = db
           .prepare(
-            `SELECT game_id, variants FROM game_releases WHERE id = '9002-1'`,
+            `SELECT game_id, variants, verified_source FROM game_releases WHERE id = '9001-1'`,
           )
-          .get() as { game_id: number; variants: string | null };
+          .get() as {
+          game_id: number;
+          variants: string | null;
+          verified_source: string | null;
+        };
         expect(movedRel).toEqual({
           game_id: 9001,
           variants: 'Dagdan Collection',
+          verified_source: 'dat',
         });
+        expect(
+          db.prepare(`SELECT id FROM game_releases WHERE game_id = 9001`).all(),
+        ).toHaveLength(1);
         expect(
           db
             .prepare(
-              `SELECT ownership_status FROM user_game_releases WHERE release_id = '9002-1'`,
+              `SELECT ownership_status, has_media FROM user_game_releases WHERE user_id = 1 AND release_id = '9001-1'`,
             )
             .get(),
-        ).toEqual({ ownership_status: 1 });
+        ).toEqual({ ownership_status: 1, has_media: 1 });
       } finally {
         fetchSpy.mockRestore();
       }
@@ -14085,6 +14093,317 @@ describe('Worker API Logic', () => {
         );
       } finally {
         webPushSpy.mockRestore();
+      }
+    });
+
+    it('mergeDuplicateGameIntoTarget collapses identical-CRC and Switch product+Rev releases, preserves status 4 parts, and composes distinct-media editions', async () => {
+      db.exec(`
+        INSERT OR IGNORE INTO platforms (id, name, display_name, igdb_id) VALUES (26, 'switch', 'Nintendo Switch', 130);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_crc, serial_code, source, is_verified_physical) VALUES
+          (9701, 26, 'Monster Hunter Rise', 'monsterhunterrise', 'USA', 'Rev 000', 'ABCD1111', 'LA-H-AXSEB-USA', 'dat', 1),
+          (9702, 26, 'Monster Hunter Rise - Deluxe Edition', 'monsterhunterrisedeluxe', 'USA', NULL, NULL, NULL, 'retail_catalog', 1),
+          (9703, 26, 'Monster Hunter Rise - Sunbreak', 'monsterhunterrisesunbreak', 'USA', 'Rev 001', 'EFGH2222', 'LA-H-AXSEC-USA', 'dat', 1);
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id) VALUES
+          (9710, '9710', 'Monster Hunter Rise', 26, 55001),
+          (9711, '9711', 'Monster Hunter Rise: Deluxe Edition', 26, NULL);
+        INSERT INTO game_releases (id, game_id, region, variants, rom_crc, canonical_release_id, verified_source) VALUES
+          ('9710-1', 9710, 'USA', 'Standard Physical', NULL, 9702, 'retail_catalog'),
+          ('9711-1', 9711, 'USA', 'Rev 000', 'ABCD1111', 9701, 'dat'),
+          ('9711-2', 9711, 'USA', 'Rev 001', 'EFGH2222', 9703, 'dat');
+        INSERT INTO user_game_releases (user_id, release_id, ownership_status, has_media, has_case, has_manual) VALUES
+          (1, '9710-1', 2, 0, 0, 0),
+          (1, '9711-1', 4, 0, 1, 1);
+      `);
+
+      const res = await mergeDuplicateGameIntoTarget(mockEnv, {
+        sourceStableId: 9711,
+        sourceTitle: 'Monster Hunter Rise: Deluxe Edition',
+        sourceSlug: '9711',
+        targetStableId: 9710,
+        targetTitle: 'Monster Hunter Rise',
+        platformId: 26,
+        allowVersionParentMerge: true,
+        extractedVariantOverride: 'Deluxe Edition',
+      });
+
+      expect(res.merged).toBe(true);
+      expect(res.dedupedReleases).toBe(1);
+      expect(res.movedReleases).toBe(1);
+
+      const rels = db
+        .prepare(
+          `SELECT id, variants, rom_crc, canonical_release_id, verified_source FROM game_releases WHERE game_id = 9710 ORDER BY id`,
+        )
+        .all() as Array<{
+        id: string;
+        variants: string | null;
+        rom_crc: string | null;
+        canonical_release_id: number | null;
+        verified_source: string | null;
+      }>;
+      expect(rels).toEqual([
+        {
+          id: '9710-1',
+          variants: 'Rev 000',
+          rom_crc: 'ABCD1111',
+          canonical_release_id: 9701,
+          verified_source: 'dat',
+        },
+        {
+          id: '9711-2',
+          variants: 'Deluxe Edition — Rev 001',
+          rom_crc: 'EFGH2222',
+          canonical_release_id: 9703,
+          verified_source: 'dat',
+        },
+      ]);
+
+      const ugr = db
+        .prepare(
+          `SELECT ownership_status, has_media, has_case, has_manual FROM user_game_releases WHERE user_id = 1 AND release_id = '9710-1'`,
+        )
+        .get();
+      expect(ugr).toEqual({
+        ownership_status: 4,
+        has_media: 0,
+        has_case: 1,
+        has_manual: 1,
+      });
+    });
+
+    it('keeps variants = null for retail_catalog and lgn syncs and never overwrites owned release variants', async () => {
+      db.exec(`
+        INSERT OR IGNORE INTO platforms (id, name, display_name, igdb_id) VALUES (26, 'switch', 'Nintendo Switch', 130);
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id) VALUES
+          (9720, '9720', 'Celeste', 26, 26226);
+        INSERT INTO game_releases (id, game_id, region, variants, verified_source) VALUES
+          ('9720-1', 9720, 'USA', NULL, NULL);
+        INSERT INTO user_game_releases (user_id, release_id, ownership_status, has_media) VALUES
+          (1, '9720-1', 1, 1);
+      `);
+
+      const mockShopify = {
+        products: [
+          {
+            id: 445566,
+            title: "Celeste Collector's Edition - Nintendo Switch",
+            handle: 'celeste-collectors-edition',
+            tags: ['game', 'pre-order'],
+            variants: [{ price: '74.99' }],
+          },
+        ],
+      };
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) => {
+          const url = String(input);
+          if (url.includes('limitedrungames.com')) {
+            return Response.json(mockShopify);
+          }
+          return Response.json({ products: [] });
+        });
+
+      try {
+        await syncWorkerBoutiquePreOrders(mockEnv);
+        const ownedRel = db
+          .prepare(
+            `SELECT variants, canonical_release_id FROM game_releases WHERE id = '9720-1'`,
+          )
+          .get() as {
+          variants: string | null;
+          canonical_release_id: number | null;
+        };
+        expect(ownedRel.variants).toBeNull();
+        expect(ownedRel.canonical_release_id).toBeTruthy();
+
+        const retailCan = db
+          .prepare(`SELECT variants FROM canonical_releases WHERE id = ?`)
+          .get(ownedRel.canonical_release_id) as { variants: string | null };
+        expect(retailCan.variants).toBeNull();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('upgrades coarse Switch Seeking rows in place during syncWorkerSwitchRevisions and syncWorkerBroadCatalogPopulation without creating duplicates', async () => {
+      db.exec(`
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical) VALUES
+          (9801, 26, 'Paper Trail', 'papertrail', 'USA', 'nscollectors', 1),
+          (9802, 26, 'Golf Story', 'golfstory', 'USA', 'retail_catalog', 1);
+        INSERT INTO games (stable_id, id, title, platform_id) VALUES
+          (9810, '9810', 'Paper Trail', 26),
+          (9811, '9811', 'Golf Story', 26);
+        INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source) VALUES
+          ('9810-1', 9810, 'USA', 9801, 'nscollectors'),
+          ('9811-1', 9811, 'USA', 9802, 'retail_catalog');
+        INSERT INTO user_game_releases (user_id, release_id, ownership_status) VALUES
+          (1, '9810-1', 2),
+          (1, '9811-1', 2);
+        INSERT INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '9802');
+      `);
+
+      const sw1Csv = [
+        'Game,Revision,Version,Download,Size,Region,Code,Publisher',
+        'Paper Trail,000,1.0.0,No,,USA,LA-H-ABCDE-USA,Newfangled',
+      ].join('\n');
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) => {
+          const url = String(input);
+          if (url.includes('gid=0')) {
+            return new Response(sw1Csv, { status: 200 });
+          }
+          return new Response('Game,Revision\n', { status: 200 });
+        });
+
+      try {
+        await syncWorkerSwitchRevisions(mockEnv);
+        const paperRels = db
+          .prepare(
+            `SELECT id, variants, serial_code, verified_source FROM game_releases WHERE game_id = 9810`,
+          )
+          .all();
+        expect(paperRels).toEqual([
+          {
+            id: '9810-1',
+            variants: 'Rev 000 (v1.0.0)',
+            serial_code: 'LA-H-ABCDE-USA',
+            verified_source: 'nintendo_revised',
+          },
+        ]);
+
+        // Now add a DAT canonical row for Golf Story past the cursor and run broad catalog sync
+        db.exec(`
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source, is_verified_physical) VALUES
+            (19803, 26, 'Golf Story (USA)', 'golfstory', 'USA', 'Golf Story (USA).nsp', 'C0FFEE11', 'dat', 1);
+          INSERT OR REPLACE INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '19802');
+        `);
+        await syncWorkerBroadCatalogPopulation(mockEnv);
+        const golfRels = db
+          .prepare(
+            `SELECT id, rom_crc, canonical_release_id, verified_source FROM game_releases WHERE game_id = 9811`,
+          )
+          .all();
+        expect(golfRels).toEqual([
+          {
+            id: '9811-1',
+            rom_crc: 'C0FFEE11',
+            canonical_release_id: 19803,
+            verified_source: 'dat',
+          },
+        ]);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('syncWorkerWatchedSeriesDiscovery skips duplicate edition ingestion when canonical release is already claimed and sets regional image_url from game_localizations', async () => {
+      db.exec(`
+        UPDATE platforms SET igdb_id = 130, launch_date = '2017-03-03' WHERE id = 26;
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical) VALUES
+          (9901, 26, 'Xenoblade Chronicles 3: Expansion Pass', 'xenobladechronicles3expansionpass', 'USA', 'nscollectors', 1),
+          (9902, 26, 'Xenoblade Chronicles X', 'xenobladechroniclesx', 'USA', 'dat', 1),
+          (9903, 26, 'Xenoblade Chronicles X', 'xenobladechroniclesx', 'Japan', 'dat', 1);
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id) VALUES
+          (9910, '9910', 'Xenoblade Chronicles 3: Expansion Pass', 26, 200100);
+        INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source) VALUES
+          ('9910-1', 9910, 'USA', 9901, 'nscollectors');
+        INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored) VALUES
+          (1, 'series', 'Xenoblade Chronicles', 2, 'any', 0);
+      `);
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) => {
+          const urlStr = String(input);
+          if (urlStr.includes('id.twitch.tv/oauth2/token')) {
+            return Response.json({ access_token: 'tok', expires_in: 3600 });
+          }
+          if (urlStr.includes('api.igdb.com/v4/multiquery')) {
+            return Response.json([
+              {
+                name: 's0',
+                result: [
+                  {
+                    id: 200101,
+                    name: 'Xenoblade Chronicles 3: Expansion Pass Edition',
+                    first_release_date: 1680000000,
+                    platforms: [{ id: 130, name: 'Nintendo Switch' }],
+                    collections: [{ name: 'Xenoblade Chronicles' }],
+                  },
+                  {
+                    id: 200102,
+                    name: 'Xenoblade Chronicles X',
+                    url: 'https://www.igdb.com/games/xenoblade-chronicles-x',
+                    cover: { image_id: 'co_usa_xeno' },
+                    first_release_date: 1742428800,
+                    platforms: [{ id: 130, name: 'Nintendo Switch' }],
+                    collections: [{ name: 'Xenoblade Chronicles' }],
+                    release_dates: [
+                      { platform: 130, region: 2, date: 1742428800 },
+                    ],
+                    game_localizations: [
+                      {
+                        name: 'Xenoblade X',
+                        region: { id: 3, name: 'Japan', identifier: 'JPN' },
+                        cover: { image_id: 'co_jpn_xeno' },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ]);
+          }
+          return Response.json([]);
+        });
+
+      const igdbEnv: Env = {
+        ...mockEnv,
+        TWITCH_CLIENT_ID: 'mock-client',
+        TWITCH_CLIENT_SECRET: 'mock-secret',
+      };
+
+      try {
+        const res = await syncWorkerWatchedSeriesDiscovery(igdbEnv);
+        expect(res.ingestedGames).toBe(1);
+        expect(
+          db
+            .prepare(`SELECT stable_id FROM games WHERE igdb_id = 200101`)
+            .get(),
+        ).toBeUndefined();
+
+        const xenoGame = db
+          .prepare(
+            `SELECT stable_id, image_url FROM games WHERE igdb_id = 200102 AND platform_id = 26`,
+          )
+          .get() as { stable_id: number; image_url: string | null } | undefined;
+        expect(xenoGame?.image_url).toBe(
+          'https://images.igdb.com/igdb/image/upload/t_cover_big/co_usa_xeno.jpg',
+        );
+
+        const relCovers = db
+          .prepare(
+            `SELECT region, image_url FROM game_releases WHERE game_id = ? ORDER BY region`,
+          )
+          .all(xenoGame!.stable_id) as Array<{
+          region: string | null;
+          image_url: string | null;
+        }>;
+        expect(relCovers).toEqual([
+          {
+            region: 'Japan',
+            image_url:
+              'https://images.igdb.com/igdb/image/upload/t_cover_big/co_jpn_xeno.jpg',
+          },
+          {
+            region: 'USA',
+            image_url: null,
+          },
+        ]);
+      } finally {
+        fetchSpy.mockRestore();
       }
     });
   });

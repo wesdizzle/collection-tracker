@@ -9,10 +9,11 @@
  * inbound IGDB responses fold `165 -> 34` and `390 -> 35`.
  */
 
-/** Retired child VR platform IDs mapped to their canonical base tracker platform IDs. */
+/** Retired child platform IDs mapped to their canonical base tracker platform IDs. */
 export const LEGACY_PLATFORM_CONSOLIDATION: Record<number, number> = {
   51: 34, // PlayStation VR -> PlayStation 4
   52: 35, // PlayStation VR2 -> PlayStation 5
+  53: 13, // Famicom -> Nintendo Entertainment System / Famicom
 };
 
 /**
@@ -36,6 +37,10 @@ export function getHardwareRevisionSiblingPlatformId(
 
 /** Maps IGDB platform IDs to Collection Tracker base platform IDs. */
 export const IGDB_PLATFORM_TO_TRACKER_PLATFORM: Record<number, number> = {
+  18: 13, // Nintendo Entertainment System
+  99: 13, // Family Computer -> NES / Famicom
+  19: 15, // Super Nintendo Entertainment System
+  58: 15, // Super Famicom -> SNES / Super Famicom
   48: 34, // PlayStation 4
   165: 34, // PlayStation VR -> PlayStation 4
   167: 35, // PlayStation 5
@@ -50,6 +55,8 @@ export const TRACKER_PLATFORM_TO_IGDB_QUERY_IDS: Record<
   6: [62, 410], // Atari Jaguar + Atari Jaguar CD
   9: [80, 79], // Neo Geo AES + Neo Geo MVS
   12: [377, 80, 79], // Neo Geo X + Neo Geo AES/MVS
+  13: [18, 99], // NES + Family Computer
+  15: [19, 58], // SNES + Super Famicom
   25: [137, 37], // New Nintendo 3DS + Nintendo 3DS
   34: [48, 165], // PS4 + PSVR
   35: [167, 390], // PS5 + PSVR2

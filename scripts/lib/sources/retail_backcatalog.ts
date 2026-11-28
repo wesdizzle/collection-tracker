@@ -444,7 +444,7 @@ export function parseRetailBackCatalog(
       raw_title: cleanedTitle,
       normalized_title: normTitle,
       region: item.region || 'Asia',
-      variants: item.edition || null,
+      variants: null,
       rom_name: null,
       rom_crc: null,
       serial_code: null,
@@ -480,19 +480,12 @@ export function parseRetailBackCatalog(
     ) {
       continue;
     }
-    const rawEd = item.edition || extracted.edition || null;
-    const isMerchEd =
-      rawEd &&
-      /\b(?:plushie|book|yunomi|nendoroid)\s+bundle\b|\bpromo\s+card\b|\bstore\s+exclusive\b|\b(?:vinyl|2xlp|3xlp|soundtrack|ost|art\s*book|slipcover|figurine)\b/i.test(
-        rawEd,
-      );
-    const variants = isMerchEd ? null : rawEd;
     addRelease({
       platform_id: platformId,
       raw_title: cleanedTitle,
       normalized_title: normTitle,
       region: item.region || 'USA',
-      variants,
+      variants: null,
       rom_name: null,
       rom_crc: null,
       serial_code: null,
@@ -538,7 +531,7 @@ export function parseRetailBackCatalog(
       raw_title: cleanTitle,
       normalized_title: normTitle,
       region,
-      variants: extracted.edition ?? null,
+      variants: null,
       rom_name: null,
       rom_crc: null,
       serial_code: null,

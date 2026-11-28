@@ -7,6 +7,7 @@ import {
   getMaxCompoundSelectTerms,
 } from '../scripts/d1_cost_guard.js';
 import {
+  resolveIgdbLocalizedCoverUrl,
   resolveLocalizedReleaseTitle,
   buildTargetedCompanionByCrcBatchQuery,
   buildCatalogGamesChunkQuery,
@@ -100,6 +101,26 @@ describe('resolveLocalizedReleaseTitle', () => {
       'Ape Escape',
     );
     expect(title).toBe('Ape Escape');
+  });
+
+  it('resolves distinct regional cover URLs from game_localizations.cover.image_id', () => {
+    const locs = [
+      { region: 3, cover: { image_id: 'cojpn1' } },
+      {
+        region: { id: 99, name: 'Europe', identifier: 'eu' },
+        cover: { image_id: 'coeur1' },
+      },
+      { region: 1, cover: { image_id: 'cousa1' } },
+    ];
+    const gameCover =
+      'https://images.igdb.com/igdb/image/upload/t_cover_big/cousa1.jpg';
+    expect(resolveIgdbLocalizedCoverUrl(locs, 'Japan', gameCover)).toBe(
+      'https://images.igdb.com/igdb/image/upload/t_cover_big/cojpn1.jpg',
+    );
+    expect(resolveIgdbLocalizedCoverUrl(locs, 'Europe', gameCover)).toBe(
+      'https://images.igdb.com/igdb/image/upload/t_cover_big/coeur1.jpg',
+    );
+    expect(resolveIgdbLocalizedCoverUrl(locs, 'USA', gameCover)).toBeNull();
   });
 
   it('resolves native Korean Hangul title when present', () => {

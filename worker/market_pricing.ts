@@ -499,10 +499,9 @@ export async function resolvePricingItemDescriptors(
     // Resolve both games.id and game_releases.id directly via indexed lookups
     const [directRes, relRes] = await Promise.all([
       env.DB.prepare(
-        `SELECT g.id, g.title, g.platform_id, g.region, g.barcode, COALESCE(pp.display_name, p.display_name, p.name) AS platform_name
+        `SELECT g.id, g.title, g.platform_id, g.region, g.barcode, COALESCE(p.display_name, p.name) AS platform_name
          FROM games g
          LEFT JOIN platforms p ON g.platform_id = p.id
-         LEFT JOIN platforms pp ON p.parent_platform_id = pp.id
          WHERE g.id IN (${ph})`,
       )
         .bind(...rawGameIds)
@@ -515,11 +514,10 @@ export async function resolvePricingItemDescriptors(
           platform_name: string | null;
         }>(),
       env.DB.prepare(
-        `SELECT r.id AS release_id, g.id, g.title, g.platform_id, COALESCE(r.region, g.region) AS region, COALESCE(r.barcode, g.barcode) AS barcode, COALESCE(pp.display_name, p.display_name, p.name) AS platform_name
+        `SELECT r.id AS release_id, g.id, g.title, g.platform_id, COALESCE(r.region, g.region) AS region, COALESCE(r.barcode, g.barcode) AS barcode, COALESCE(p.display_name, p.name) AS platform_name
          FROM game_releases r
          JOIN games g ON g.stable_id = r.game_id
          LEFT JOIN platforms p ON g.platform_id = p.id
-         LEFT JOIN platforms pp ON p.parent_platform_id = pp.id
          WHERE r.id IN (${ph})`,
       )
         .bind(...rawGameIds)

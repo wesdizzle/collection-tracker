@@ -28,6 +28,7 @@ import {
   CanonicalLinkingExclusivityGuard,
   cleanTitleWithoutParentheticals,
 } from '../../shared/canonical_releases.js';
+import { LEGACY_PLATFORM_CONSOLIDATION } from '../../shared/igdb_platforms.js';
 import { getRomGroupingKey } from '../../shared/queries.js';
 import { BOX_SET_ROM_GROUPING_MAP } from '../../shared/special_labels.js';
 
@@ -999,8 +1000,13 @@ export function reconcileGameReleasesWithCanonical(
   const escapeSqlGlobal = (s: string | null | undefined) =>
     s !== null && s !== undefined ? `'${s.replace(/'/g, "''")}'` : 'NULL';
 
-  // Map parent platform relationships (e.g. New 3DS 25 -> 3DS 23, Famicom 53 -> NES 13)
-  const parentPlatformMap = new Map<number, number>();
+  // Map legacy child platform relationships (PSVR 51 -> 34, PSVR2 52 -> 35, Famicom 53 -> 13)
+  const parentPlatformMap = new Map<number, number>(
+    Object.entries(LEGACY_PLATFORM_CONSOLIDATION).map(([k, v]) => [
+      Number(k),
+      v,
+    ]),
+  );
   try {
     const platformRows = db
       .prepare(
@@ -1011,7 +1017,7 @@ export function reconcileGameReleasesWithCanonical(
       parentPlatformMap.set(p.id, p.parent_platform_id);
     }
   } catch {
-    // Platforms table lacks parent_platform_id column in simplified test mocks
+    // Platforms table no longer has parent_platform_id column
   }
 
   let hasReconcileGameIgdb = false;

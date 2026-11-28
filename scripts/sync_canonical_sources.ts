@@ -29,6 +29,8 @@ import {
   CanonicalRelease,
   deduplicateDatReleases,
   getCanonicalSourcePriority,
+  isCoarseReleaseSubsumedByExisting,
+  isStorefrontExistenceSource,
   regionsOverlap,
 } from '../shared/canonical_releases.js';
 import {
@@ -1482,13 +1484,25 @@ export async function syncCanonicalSources(
           }>;
 
           const usedCanonicalByGame = new Map<number, Set<number>>();
+          const existingVerifiedByGame = new Map<
+            number,
+            Array<{
+              region: string | null;
+              variants: string | null;
+              source: string | null;
+              rom_crc: string | null;
+              serial_code: string | null;
+            }>
+          >();
           for (const existingLink of db
             .prepare(
-              `SELECT gr.game_id, gr.canonical_release_id, gr.variants,
+              `SELECT gr.game_id, gr.canonical_release_id, gr.variants, gr.region AS gr_region,
+                      ${hasDenormalizedCols ? 'gr.verified_source AS gr_verified_source, gr.serial_code AS gr_serial_code, gr.rom_crc AS gr_rom_crc,' : 'NULL AS gr_verified_source, NULL AS gr_serial_code, NULL AS gr_rom_crc,'}
                       g.platform_id, g.title,
                       ${hasSyncIgdb ? 'g.igdb_id' : 'NULL AS igdb_id'},
                       ${hasSyncBundle ? 'g.bundle_parent_id' : 'NULL AS bundle_parent_id'},
-                      cr.raw_title AS cr_raw_title, cr.rom_name AS cr_rom_name
+                      cr.raw_title AS cr_raw_title, cr.rom_name AS cr_rom_name,
+                      cr.source AS cr_source, cr.serial_code AS cr_serial_code, cr.rom_crc AS cr_rom_crc
                FROM game_releases gr
                JOIN games g ON g.stable_id = gr.game_id
                LEFT JOIN canonical_releases cr ON cr.id = gr.canonical_release_id
@@ -1499,12 +1513,19 @@ export async function syncCanonicalSources(
             game_id: number;
             canonical_release_id: number;
             variants: string | null;
+            gr_region: string | null;
+            gr_verified_source: string | null;
+            gr_serial_code: string | null;
+            gr_rom_crc: string | null;
             platform_id: number;
             title: string;
             igdb_id: number | null;
             bundle_parent_id: number | null;
             cr_raw_title: string | null;
             cr_rom_name: string | null;
+            cr_source: string | null;
+            cr_serial_code: string | null;
+            cr_rom_crc: string | null;
           }>) {
             let set = usedCanonicalByGame.get(existingLink.game_id);
             if (!set) {
@@ -1512,6 +1533,25 @@ export async function syncCanonicalSources(
               usedCanonicalByGame.set(existingLink.game_id, set);
             }
             set.add(existingLink.canonical_release_id);
+            let verifiedList = existingVerifiedByGame.get(existingLink.game_id);
+            if (!verifiedList) {
+              verifiedList = [];
+              existingVerifiedByGame.set(existingLink.game_id, verifiedList);
+            }
+            verifiedList.push({
+              region: existingLink.gr_region ?? null,
+              variants: existingLink.variants ?? null,
+              source:
+                existingLink.gr_verified_source ??
+                existingLink.cr_source ??
+                null,
+              rom_crc:
+                existingLink.gr_rom_crc ?? existingLink.cr_rom_crc ?? null,
+              serial_code:
+                existingLink.gr_serial_code ??
+                existingLink.cr_serial_code ??
+                null,
+            });
             exclusivityGuard.recordExistingLink(
               {
                 stable_id: existingLink.game_id,
@@ -1584,6 +1624,17 @@ export async function syncCanonicalSources(
                 if (gr.region && !regionsOverlap(gr.region, cand.region)) {
                   continue;
                 }
+                const existingVerifiedForGame =
+                  existingVerifiedByGame.get(gr.game_id) || [];
+                if (
+                  isCoarseReleaseSubsumedByExisting(existingVerifiedForGame, {
+                    region: cand.region,
+                    variants: cand.variants,
+                    source: cand.source,
+                  })
+                ) {
+                  continue;
+                }
                 if (
                   !exclusivityGuard.canClaim(gameDescriptor, {
                     id: cand.id > 0 ? cand.id : null,
@@ -1637,6 +1688,23 @@ export async function syncCanonicalSources(
                 }),
             );
             if (!best) continue;
+            const effectiveBestVariants = isStorefrontExistenceSource(
+              best.source,
+            )
+              ? null
+              : best.variants;
+            let verifiedList = existingVerifiedByGame.get(gr.game_id);
+            if (!verifiedList) {
+              verifiedList = [];
+              existingVerifiedByGame.set(gr.game_id, verifiedList);
+            }
+            verifiedList.push({
+              region: gr.region ?? best.region ?? null,
+              variants: gr.variants ?? effectiveBestVariants ?? null,
+              source: best.source,
+              rom_crc: null,
+              serial_code: best.serial_code ?? null,
+            });
             if (best.id > 0) {
               let set = usedCanonicalByGame.get(gr.game_id);
               if (!set) {
@@ -1655,7 +1723,7 @@ export async function syncCanonicalSources(
               if (hasDenormalizedCols) {
                 linkStmt.run(
                   best.id,
-                  best.variants,
+                  effectiveBestVariants,
                   best.barcode,
                   best.source,
                   best.serial_code,
@@ -1664,16 +1732,21 @@ export async function syncCanonicalSources(
                   gr.id,
                 );
               } else {
-                linkStmt.run(best.id, best.variants, best.barcode, gr.id);
+                linkStmt.run(
+                  best.id,
+                  effectiveBestVariants,
+                  best.barcode,
+                  gr.id,
+                );
               }
             }
             if (hasDenormalizedCols) {
               sqlStatements.push(
-                `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE platform_id = ${gr.platform_id} AND source = ${escapeSql(best.source)} AND normalized_title = ${escapeSql(best.normalized_title)} AND ${sqlNullableEquals('region', best.region)} AND ${sqlNullableEquals('variants', best.variants)} ORDER BY id ASC LIMIT 1), variants = COALESCE(variants, ${escapeSql(best.variants)}), barcode = COALESCE(barcode, ${escapeSql(best.barcode)}), verified_source = ${escapeSql(best.source)}, serial_code = ${escapeSql(best.serial_code)}, canonical_title = ${escapeSql(best.raw_title)}, publisher = ${escapeSql(best.publisher)} WHERE id = ${escapeSql(gr.id)} AND canonical_release_id IS NULL;`,
+                `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE platform_id = ${gr.platform_id} AND source = ${escapeSql(best.source)} AND normalized_title = ${escapeSql(best.normalized_title)} AND ${sqlNullableEquals('region', best.region)} AND ${sqlNullableEquals('variants', best.variants)} ORDER BY id ASC LIMIT 1), variants = COALESCE(variants, ${escapeSql(effectiveBestVariants)}), barcode = COALESCE(barcode, ${escapeSql(best.barcode)}), verified_source = ${escapeSql(best.source)}, serial_code = ${escapeSql(best.serial_code)}, canonical_title = ${escapeSql(best.raw_title)}, publisher = ${escapeSql(best.publisher)} WHERE id = ${escapeSql(gr.id)} AND canonical_release_id IS NULL;`,
               );
             } else {
               sqlStatements.push(
-                `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE platform_id = ${gr.platform_id} AND source = ${escapeSql(best.source)} AND normalized_title = ${escapeSql(best.normalized_title)} AND ${sqlNullableEquals('region', best.region)} AND ${sqlNullableEquals('variants', best.variants)} ORDER BY id ASC LIMIT 1), variants = COALESCE(variants, ${escapeSql(best.variants)}), barcode = COALESCE(barcode, ${escapeSql(best.barcode)}) WHERE id = ${escapeSql(gr.id)} AND canonical_release_id IS NULL;`,
+                `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE platform_id = ${gr.platform_id} AND source = ${escapeSql(best.source)} AND normalized_title = ${escapeSql(best.normalized_title)} AND ${sqlNullableEquals('region', best.region)} AND ${sqlNullableEquals('variants', best.variants)} ORDER BY id ASC LIMIT 1), variants = COALESCE(variants, ${escapeSql(effectiveBestVariants)}), barcode = COALESCE(barcode, ${escapeSql(best.barcode)}) WHERE id = ${escapeSql(gr.id)} AND canonical_release_id IS NULL;`,
               );
             }
             linkedNonDatReleases++;

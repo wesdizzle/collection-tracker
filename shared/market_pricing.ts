@@ -7,6 +7,8 @@
  * condition bucketing, and IQR active-floor estimation.
  */
 
+import { normalizeLegacyPlatformId } from './igdb_platforms.js';
+
 export type MarketPriceItemType = 'game' | 'toy';
 export type MarketPriceConfidence = 'high' | 'medium' | 'low';
 export type MarketPriceConditionBucket = 'loose' | 'cib' | 'new';
@@ -387,7 +389,9 @@ function isPalOnlyRegion(region: string | null | undefined): boolean {
 }
 
 function resolvePlatformSearchLabel(item: PricingItemDescriptor): string {
-  const pid = item.platformId ?? null;
+  const pid = item.platformId
+    ? normalizeLegacyPlatformId(item.platformId)
+    : null;
   if (pid && PLATFORM_SEARCH_ALIASES[pid]) {
     const alias = PLATFORM_SEARCH_ALIASES[pid];
     if (
@@ -646,7 +650,9 @@ export function classifyListingCondition(
     return 'cib';
   }
 
-  const pid = item.platformId ?? null;
+  const pid = item.platformId
+    ? normalizeLegacyPlatformId(item.platformId)
+    : null;
   if (pid && BARE_CART_PLATFORM_IDS.has(pid)) {
     return 'loose';
   }

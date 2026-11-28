@@ -29,6 +29,7 @@ import {
   normalizeForLabelMatch,
   type VoucherBundleDefinition,
 } from './special_labels.js';
+import { normalizeLegacyPlatformId } from './igdb_platforms.js';
 export { VOUCHER_BUNDLES_MISSING_IN_SOURCES, type VoucherBundleDefinition };
 
 export interface CanonicalRelease {
@@ -406,7 +407,9 @@ export const ACTIVE_OR_INCOMPLETE_DAT_PLATFORM_IDS =
  * Returns true if the given platform ID has effectively complete source catalog coverage.
  */
 export function isPlatformSourceComplete(platformId: number): boolean {
-  return COMPLETE_SOURCE_PLATFORM_IDS.has(platformId);
+  return COMPLETE_SOURCE_PLATFORM_IDS.has(
+    normalizeLegacyPlatformId(platformId),
+  );
 }
 export const isPlatformDatComplete = isPlatformSourceComplete;
 
@@ -463,10 +466,13 @@ export function detectPhysicalReleaseStatus(options: {
   }
 
   // Tier 1: Canonical Match (No-Intro / Redump in D1/SQLite)
+  const effectivePlatformId = normalizeLegacyPlatformId(platformId);
   const normTargetGameTitle = normalizeForLabelMatch(gameTitle);
   const allMatchedReleases = canonicalReleases.filter((r) => {
+    const rEffectivePlat = normalizeLegacyPlatformId(r.platform_id);
     if (
       r.platform_id !== platformId &&
+      rEffectivePlat !== effectivePlatformId &&
       (!parentPlatformId || r.platform_id !== parentPlatformId)
     ) {
       return false;
@@ -1053,6 +1059,274 @@ export function isRedundantNullCrcReleaseForExisting(
   });
 }
 
+export const COARSE_EXISTENCE_SOURCES = new Set<string>([
+  'retail_catalog',
+  'lgn',
+  'nscollectors',
+  'nscollectors_upcoming',
+  'nscollectors_ciab',
+]);
+
+const STOREFRONT_EXISTENCE_SOURCES = new Set<string>(['retail_catalog', 'lgn']);
+
+const STANDARD_PLACEHOLDER_VARIANT_RE =
+  /^standard(?:\s+(?:edition|physical))?$/i;
+
+const SWITCH_CART_PRODUCT_CODE_RE = /\bL[AN]-(?:[A-Z]-)?([A-Z0-9]{5})\b/i;
+
+/** Returns true for storefront listing sources that only attest regional existence. */
+export function isStorefrontExistenceSource(
+  source: string | null | undefined,
+): boolean {
+  return STOREFRONT_EXISTENCE_SOURCES.has((source || '').trim().toLowerCase());
+}
+
+/** Returns true for coarse existence-only sources lacking hardware serials or ROM hashes. */
+export function isCoarseExistenceSource(
+  source: string | null | undefined,
+): boolean {
+  return COARSE_EXISTENCE_SOURCES.has((source || '').trim().toLowerCase());
+}
+
+/** Extracts the 5-character Nintendo Switch / Switch 2 cartridge product ID when present. */
+export function normalizeSwitchCartProductCode(
+  serial: string | null | undefined,
+): string | null {
+  if (!serial) return null;
+  const m = SWITCH_CART_PRODUCT_CODE_RE.exec(serial.trim());
+  return m ? m[1].toUpperCase() : null;
+}
+
+/**
+ * Returns true if a release row represents a coarse regional-existence placeholder
+ * rather than a verified distinct media unit (CRC, serial, revision, or PS5 Limited Print).
+ */
+export function isCoarseExistenceRelease(rel: {
+  source?: string | null;
+  verified_source?: string | null;
+  variants?: string | null;
+  rom_crc?: string | null;
+  serial_code?: string | null;
+}): boolean {
+  if (rel.rom_crc && rel.rom_crc.trim()) return false;
+  if (rel.serial_code && rel.serial_code.trim()) return false;
+  const src = (rel.verified_source ?? rel.source ?? '').trim().toLowerCase();
+  if (STOREFRONT_EXISTENCE_SOURCES.has(src)) {
+    return true;
+  }
+  const v = (rel.variants || '').trim();
+  const isEmptyOrStandard = !v || STANDARD_PLACEHOLDER_VARIANT_RE.test(v);
+  if (!isEmptyOrStandard) return false;
+  return COARSE_EXISTENCE_SOURCES.has(src) || src === '' || src === 'ps5db';
+}
+
+export interface PhysicalMediaSignatureLike {
+  region?: string | null;
+  variants?: string | null;
+  rom_name?: string | null;
+  rom_crc?: string | null;
+  serial_code?: string | null;
+  source?: string | null;
+  verified_source?: string | null;
+}
+
+/**
+ * Returns true when two release rows represent the exact same physical media unit
+ * (same non-empty ROM CRC in an overlapping region without distinct disc labels, OR
+ * same 5-char Switch product code and cart revision in an overlapping region).
+ */
+export function isIdenticalPhysicalMediaSignature(
+  a: PhysicalMediaSignatureLike,
+  b: PhysicalMediaSignatureLike,
+  gameTitle?: string | null,
+): boolean {
+  if (!regionsOverlap(a.region, b.region)) return false;
+
+  const crcA = (a.rom_crc || '').trim().toUpperCase();
+  const crcB = (b.rom_crc || '').trim().toUpperCase();
+  if (crcA && crcB && crcA === crcB) {
+    const discA = a.rom_name ? extractDiscLabel(a.rom_name) : null;
+    const discB = b.rom_name ? extractDiscLabel(b.rom_name) : null;
+    if (discA && discB && discA.toLowerCase() !== discB.toLowerCase()) {
+      return false;
+    }
+    return true;
+  }
+
+  const swA = normalizeSwitchCartProductCode(a.serial_code);
+  const swB = normalizeSwitchCartProductCode(b.serial_code);
+  if (swA && swB && swA === swB) {
+    const revA = EXPLICIT_CART_REVISION_RE.exec(a.variants || '');
+    const revB = EXPLICIT_CART_REVISION_RE.exec(b.variants || '');
+    if (revA && revB && revA[1] !== revB[1]) {
+      return false;
+    }
+    const varA = (a.variants || '').trim().toLowerCase();
+    const varB = (b.variants || '').trim().toLowerCase();
+    if (varA === varB) return true;
+    return (
+      isVariantRedundantWithTitleOrMedia(b.variants, {
+        gameTitle,
+        romName: a.rom_name,
+        serialCode: a.serial_code,
+        existingVariants: a.variants,
+      }) ||
+      isVariantRedundantWithTitleOrMedia(a.variants, {
+        gameTitle,
+        romName: b.rom_name,
+        serialCode: b.serial_code,
+        existingVariants: b.variants,
+      })
+    );
+  }
+
+  return false;
+}
+
+/**
+ * Composes a merged variant label when folding an edition game row whose media is
+ * distinct (so both edition name and cart revision are preserved instead of overwritten).
+ */
+export function composeMergedReleaseVariant(
+  existingVariant: string | null | undefined,
+  extractedEdition: string | null | undefined,
+  gameTitle?: string | null,
+): string | null {
+  const existing = (existingVariant || '').trim();
+  const edition = (extractedEdition || '').trim();
+  if (!edition) return existing || null;
+  if (
+    isVariantRedundantWithTitleOrMedia(edition, {
+      gameTitle,
+      existingVariants: existing || null,
+    })
+  ) {
+    return existing || null;
+  }
+  if (!existing) return edition;
+  if (existing.toLowerCase().includes(edition.toLowerCase())) {
+    return existing;
+  }
+  if (edition.toLowerCase().includes(existing.toLowerCase())) {
+    return edition;
+  }
+  return `${edition} — ${existing}`;
+}
+
+export interface ReleaseMergeCandidate extends PhysicalMediaSignatureLike {
+  id: string;
+  canonical_release_id?: number | null;
+}
+
+/**
+ * Finds an existing coarse (or unlinked identical-CRC / PS5 Limited Print) release row
+ * that an incoming release should upgrade in place rather than inserting a duplicate row.
+ */
+export function findUpgradeableCoarseRelease<T extends ReleaseMergeCandidate>(
+  existingRels: T[],
+  incoming: PhysicalMediaSignatureLike,
+): T | undefined {
+  const incRegion = incoming.region || 'USA';
+  const incSource = (incoming.verified_source ?? incoming.source ?? '')
+    .trim()
+    .toLowerCase();
+  const incCrc = (incoming.rom_crc || '').trim().toUpperCase();
+  const incIsCoarse = isCoarseExistenceRelease(incoming);
+  const incVarTrimmed = (incoming.variants || '').trim();
+
+  if (incCrc) {
+    const unlinkedSameCrc = existingRels.find(
+      (r) =>
+        r.canonical_release_id == null &&
+        (r.rom_crc || '').trim().toUpperCase() === incCrc &&
+        regionsOverlap(r.region, incRegion),
+    );
+    if (unlinkedSameCrc) return unlinkedSameCrc;
+  }
+
+  // PS5 single-print Limited Print (ps5db) symmetry with serialstation / retail_catalog
+  const hasPs5WideRetailInRegion = existingRels.some(
+    (r) =>
+      (r.verified_source ?? r.source ?? '').trim().toLowerCase() === 'ps5db' &&
+      !(r.variants || '').trim() &&
+      regionsOverlap(r.region, incRegion),
+  );
+  if (
+    incSource === 'serialstation' &&
+    !incVarTrimmed &&
+    !hasPs5WideRetailInRegion
+  ) {
+    const ltdPrint = existingRels.find(
+      (r) =>
+        (r.verified_source ?? r.source ?? '').trim().toLowerCase() ===
+          'ps5db' &&
+        (r.variants || '').trim().toLowerCase() === 'limited print' &&
+        !r.serial_code &&
+        regionsOverlap(r.region, incRegion),
+    );
+    if (ltdPrint) return ltdPrint;
+  }
+
+  const compatibleCoarse = existingRels.filter(
+    (r) => isCoarseExistenceRelease(r) && regionsOverlap(r.region, incRegion),
+  );
+  if (compatibleCoarse.length === 0) return undefined;
+
+  if (!incIsCoarse) {
+    // Prefer upgrading an existing row with exact region match first, then lowest source priority
+    return compatibleCoarse.slice().sort((a, b) => {
+      const aExact =
+        (a.region || '').trim().toLowerCase() === incRegion.toLowerCase()
+          ? 0
+          : 1;
+      const bExact =
+        (b.region || '').trim().toLowerCase() === incRegion.toLowerCase()
+          ? 0
+          : 1;
+      if (aExact !== bExact) return aExact - bExact;
+      return (
+        getCanonicalSourcePriority(b.verified_source ?? b.source) -
+        getCanonicalSourcePriority(a.verified_source ?? a.source)
+      );
+    })[0];
+  }
+
+  const incPrio = getCanonicalSourcePriority(incSource);
+  return compatibleCoarse
+    .filter(
+      (r) =>
+        getCanonicalSourcePriority(r.verified_source ?? r.source) > incPrio,
+    )
+    .sort(
+      (a, b) =>
+        getCanonicalSourcePriority(b.verified_source ?? b.source) -
+        getCanonicalSourcePriority(a.verified_source ?? a.source),
+    )[0];
+}
+
+/**
+ * Returns true when an incoming coarse existence release (`retail_catalog`, `lgn`,
+ * `nscollectors`, `nscollectors_upcoming`, or un-varianted `ps5db`) is already covered
+ * by an existing release on the game in an overlapping region.
+ */
+export function isCoarseReleaseSubsumedByExisting(
+  existingRels: PhysicalMediaSignatureLike[],
+  incoming: PhysicalMediaSignatureLike,
+): boolean {
+  if (!isCoarseExistenceRelease(incoming)) return false;
+  const incRegion = incoming.region || 'USA';
+  const incSource = (incoming.verified_source ?? incoming.source ?? '')
+    .trim()
+    .toLowerCase();
+  const incPrio = getCanonicalSourcePriority(incSource);
+
+  return existingRels.some((r) => {
+    if (!regionsOverlap(r.region, incRegion)) return false;
+    if (!isCoarseExistenceRelease(r)) return true;
+    return getCanonicalSourcePriority(r.verified_source ?? r.source) <= incPrio;
+  });
+}
+
 /**
  * Authoritative source precedence hierarchy (lower numeric rank = higher authority).
  * Tier 1 (checksum/official): dat, mame, nintendo_revised
@@ -1253,7 +1527,7 @@ export class CanonicalLinkingExclusivityGuard {
   isSharedDiscExempt(
     game: Pick<
       LinkingGameDescriptor,
-      'platform_id' | 'title' | 'bundle_parent_id'
+      'stable_id' | 'platform_id' | 'title' | 'igdb_id' | 'bundle_parent_id'
     >,
     canonical: LinkingCanonicalDescriptor,
   ): boolean {
@@ -1266,7 +1540,12 @@ export class CanonicalLinkingExclusivityGuard {
     }
     if (
       canonical.raw_title &&
-      isCompilationOrBundleTitle(canonical.raw_title)
+      isCompilationOrBundleTitle(canonical.raw_title) &&
+      !this.isEditionOwnedByAnotherGame(
+        game,
+        canonical.raw_title,
+        canonical.platform_id,
+      )
     ) {
       return true;
     }
@@ -1384,7 +1663,12 @@ export class CanonicalLinkingExclusivityGuard {
             canonical.rom_name.replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, ''),
           )
         : '');
+    const isExemptContainer =
+      game.bundle_parent_id != null ||
+      isCompilationOrBundleTitle(game.title) ||
+      EXCLUSIVE_EXEMPT_EXTRA_TITLE_RE.test(game.title);
     if (
+      !isExemptContainer &&
       this.isEditionOwnedByAnotherGame(
         game,
         effectiveTitle,
