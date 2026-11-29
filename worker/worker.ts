@@ -23802,6 +23802,19 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
     meta: ExistingCatalogGameMeta,
     extraTitles: string[] = [],
   ): void => {
+    const addLinkerKey = (lk: string): void => {
+      if (!lk) return;
+      const mapKey = `${meta.platform_id}::${lk}`;
+      const bucket = existingGamesByPlatformLinkerKey.get(mapKey);
+      if (bucket) {
+        if (!bucket.some((x) => x.stable_id === meta.stable_id)) {
+          bucket.push(meta);
+        }
+      } else {
+        existingGamesByPlatformLinkerKey.set(mapKey, [meta]);
+      }
+    };
+
     const titlesToIndex = [meta.title, ...extraTitles];
     if (meta.igdb_id == null) {
       const unlinkedStubBase = extractPhysicalEditionForVariant(
@@ -23815,7 +23828,15 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
         titlesToIndex.push(unlinkedStubBase);
       }
     }
-    if (meta.metadata_json) {
+    for (const srcTitle of titlesToIndex) {
+      for (const lk of buildCanonicalLinkerMatchKeys(srcTitle)) {
+        addLinkerKey(lk);
+      }
+    }
+    if (
+      meta.metadata_json &&
+      meta.metadata_json.includes('"alternative_names"')
+    ) {
       try {
         const parsed = JSON.parse(meta.metadata_json) as {
           alternative_names?: Array<{ name?: string; comment?: string }>;
@@ -23828,24 +23849,17 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
             !/\.(?:exe|app|bat|sh)$/i.test(altName) &&
             !/executable|acronym|abbreviation|short/i.test(altComment)
           ) {
-            titlesToIndex.push(altName);
+            addLinkerKey(normalizeTitleForMatching(altName));
+            const numeralVol = normalizeSafeSequelNumerals(
+              altName.replace(/\bvolume\b/gi, 'vol'),
+            );
+            if (numeralVol !== altName) {
+              addLinkerKey(normalizeTitleForMatching(numeralVol));
+            }
           }
         }
       } catch {
         // ignore malformed metadata_json
-      }
-    }
-    for (const srcTitle of titlesToIndex) {
-      for (const lk of buildCanonicalLinkerMatchKeys(srcTitle)) {
-        const mapKey = `${meta.platform_id}::${lk}`;
-        const bucket = existingGamesByPlatformLinkerKey.get(mapKey);
-        if (bucket) {
-          if (!bucket.some((x) => x.stable_id === meta.stable_id)) {
-            bucket.push(meta);
-          }
-        } else {
-          existingGamesByPlatformLinkerKey.set(mapKey, [meta]);
-        }
       }
     }
   };
