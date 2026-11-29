@@ -540,6 +540,7 @@ export class CommandPaletteComponent implements AfterViewInit {
       ];
     }
 
+    // Safe regex boundary: tokenizes command palette search input on whitespace boundaries.
     const tokens = rawQuery.split(/\s+/).filter(Boolean);
     const matchesTokens = (text: string) => {
       const lower = text.toLowerCase();

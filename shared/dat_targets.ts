@@ -1,5 +1,5 @@
 /**
- * SHARED CANONICAL DAT TARGETS (Redump via redump.info & No-Intro)
+ * SHARED CANONICAL DAT TARGETS (Redump via redump.info & No-Intro XML via Spludlow)
  *
  * Centralizes platform-to-DAT mappings so both local CLI scripts and Cloudflare
  * Worker crons fetch from the exact same upstream URLs and target definitions.
@@ -18,8 +18,8 @@ export interface RedumpPlatformTarget {
 export interface NoIntroPlatformTarget {
   platformId: number;
   name: string;
-  remoteFileName: string;
-  canonicalFileName?: string;
+  spludlowName: string;
+  canonicalFileName: string;
   pattern: RegExp;
   manualOnly?: boolean;
 }
@@ -55,7 +55,10 @@ export function getRedumpInfoDatUrl(slug: string): string {
 
 /**
  * Optical disc platforms sourced from Redump (standard public systems).
+ * Ordered so the largest XML payloads (`psx`, `ss`, `ps2`) are spaced at least
+ * 3 slots apart in the 3-target-per-run Worker rotation (`128 MB` isolate limit).
  */
+// Safe regex boundary: matches upstream Redump archive filenames in `dats/`.
 export const REDUMP_TARGETS: RedumpPlatformTarget[] = [
   {
     platformId: 1,
@@ -63,6 +66,13 @@ export const REDUMP_TARGETS: RedumpPlatformTarget[] = [
     slug: '3do',
     redumpInfoSlug: '3DO',
     pattern: /3DO Interactive Multiplayer/i,
+  },
+  {
+    platformId: 29,
+    name: 'Sony PlayStation',
+    slug: 'psx',
+    redumpInfoSlug: 'PSX',
+    pattern: /Sony - PlayStation -/i,
   },
   {
     platformId: 6,
@@ -79,20 +89,6 @@ export const REDUMP_TARGETS: RedumpPlatformTarget[] = [
     pattern: /Neo Geo CD/i,
   },
   {
-    platformId: 20,
-    name: 'Nintendo GameCube',
-    slug: 'gc',
-    redumpInfoSlug: 'GC',
-    pattern: /Nintendo - GameCube/i,
-  },
-  {
-    platformId: 22,
-    name: 'Nintendo Wii',
-    slug: 'wii',
-    redumpInfoSlug: 'WII',
-    pattern: /Nintendo - Wii -/i,
-  },
-  {
     platformId: 28,
     name: 'Philips CD-i',
     slug: 'cdi',
@@ -100,11 +96,39 @@ export const REDUMP_TARGETS: RedumpPlatformTarget[] = [
     pattern: /Philips - CD-i/i,
   },
   {
-    platformId: 29,
-    name: 'Sony PlayStation',
-    slug: 'psx',
-    redumpInfoSlug: 'PSX',
-    pattern: /Sony - PlayStation -/i,
+    platformId: 20,
+    name: 'Nintendo GameCube',
+    slug: 'gc',
+    redumpInfoSlug: 'GC',
+    pattern: /Nintendo - GameCube/i,
+  },
+  {
+    platformId: 42,
+    name: 'Sega Saturn',
+    slug: 'ss',
+    redumpInfoSlug: 'SS',
+    pattern: /Sega - Saturn/i,
+  },
+  {
+    platformId: 39,
+    name: 'Sega CD',
+    slug: 'mcd',
+    redumpInfoSlug: 'MCD',
+    pattern: /Mega CD & Sega CD/i,
+  },
+  {
+    platformId: 47,
+    name: 'Microsoft Xbox',
+    slug: 'xbox',
+    redumpInfoSlug: 'XBOX',
+    pattern: /Microsoft - Xbox -/i,
+  },
+  {
+    platformId: 22,
+    name: 'Nintendo Wii',
+    slug: 'wii',
+    redumpInfoSlug: 'WII',
+    pattern: /Nintendo - Wii -/i,
   },
   {
     platformId: 30,
@@ -121,46 +145,11 @@ export const REDUMP_TARGETS: RedumpPlatformTarget[] = [
     pattern: /Sony - PlayStation Portable/i,
   },
   {
-    platformId: 32,
-    name: 'Sony PlayStation 3',
-    slug: 'ps3',
-    redumpInfoSlug: 'PS3',
-    pattern: /Sony - PlayStation 3/i,
-  },
-  {
-    platformId: 39,
-    name: 'Sega CD',
-    slug: 'mcd',
-    redumpInfoSlug: 'MCD',
-    pattern: /Mega CD & Sega CD/i,
-  },
-  {
-    platformId: 42,
-    name: 'Sega Saturn',
-    slug: 'ss',
-    redumpInfoSlug: 'SS',
-    pattern: /Sega - Saturn/i,
-  },
-  {
     platformId: 43,
     name: 'Sega Dreamcast',
     slug: 'dc',
     redumpInfoSlug: 'DC',
     pattern: /Sega - Dreamcast/i,
-  },
-  {
-    platformId: 46,
-    name: 'TurboGrafx CD / PC Engine CD',
-    slug: 'pce',
-    redumpInfoSlug: 'PCE',
-    pattern: /PC Engine CD & TurboGrafx CD/i,
-  },
-  {
-    platformId: 47,
-    name: 'Microsoft Xbox',
-    slug: 'xbox',
-    redumpInfoSlug: 'XBOX',
-    pattern: /Microsoft - Xbox -/i,
   },
   {
     platformId: 48,
@@ -169,11 +158,26 @@ export const REDUMP_TARGETS: RedumpPlatformTarget[] = [
     redumpInfoSlug: 'XBOX360',
     pattern: /Microsoft - Xbox 360 -/i,
   },
+  {
+    platformId: 32,
+    name: 'Sony PlayStation 3',
+    slug: 'ps3',
+    redumpInfoSlug: 'PS3',
+    pattern: /Sony - PlayStation 3/i,
+  },
+  {
+    platformId: 46,
+    name: 'TurboGrafx CD / PC Engine CD',
+    slug: 'pce',
+    redumpInfoSlug: 'PCE',
+    pattern: /PC Engine CD & TurboGrafx CD/i,
+  },
 ];
 
 /**
  * Modern / active Redump optical disc platforms served directly by redump.info.
  */
+// Safe regex boundary: matches upstream Redump WIP archive filenames in `dats/`.
 export const REDUMP_WIP_TARGETS: Array<
   RedumpPlatformTarget & { canonicalFileName: string }
 > = [
@@ -225,153 +229,168 @@ export const REDUMP_WIP_TARGETS: Array<
 ];
 
 /**
- * Cartridge and ROM platforms sourced from No-Intro / Spludlow / Libretro.
+ * Cartridge and ROM platforms sourced exclusively from Spludlow's Datomatic XML mirror.
  */
+// Safe regex boundary: matches canonical local No-Intro DAT filenames in `dats/No-Intro/`.
 export const NO_INTRO_TARGETS: NoIntroPlatformTarget[] = [
   {
     platformId: 2,
     name: 'Atari 2600',
-    remoteFileName: 'Atari - 2600.dat',
+    spludlowName: 'Atari - Atari 2600',
     canonicalFileName: 'Atari - Atari 2600.dat',
     pattern: /^Atari\s*-\s*(Atari\s*)?2600/i,
   },
   {
     platformId: 3,
     name: 'Atari 5200',
-    remoteFileName: 'Atari - 5200.dat',
+    spludlowName: 'Atari - Atari 5200',
     canonicalFileName: 'Atari - Atari 5200.dat',
     pattern: /^Atari\s*-\s*(Atari\s*)?5200/i,
   },
   {
     platformId: 4,
     name: 'Atari 7800',
-    remoteFileName: 'Atari - 7800.dat',
+    spludlowName: 'Atari - Atari 7800 (BIN)',
     canonicalFileName: 'Atari - Atari 7800 (BIN).dat',
     pattern: /^Atari\s*-\s*(Atari\s*)?7800/i,
   },
   {
     platformId: 5,
     name: 'Atari Lynx',
-    remoteFileName: 'Atari - Lynx.dat',
+    spludlowName: 'Atari - Atari Lynx (LYX)',
     canonicalFileName: 'Atari - Atari Lynx (LYX).dat',
     pattern: /^Atari\s*-\s*(Atari\s*)?Lynx/i,
   },
   {
     platformId: 6,
     name: 'Atari Jaguar',
-    remoteFileName: 'Atari - Jaguar.dat',
+    spludlowName: 'Atari - Atari Jaguar (ROM)',
     canonicalFileName: 'Atari - Atari Jaguar (ROM).dat',
     pattern: /^Atari\s*-\s*(Atari\s*)?Jaguar(?!\s*CD)/i,
   },
   {
     platformId: 7,
     name: 'ColecoVision',
-    remoteFileName: 'Coleco - ColecoVision.dat',
+    spludlowName: 'Coleco - ColecoVision',
     canonicalFileName: 'Coleco - ColecoVision.dat',
     pattern: /^Coleco\s*-\s*ColecoVision/i,
   },
   {
     platformId: 8,
     name: 'Intellivision',
-    remoteFileName: 'Mattel - Intellivision.dat',
+    spludlowName: 'Mattel - Intellivision',
     canonicalFileName: 'Mattel - Intellivision.dat',
     pattern: /^Mattel\s*-\s*Intellivision/i,
   },
   {
     platformId: 11,
     name: 'Neo Geo Pocket',
-    remoteFileName: 'SNK - Neo Geo Pocket.dat',
+    spludlowName: 'SNK - NeoGeo Pocket',
     canonicalFileName: 'SNK - Neo Geo Pocket.dat',
-    pattern: /^SNK\s*-\s*Neo Geo Pocket(?!\s*Color)/i,
+    pattern: /^SNK\s*-\s*Neo\s*Geo Pocket(?!\s*Color)/i,
   },
   {
     platformId: 11,
     name: 'Neo Geo Pocket Color',
-    remoteFileName: 'SNK - Neo Geo Pocket Color.dat',
+    spludlowName: 'SNK - NeoGeo Pocket Color',
     canonicalFileName: 'SNK - Neo Geo Pocket Color.dat',
-    pattern: /^SNK\s*-\s*Neo Geo Pocket Color/i,
+    pattern: /^SNK\s*-\s*Neo\s*Geo Pocket Color/i,
   },
   {
     platformId: 13,
     name: 'Nintendo Entertainment System',
-    remoteFileName: 'Nintendo - Nintendo Entertainment System.dat',
+    spludlowName: 'Nintendo - Nintendo Entertainment System (Headered)',
     canonicalFileName: 'Nintendo - Nintendo Entertainment System.dat',
     pattern: /^Nintendo\s*-\s*Nintendo Entertainment System/i,
   },
   {
     platformId: 54,
     name: 'Famicom Disk System',
-    remoteFileName: 'Nintendo - Family Computer Disk System.dat',
+    spludlowName: 'Nintendo - Family Computer Disk System (FDS)',
     canonicalFileName: 'Nintendo - Family Computer Disk System.dat',
     pattern: /^Nintendo\s*-\s*Family Computer Disk System/i,
   },
   {
     platformId: 15,
     name: 'Super Nintendo Entertainment System',
-    remoteFileName: 'Nintendo - Super Nintendo Entertainment System.dat',
+    spludlowName: 'Nintendo - Super Nintendo Entertainment System',
     canonicalFileName: 'Nintendo - Super Nintendo Entertainment System.dat',
     pattern: /^Nintendo\s*-\s*Super Nintendo Entertainment System/i,
   },
   {
+    platformId: 15,
+    name: 'Nintendo Sufami Turbo',
+    spludlowName: 'Nintendo - Sufami Turbo',
+    canonicalFileName: 'Nintendo - Sufami Turbo.dat',
+    pattern: /^Nintendo\s*-\s*Sufami Turbo/i,
+  },
+  {
     platformId: 17,
     name: 'Nintendo 64',
-    remoteFileName: 'Nintendo - Nintendo 64.dat',
+    spludlowName: 'Nintendo - Nintendo 64 (BigEndian)',
     canonicalFileName: 'Nintendo - Nintendo 64.dat',
     pattern: /^Nintendo\s*-\s*Nintendo 64(?!\s*DD)/i,
   },
   {
     platformId: 55,
     name: 'Nintendo 64DD',
-    remoteFileName: 'Nintendo - Nintendo 64DD.dat',
+    spludlowName: 'Nintendo - Nintendo 64DD',
     canonicalFileName: 'Nintendo - Nintendo 64DD.dat',
     pattern: /^Nintendo\s*-\s*Nintendo 64DD/i,
   },
   {
     platformId: 14,
     name: 'Game Boy',
-    remoteFileName: 'Nintendo - Game Boy.dat',
+    spludlowName: 'Nintendo - Game Boy',
     canonicalFileName: 'Nintendo - Game Boy.dat',
     pattern: /^Nintendo\s*-\s*Game Boy(?!\s*(Advance|Color))/i,
   },
   {
     platformId: 18,
     name: 'Game Boy Color',
-    remoteFileName: 'Nintendo - Game Boy Color.dat',
+    spludlowName: 'Nintendo - Game Boy Color',
     canonicalFileName: 'Nintendo - Game Boy Color.dat',
     pattern: /^Nintendo\s*-\s*Game Boy Color/i,
   },
   {
     platformId: 19,
     name: 'Game Boy Advance',
-    remoteFileName: 'Nintendo - Game Boy Advance.dat',
+    spludlowName: 'Nintendo - Game Boy Advance',
     canonicalFileName: 'Nintendo - Game Boy Advance.dat',
     pattern: /^Nintendo\s*-\s*Game Boy Advance/i,
   },
   {
     platformId: 21,
     name: 'Nintendo DS',
-    remoteFileName: 'Nintendo - Nintendo DS.dat',
+    spludlowName: 'Nintendo - Nintendo DS (Decrypted)',
     canonicalFileName: 'Nintendo - Nintendo DS.dat',
     pattern: /^Nintendo\s*-\s*Nintendo DS(?!\w)/i,
   },
   {
+    platformId: 21,
+    name: 'Nintendo DSi',
+    spludlowName: 'Nintendo - Nintendo DSi (Decrypted)',
+    canonicalFileName: 'Nintendo - Nintendo DSi.dat',
+    pattern: /^Nintendo\s*-\s*Nintendo DSi\b/i,
+  },
+  {
     platformId: 23,
     name: 'Nintendo 3DS',
-    remoteFileName: 'Nintendo - Nintendo 3DS.dat',
+    spludlowName: 'Nintendo - Nintendo 3DS (Decrypted)',
     canonicalFileName: 'Nintendo - Nintendo 3DS.dat',
     pattern: /^Nintendo\s*-\s*Nintendo 3DS/i,
   },
   {
     platformId: 25,
     name: 'New Nintendo 3DS',
-    remoteFileName: 'Nintendo - New Nintendo 3DS.dat',
+    spludlowName: 'Nintendo - New Nintendo 3DS (Decrypted)',
     canonicalFileName: 'Nintendo - New Nintendo 3DS.dat',
     pattern: /^Nintendo\s*-\s*New Nintendo 3DS/i,
   },
   {
     platformId: 16,
     name: 'Virtual Boy',
-    remoteFileName: 'Nintendo - Virtual Boy.dat',
+    spludlowName: 'Nintendo - Virtual Boy',
     canonicalFileName: 'Nintendo - Virtual Boy.dat',
     pattern: /^Nintendo\s*-\s*Virtual Boy/i,
   },
@@ -381,56 +400,63 @@ export const NO_INTRO_TARGETS: NoIntroPlatformTarget[] = [
   {
     platformId: 33,
     name: 'PlayStation Vita',
-    remoteFileName: 'Unofficial - Sony - PlayStation Vita (PSVgameSD).xml',
+    spludlowName: 'Unofficial - Sony - PlayStation Vita (PSVgameSD)',
     canonicalFileName: 'Sony - PlayStation Vita (PSVgameSD).dat',
     pattern: /^(?:Unofficial\s*-\s*)?Sony\s*-\s*PlayStation Vita/i,
   },
   {
     platformId: 36,
     name: 'Sega Master System',
-    remoteFileName: 'Sega - Master System - Mark III.dat',
+    spludlowName: 'Sega - Master System - Mark III',
     canonicalFileName: 'Sega - Master System - Mark III.dat',
     pattern: /^Sega\s*-\s*Master System/i,
   },
   {
     platformId: 37,
     name: 'Sega Genesis / Mega Drive',
-    remoteFileName: 'Sega - Mega Drive - Genesis.dat',
+    spludlowName: 'Sega - Mega Drive - Genesis',
     canonicalFileName: 'Sega - Mega Drive - Genesis.dat',
     pattern: /^Sega\s*-\s*Mega Drive\s*-\s*Genesis/i,
   },
   {
     platformId: 38,
     name: 'Sega Game Gear',
-    remoteFileName: 'Sega - Game Gear.dat',
+    spludlowName: 'Sega - Game Gear',
     canonicalFileName: 'Sega - Game Gear.dat',
     pattern: /^Sega\s*-\s*Game Gear/i,
   },
   {
     platformId: 40,
     name: 'Sega Pico',
-    remoteFileName: 'Sega - PICO.dat',
+    spludlowName: 'Sega - PICO',
     canonicalFileName: 'Sega - PICO.dat',
     pattern: /^Sega\s*-\s*PICO/i,
   },
   {
     platformId: 41,
     name: 'Sega 32X',
-    remoteFileName: 'Sega - 32X.dat',
+    spludlowName: 'Sega - 32X',
     canonicalFileName: 'Sega - 32X.dat',
     pattern: /^Sega\s*-\s*32X/i,
   },
   {
     platformId: 45,
     name: 'TurboGrafx-16 / PC Engine',
-    remoteFileName: 'NEC - PC Engine - TurboGrafx 16.dat',
+    spludlowName: 'NEC - PC Engine - TurboGrafx-16',
     canonicalFileName: 'NEC - PC Engine - TurboGrafx 16.dat',
-    pattern: /^NEC\s*-\s*PC Engine/i,
+    pattern: /^NEC\s*-\s*PC Engine\s*-\s*TurboGrafx[\s-]*16/i,
+  },
+  {
+    platformId: 45,
+    name: 'NEC PC Engine SuperGrafx',
+    spludlowName: 'NEC - PC Engine SuperGrafx',
+    canonicalFileName: 'NEC - PC Engine SuperGrafx.dat',
+    pattern: /^NEC\s*-\s*PC Engine SuperGrafx/i,
   },
   {
     platformId: 44,
     name: 'Tiger Game.com',
-    remoteFileName: 'Tiger - Game.com.dat',
+    spludlowName: 'Tiger - Game.com',
     canonicalFileName: 'Tiger - Game.com.dat',
     pattern: /^Tiger\s*-\s*Game\.com/i,
   },
@@ -444,6 +470,7 @@ export const NO_INTRO_TARGETS: NoIntroPlatformTarget[] = [
 export function getNoIntroSlug(
   target: Pick<NoIntroPlatformTarget, 'name'>,
 ): string {
+  // Safe regex boundary: converts ASCII platform names into URL/key-safe hyphenated slugs.
   return (
     'nointro-' +
     target.name
@@ -454,29 +481,13 @@ export function getNoIntroSlug(
 }
 
 /**
- * Returns the primary Spludlow XML mirror URL for a No-Intro target.
+ * Returns the Spludlow Datomatic XML mirror URL for a No-Intro target.
  * Unofficial community DATs (such as PSVgameSD) live under `/no-intro/unofficial/`.
  */
 export function getNoIntroSpludlowUrl(target: NoIntroPlatformTarget): string {
-  const isUnofficial = /^Unofficial\s*-\s*/i.test(target.remoteFileName);
-  const rawBaseName = (
-    isUnofficial
-      ? target.remoteFileName
-      : target.canonicalFileName || target.remoteFileName
-  ).replace(/\.(?:xml|dat)$/i, '');
+  // Safe regex boundary: checks Spludlow subset prefix and strips optional `.xml`/`.dat` filename extension.
+  const isUnofficial = /^Unofficial\s*-\s*/i.test(target.spludlowName);
+  const rawBaseName = target.spludlowName.replace(/\.(?:xml|dat)$/i, '');
   const bucket = isUnofficial ? 'unofficial' : 'no-intro';
   return `https://data.spludlow.co.uk/no-intro/${bucket}/${encodeURIComponent(rawBaseName)}.xml`;
-}
-
-/**
- * Returns the secondary Libretro database CLRMamePro DAT URL for a No-Intro target,
- * or `null` for unofficial DATs that are not mirrored under `metadat/no-intro/`.
- */
-export function getNoIntroLibretroUrl(
-  target: NoIntroPlatformTarget,
-): string | null {
-  if (/^Unofficial\s*-\s*/i.test(target.remoteFileName)) {
-    return null;
-  }
-  return `https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/no-intro/${encodeURIComponent(target.remoteFileName)}`;
 }

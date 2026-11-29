@@ -92,6 +92,7 @@ export function findDatFilesForPlatform(
   if (!fs.existsSync(datsDir)) return [];
 
   const allFiles = getFilesRecursive(datsDir);
+  // Safe regex boundary: closed allowlist of non-physical DAT subset directory tags (PSN/digital/updates/tapes/etc.).
   const ignoredPatterns = [
     /\(psn\)/i,
     /\(digital\)/i,
@@ -158,6 +159,7 @@ export function findDatFilesForPlatform(
         .substring(0, 2000);
       const platformName = extractDatHeaderName(fileHead);
       if (platformName && isPlatformMatch(platformName, platform)) {
+        // Safe regex boundary: normalizes XML header `<name>` entity/punctuation characters for deduplication.
         const headerKey = platformName
           .replace(/&amp;/gi, ' and ')
           .replace(/\(parent-clone\)/gi, '')
@@ -297,6 +299,7 @@ export function getPlatformDatReleases(
 
     let romName = primaryRom?.name || `${release.name}.zip`;
     if (platformId === 33) {
+      // Safe regex boundary: strips archive extension from Vita DAT release names before normalizing `.zip` suffix.
       const baseWithoutExt = release.name.replace(/\.(vpk|psv|zip|7z)$/i, '');
       romName = `${baseWithoutExt}.zip`;
     }

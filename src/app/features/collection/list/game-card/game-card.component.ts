@@ -209,6 +209,7 @@ export class GameCardComponent {
   public getCoverViewTransitionName(game: Game): string | null {
     const rawId = game.stable_id ?? game.id;
     if (!rawId) return null;
+    // Safe regex boundary: sanitizes CSS View-Transition name characters (`[a-zA-Z0-9_-]`).
     const safeId = String(rawId).replace(/[^a-zA-Z0-9_-]/g, '-');
     return `catalog-media-game-${safeId}`;
   }

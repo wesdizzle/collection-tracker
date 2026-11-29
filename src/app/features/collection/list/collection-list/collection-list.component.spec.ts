@@ -864,12 +864,12 @@ describe('CollectionListComponent', () => {
         fn(
           'Metal Gear Solid (Japan, Asia) (Disc 1) (Ichi) (Premium Package).cue',
         ),
-      ).toBe('multi:metal gear solid (japan, asia)');
+      ).toBe('multi:metal gear solid (japan, asia) (premium package)');
       expect(
         fn(
           'Metal Gear Solid (Japan, Asia) (Disc 2) (Ni) (Premium Package).cue',
         ),
-      ).toBe('multi:metal gear solid (japan, asia)');
+      ).toBe('multi:metal gear solid (japan, asia) (premium package)');
       expect(
         fn(
           'Red Dead Redemption - Game of the Year Edition (USA, Europe) (En,Fr,De,Es,It) (Disc 1) (Red Dead Redemption Single Player).iso',

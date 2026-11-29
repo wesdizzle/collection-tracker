@@ -198,9 +198,11 @@ export function getMaxCompoundSelectTerms(sql: string): number {
       i++;
       continue;
     }
+    // Safe regex boundary: SQL lexer identifier start (`[A-Za-z_]`) and continuation (`[A-Za-z0-9_]`) characters.
     if (/[A-Za-z_]/.test(ch)) {
       const start = i;
       i++;
+      // Safe regex boundary: SQL lexer identifier continuation characters (`[A-Za-z0-9_]`).
       while (i < sql.length && /[A-Za-z0-9_]/.test(sql[i])) i++;
       const word = sql.slice(start, i).toUpperCase();
       if (word === 'UNION' || word === 'INTERSECT' || word === 'EXCEPT') {
@@ -326,7 +328,6 @@ export function runCollectionStaticSchemaCostGuard(
       sql: `SELECT COUNT(*) as cnt
             FROM canonical_releases
             WHERE id > ?
-              AND is_verified_physical = 1
               AND NOT (COALESCE(source, '') = 'nintendo_revised' AND (region = 'World' OR region IS NULL) AND serial_code IS NULL)`,
       params: [0],
     },
@@ -437,7 +438,7 @@ export function runCollectionStaticSchemaCostGuard(
     },
     {
       name: 'canonical_releases pack-in companion lookup by (platform_id, packin_host_normalized_title)',
-      sql: 'SELECT id, raw_title, region, variants, also_released_as, packin_host_normalized_title, rom_name, rom_crc, serial_code FROM canonical_releases WHERE platform_id = ? AND packin_host_normalized_title = ? AND is_verified_physical = 1 ORDER BY id ASC',
+      sql: 'SELECT id, raw_title, region, variants, also_released_as, packin_host_normalized_title, rom_name, rom_crc, serial_code FROM canonical_releases WHERE platform_id = ? AND packin_host_normalized_title = ? ORDER BY id ASC',
       params: [29, 'themisadventuresoftronbonne'],
     },
     {
@@ -608,6 +609,7 @@ export function runCollectionStaticSchemaCostGuard(
   const workerTsPath = path.join(rootDir, 'worker', 'worker.ts');
   if (fs.existsSync(workerTsPath)) {
     const workerSrc = fs.readFileSync(workerTsPath, 'utf8');
+    // Safe regex boundary: static SQL audit rejecting wrong MAX(ownership_status) precedence across worker queries.
     if (/MAX\s*\(\s*(?:ugr\.)?ownership_status\s*\)/i.test(workerSrc)) {
       result.passed = false;
       result.errors.push(
@@ -640,6 +642,7 @@ export function auditSqlDataInvariants(
     .filter(Boolean);
 
   for (let i = 0; i < statements.length; i++) {
+    // Safe regex boundary: static SQL audit guarding generated migration scripts against MAX(ownership_status).
     if (/MAX\s*\([^)]*ownership_status/i.test(statements[i])) {
       errors.push(
         `Statement #${i + 1} uses MAX(...ownership_status...), which corrupts ownership precedence (Owned=1 < Seeking=2 < Ordered=3 < PrioritySeeking=4).`,

@@ -74,7 +74,6 @@ CREATE TABLE IF NOT EXISTS canonical_releases (
     barcode TEXT,
     publisher TEXT,
     source TEXT NOT NULL DEFAULT 'dat',
-    is_verified_physical INTEGER NOT NULL DEFAULT 1,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     also_released_as TEXT,
     packin_host_normalized_title TEXT,

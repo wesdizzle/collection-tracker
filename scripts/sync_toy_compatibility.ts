@@ -43,6 +43,7 @@ export interface SyncToyCompatibilityResult {
 function sqlVal(v: string | number | null): string {
   if (v === null) return 'NULL';
   if (typeof v === 'number') return String(v);
+  // Safe regex boundary: standard SQL single-quote escaping for toy compatibility upsert statements.
   return `'${v.replace(/'/g, "''")}'`;
 }
 

@@ -23,6 +23,7 @@ import {
   isRedundantNullCrcReleaseForExisting,
   isCoarseExistenceRelease,
   isCoarseReleaseSubsumedByExisting,
+  isExistingReleaseCoveringCandidate,
   findUpgradeableCoarseRelease,
   isIdenticalPhysicalMediaSignature,
   hasSamePhysicalRomCrc,
@@ -35,6 +36,7 @@ import {
   extractRegions,
   extractVariants,
   extractDiscLabel,
+  extractLanguageTuple,
   IGNORED_REDUMP_CATEGORIES,
   isIgnoredFormatRelease,
 } from './source_format.js';
@@ -83,7 +85,6 @@ describe('Canonical Releases & Physical Verification Engine', () => {
           rom_name: 'Super Mario World (USA).sfc',
           rom_crc: 'B19ED489',
           source: 'dat',
-          is_verified_physical: 1,
         },
       ];
 
@@ -101,33 +102,35 @@ describe('Canonical Releases & Physical Verification Engine', () => {
       expect(result.physical_regions).toContain('Europe');
     });
 
-    it('should classify as digital_only when matched canonical release has is_verified_physical === 0', () => {
-      const mockReleases: CanonicalRelease[] = [
+    it('should omit unverified non-optical Vita .zip dumps and classify unmatched complete-platform games as digital_only', () => {
+      const deduplicated = deduplicateDatReleases(33, [
         {
-          platform_id: 33, // Vita
-          raw_title: 'Digital Only Indie Game',
-          normalized_title: 'digitalonlyindiegame',
-          region: 'USA',
-          variants: null,
-          rom_name: 'Digital Only Indie Game (USA).zip',
-          rom_crc: null,
-          serial_code: 'PCSE-99999',
-          source: 'dat',
-          is_verified_physical: 0,
+          name: 'Digital Only Indie Game (USA)',
+          serial: 'PCSE-99999',
+          roms: [{ name: 'Digital Only Indie Game (USA).zip' }],
         },
-      ];
+      ]);
+      expect(deduplicated).toHaveLength(0);
 
-      const result = detectPhysicalReleaseStatus({
+      const incompleteResult = detectPhysicalReleaseStatus({
         platformId: 33,
         gameTitle: 'Digital Only Indie Game',
-        canonicalReleases: mockReleases,
+        canonicalReleases: deduplicated,
       });
 
-      expect(result.physical_status).toBe('digital_only');
-      expect(result.verification_tier).toBe(3);
-      expect(result.is_physical).toBe(false);
-      expect(result.matched_releases).toHaveLength(1);
-      expect(result.reasons[0]).toContain('digital-only PSN release');
+      expect(incompleteResult.physical_status).toBe('unverified');
+      expect(incompleteResult.verification_tier).toBe(0);
+      expect(incompleteResult.is_physical).toBe(false);
+
+      const completeResult = detectPhysicalReleaseStatus({
+        platformId: 31, // PSP is source-complete in COMPLETE_SOURCE_PLATFORM_IDS
+        gameTitle: 'Digital Only PSP Game',
+        canonicalReleases: [],
+      });
+
+      expect(completeResult.physical_status).toBe('digital_only');
+      expect(completeResult.verification_tier).toBe(3);
+      expect(completeResult.is_physical).toBe(false);
     });
   });
 
@@ -220,7 +223,6 @@ describe('Canonical Releases & Physical Verification Engine', () => {
           rom_name: 'Super Mario Bros. 2 (Japan).fds',
           rom_crc: 'F04CD4CD',
           source: 'dat',
-          is_verified_physical: 1,
         },
         {
           platform_id: 55,
@@ -231,7 +233,6 @@ describe('Canonical Releases & Physical Verification Engine', () => {
           rom_name: 'Doubutsu no Mori (Japan).ndd',
           rom_crc: '34FA2991',
           source: 'dat',
-          is_verified_physical: 1,
         },
       ];
 
@@ -296,7 +297,6 @@ describe('Canonical Releases & Physical Verification Engine', () => {
           rom_name: 'Super Mario Bros. (USA).nes',
           rom_crc: '0F563151',
           source: 'dat' as const,
-          is_verified_physical: 1,
         },
       ];
 
@@ -390,26 +390,20 @@ describe('Canonical Releases & Physical Verification Engine', () => {
       ];
 
       const deduplicated = deduplicateDatReleases(33, rawReleases);
-      expect(deduplicated).toHaveLength(3);
+      expect(deduplicated).toHaveLength(2);
       expect(deduplicated[0].raw_title).toBe('Persona 4 Golden');
       expect(deduplicated[0].rom_name).toBe('Persona 4 Golden (USA).psv');
       expect(deduplicated[0].rom_crc).toBe('ABC12345');
       expect(deduplicated[0].serial_code).toBe('PCSE-00120');
-      expect(deduplicated[0].is_verified_physical).toBe(1);
 
       expect(deduplicated[1].raw_title).toBe('Uncharted - Golden Abyss');
       expect(deduplicated[1].rom_name).toBe(
         'Uncharted - Golden Abyss (USA).psv',
       );
       expect(deduplicated[1].rom_crc).toBe('DEADBEEF');
-      expect(deduplicated[1].is_verified_physical).toBe(1);
-
-      expect(deduplicated[2].raw_title).toBe('Pure Digital PSN Indie');
-      expect(deduplicated[2].rom_name).toBe('Pure Digital PSN Indie (USA).zip');
-      expect(deduplicated[2].is_verified_physical).toBe(0);
     });
 
-    it('treats PS4/PS5 Redump optical .iso disc dumps as is_verified_physical = 1 while gating non-optical packages', () => {
+    it('treats PS4/PS5 Redump optical .iso disc dumps as verified physical while excluding non-optical packages', () => {
       const ps4Releases = [
         {
           name: 'Kena - Bridge of Spirits (Europe) (CUSA-27651)',
@@ -436,11 +430,8 @@ describe('Canonical Releases & Physical Verification Engine', () => {
       ];
 
       const ps4Out = deduplicateDatReleases(34, ps4Releases);
-      expect(ps4Out).toHaveLength(2);
+      expect(ps4Out).toHaveLength(1);
       expect(ps4Out[0].raw_title).toBe('Kena - Bridge of Spirits');
-      expect(ps4Out[0].is_verified_physical).toBe(1);
-      expect(ps4Out[1].raw_title).toBe('Digital Package Unlisted');
-      expect(ps4Out[1].is_verified_physical).toBe(0);
 
       const ps5Out = deduplicateDatReleases(35, [
         {
@@ -456,21 +447,9 @@ describe('Canonical Releases & Physical Verification Engine', () => {
         },
       ]);
       expect(ps5Out).toHaveLength(1);
-      expect(ps5Out[0].is_verified_physical).toBe(1);
     });
 
-    it('isolates mixed-region CIAB vs physical Switch releases per targetRegion regardless of entry order', () => {
-      const ciabEu: CanonicalRelease = {
-        platform_id: 26,
-        raw_title: 'Shinobi: Art of Vengeance',
-        normalized_title: 'shinobiartvengeance',
-        region: 'Europe',
-        variants: 'Code in a Box (Download Only)',
-        rom_name: null,
-        rom_crc: null,
-        source: 'nscollectors_ciab',
-        is_verified_physical: 0,
-      };
+    it('isolates region-specific physical Switch releases per targetRegion when another region is Code-in-a-Box only', () => {
       const cartUsa: CanonicalRelease = {
         platform_id: 26,
         raw_title: 'Shinobi: Art of Vengeance',
@@ -480,32 +459,26 @@ describe('Canonical Releases & Physical Verification Engine', () => {
         rom_name: null,
         rom_crc: null,
         source: 'nscollectors',
-        is_verified_physical: 1,
       };
 
-      for (const order of [
-        [ciabEu, cartUsa],
-        [cartUsa, ciabEu],
-      ]) {
-        const euRes = detectPhysicalReleaseStatus({
-          platformId: 26,
-          gameTitle: 'Shinobi: Art of Vengeance',
-          targetRegion: 'Europe',
-          canonicalReleases: order,
-        });
-        expect(euRes.physical_status).toBe('digital_only');
-        expect(euRes.is_physical).toBe(false);
+      const euRes = detectPhysicalReleaseStatus({
+        platformId: 26,
+        gameTitle: 'Shinobi: Art of Vengeance',
+        targetRegion: 'Europe',
+        canonicalReleases: [cartUsa],
+      });
+      expect(euRes.physical_status).toBe('digital_only');
+      expect(euRes.is_physical).toBe(false);
 
-        const usRes = detectPhysicalReleaseStatus({
-          platformId: 26,
-          gameTitle: 'Shinobi: Art of Vengeance',
-          targetRegion: 'USA',
-          canonicalReleases: order,
-        });
-        expect(usRes.physical_status).toBe('verified_physical');
-        expect(usRes.is_physical).toBe(true);
-        expect(usRes.physical_regions).toEqual(['USA']);
-      }
+      const usRes = detectPhysicalReleaseStatus({
+        platformId: 26,
+        gameTitle: 'Shinobi: Art of Vengeance',
+        targetRegion: 'USA',
+        canonicalReleases: [cartUsa],
+      });
+      expect(usRes.physical_status).toBe('verified_physical');
+      expect(usRes.is_physical).toBe(true);
+      expect(usRes.physical_regions).toEqual(['USA']);
     });
   });
 
@@ -550,7 +523,6 @@ describe('Canonical Releases & Physical Verification Engine', () => {
           rom_name: 'Mother (Japan).nes',
           rom_crc: '2A111717',
           source: 'dat',
-          is_verified_physical: 1,
         },
       ];
 
@@ -981,7 +953,6 @@ describe('Canonical Releases & Physical Verification Engine', () => {
           rom_crc: '12345678',
           serial_code: 'CUSA-02299',
           source: 'dat',
-          is_verified_physical: 1,
         },
       ];
       const verifiedRes = detectPhysicalReleaseStatus({
@@ -1026,7 +997,6 @@ describe('Canonical Releases & Physical Verification Engine', () => {
           barcode: null,
           publisher: 'Square Enix',
           source: 'dat' as const,
-          is_verified_physical: 1,
         },
       ];
 
@@ -1153,7 +1123,6 @@ describe('Canonical Releases & Physical Verification Engine', () => {
           rom_name: 'Zone of the Enders (USA).iso',
           rom_crc: 'AAAAAAAA',
           source: 'dat' as const,
-          is_verified_physical: 1,
         },
         {
           platform_id: 30,
@@ -1165,7 +1134,6 @@ describe('Canonical Releases & Physical Verification Engine', () => {
             'Metal Gear Solid 2 - Sons of Liberty - Trial Edition (USA) (Demo).cue',
           rom_crc: 'BBBBBBBB',
           source: 'dat' as const,
-          is_verified_physical: 1,
         },
       ];
 
@@ -1911,7 +1879,6 @@ describe('Canonical Releases & Physical Verification Engine', () => {
       expect(getCanonicalSourceTier('retail_catalog')).toBe(4);
       expect(getCanonicalSourceTier('lgn')).toBe(4);
       expect(getCanonicalSourceTier('nscollectors_upcoming')).toBe(4);
-      expect(getCanonicalSourceTier('nscollectors_ciab')).toBe(0);
     });
 
     it('filters PlayStation Hits/demo/NFR noise while preserving Pokémon Platinum, Prototype, and PSVR Demo Discs', () => {
@@ -1974,6 +1941,86 @@ describe('Canonical Releases & Physical Verification Engine', () => {
           13,
         ),
       ).toBe(true);
+    });
+
+    it('preserves distinct-CRC multi-language EU SKUs, distinct multi-disc media, and anthology Classics titles', () => {
+      expect(extractLanguageTuple('Fire Emblem (Europe) (En,Fr,De).gba')).toBe(
+        'En,Fr,De',
+      );
+      expect(extractLanguageTuple('Sword of Mana (Europe) (Es,It).gba')).toBe(
+        'Es,It',
+      );
+      expect(extractLanguageTuple('Super Mario World (USA).sfc')).toBeNull();
+
+      const dedupedMultiLang = deduplicateDatReleases(19, [
+        {
+          name: 'Fire Emblem (Europe) (En,Fr,De)',
+          roms: [
+            {
+              name: 'Fire Emblem (Europe) (En,Fr,De).gba',
+              crc: '1111AAAA',
+            },
+          ],
+        },
+        {
+          name: 'Fire Emblem (Europe) (Es,It)',
+          roms: [
+            {
+              name: 'Fire Emblem (Europe) (Es,It).gba',
+              crc: '2222BBBB',
+            },
+          ],
+        },
+      ]);
+      expect(dedupedMultiLang).toHaveLength(2);
+      expect(dedupedMultiLang.map((r) => r.variants)).toEqual([
+        'En,Fr,De',
+        'Es,It',
+      ]);
+
+      expect(
+        isExistingReleaseCoveringCandidate(
+          {
+            region: 'USA',
+            variants: 'Standard',
+            rom_name: 'Final Fantasy VII (USA) (Disc 1).cue',
+            rom_crc: 'AAAA1111',
+            serial_code: 'SCUS-94163',
+          },
+          {
+            region: 'USA',
+            variants: 'Standard',
+            rom_name: 'Final Fantasy VII (USA) (Disc 2).cue',
+            rom_crc: 'BBBB2222',
+            serial_code: 'SCUS-94163',
+          },
+          'Final Fantasy VII',
+        ),
+      ).toBe(false);
+
+      expect(
+        isExistingReleaseCoveringCandidate(
+          {
+            region: 'Europe',
+            variants: 'Standard',
+            rom_name: 'Sample Game (Europe) (En,Fr).iso',
+            rom_crc: 'CCCC3333',
+            serial_code: 'SLES-00001',
+          },
+          {
+            region: 'Europe',
+            variants: 'Standard',
+            rom_name: 'Sample Game (Europe) (Es,It).iso',
+            rom_crc: 'DDDD4444',
+            serial_code: 'SLES-00002',
+          },
+          'Sample Game',
+        ),
+      ).toBe(false);
+
+      expect(isCanonicalNoiseTitle('Legacy of Kain: Classics', 34)).toBe(false);
+      expect(isCanonicalNoiseTitle('MotorStorm: Platinum', 32)).toBe(true);
+      expect(isCanonicalNoiseTitle('MotorStorm', 32, 'Platinum')).toBe(true);
     });
   });
 });

@@ -34,13 +34,13 @@ describe('generateDenormalizeBackfill', () => {
         (104, '104', 'Already Synced', 35),
         (105, '105', 'Special Publisher', 34);
 
-      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, serial_code, publisher, source, is_verified_physical)
+      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, serial_code, publisher, source)
       VALUES
-        (10, 34, 'Bloodborne', 'blodborne', 'USA', 'CUSA-00900', 'Sony Computer Entertainment', 'dat', 1),
-        (11, 35, 'Astro Bot', 'astrobot', 'USA', 'PPSA-21564', 'Sony Interactive Entertainment', 'ps5db', 1),
-        (12, 27, 'Metroid Prime 4: Beyond', 'metroidprime4beyond', 'USA', 'BEE-001', 'Nintendo', 'nintendo_revised', 1),
-        (13, 35, 'Already Synced', 'alreadysynced', 'USA', 'PPSA-00001', 'Test Pub', 'ps5db', 1),
-        (14, 34, 'Tom Clancy''s Ghost Recon', 'tomclancysghostrecon', 'USA', NULL, 'Ubisoft', 'serialstation', 1);
+        (10, 34, 'Bloodborne', 'blodborne', 'USA', 'CUSA-00900', 'Sony Computer Entertainment', 'dat'),
+        (11, 35, 'Astro Bot', 'astrobot', 'USA', 'PPSA-21564', 'Sony Interactive Entertainment', 'ps5db'),
+        (12, 27, 'Metroid Prime 4: Beyond', 'metroidprime4beyond', 'USA', 'BEE-001', 'Nintendo', 'nintendo_revised'),
+        (13, 35, 'Already Synced', 'alreadysynced', 'USA', 'PPSA-00001', 'Test Pub', 'ps5db'),
+        (14, 34, 'Tom Clancy''s Ghost Recon', 'tomclancysghostrecon', 'USA', NULL, 'Ubisoft', 'serialstation');
 
       INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source, serial_code, canonical_title, publisher)
       VALUES

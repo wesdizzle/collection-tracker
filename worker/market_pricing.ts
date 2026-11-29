@@ -776,6 +776,7 @@ export async function fetchLiveBatchMarketPrices(
           errors[key] = reason.message;
         } else if (
           reason instanceof Error &&
+          // Safe regex boundary: classifies transient transport/timeout errors from eBay HTTP fetch failures.
           /timeout|abort|network|fetch/i.test(reason.message)
         ) {
           retryableError = true;

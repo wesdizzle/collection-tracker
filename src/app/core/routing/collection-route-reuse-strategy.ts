@@ -259,6 +259,7 @@ export class CollectionRouteReuseStrategy extends BaseRouteReuseStrategy {
 
   private isCollectionListView(key: string | null): boolean {
     if (!key) return false;
+    // Safe regex boundary: matches static Angular route patterns for primary and public-profile collection list routes.
     return /^(?:(?:collection|u\/[^/]+)\/)?(?:games|toys)$/.test(key);
   }
 

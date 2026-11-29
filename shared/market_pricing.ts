@@ -257,33 +257,46 @@ const ROMAN_NUMERAL_TO_ARABIC: Record<string, string> = {
 const MULTI_VARIATION_TITLE_RE =
   /\b(pick your|choose your|you pick|u pick|complete your collection|buy \d+ get \d+|lot of|bundle of|collection of|set of \d+|wholesale lot)\b/i;
 
+// Safe regex boundary: closed eBay listing noise-rejection filters for manuals/empty cases/repros/condition grading.
 const GAME_NOISE_TITLE_RE =
   /\b(manual only|instruction manual|booklet only|case only|box only|empty case|empty box|empty dvd|replacement case|replacement box|cover art only|insert only|artwork only|no game|no disc|no cartridge|no cart|disc not included|cart not included|game not included|steelbook only|repro|reproduction|homebrew|custom made|custom case|for parts|not working|broken|untested|read description|read desc|digital code|download code|voucher only|dlc code|strategy guide|official guide|players guide|player's guide|soundtrack|ost cd|poster only|plush|action figure|amiibo)\b/i;
 
+// Safe regex boundary: excludes loose/lot/repro/card/accessory eBay toy listings.
 const TOY_COMMON_NOISE_RE =
   /\b(lot of|bundle|custom|repro|reproduction|nfc|coin|coins|tag|tags|empty box|box only|packaging only|poster|for parts|broken)\b/i;
 
+// Safe regex boundary: excludes standalone Amiibo/NFC cards when pricing physical figures.
 const TOY_NON_CARD_NOISE_RE = /\b(card|cards)\b/i;
+// Safe regex boundary: excludes sealed booster boxes/binders when pricing individual Amiibo cards.
 const TOY_CARD_NOISE_RE =
   /\b(booster|sealed pack|factory sealed box|complete set|full set|album|binder)\b/i;
+// Safe regex boundary: excludes Skylanders starter packs/portals when pricing individual figures.
 const SKYLANDERS_NOISE_RE = /\b(portal of power|portal only|starter pack)\b/i;
+// Safe regex boundary: excludes Starlink controller mounts and starter bundles.
 const STARLINK_NOISE_RE = /\b(starter pack|controller mount|mount only)\b/i;
 
+// Safe regex boundary: detects Japanese import keywords on eBay listings so regional releases aren't mixed.
 const IMPORT_JAPAN_RE =
   /\b(japan|japanese|jpn|ntsc-j|ntsc j|famicom|super famicom)\b/i;
+// Safe regex boundary: detects PAL/European import keywords on eBay listings.
 const IMPORT_PAL_RE = /\b(pal|uk version|eur version|pegi|european version)\b/i;
 
+// Safe regex boundary: detects Factory Sealed / NIB condition keywords in unstructured eBay titles.
 const SEALED_TITLE_RE =
   /\b(brand new|factory sealed|new sealed|sealed|nib|bnib|new in box)\b/i;
+// Safe regex boundary: overrides sealed heuristics when open-box/used indicators are present.
 const NOT_SEALED_OVERRIDE_RE =
   /\b(unsealed|open box|opened|like new|used|pre-owned|preowned|resealed)\b/i;
 
+// Safe regex boundary: detects Loose / disc-only / cart-only completeness cues in eBay titles.
 const EXPLICIT_LOOSE_RE =
   /\b(loose|disc only|disk only|cart only|cartridge only|game only|card only|no case|no box|without case|without box|bare cart|generic case|gamestop case)\b/i;
 
+// Safe regex boundary: detects CIB / with-manual completeness cues in eBay titles.
 const EXPLICIT_CIB_RE =
   /\b(cib|complete in box|complete|with manual|w\/\s*manual|with box|in box|case\s*(?:&|and)\s*manual|box\s*(?:&|and)\s*manual|with case\s*(?:&|and)\s*manual|includes manual|authentic complete)\b/i;
 
+// Safe regex boundary: detects missing-manual boxed listings so they resolve as Boxed rather than CIB.
 const MISSING_MANUAL_RE =
   /\b(no manual|missing manual|without manual|no booklet|missing booklet|no instructions)\b/i;
 
@@ -348,6 +361,7 @@ export function formatPriceAge(
 }
 
 function cleanQueryText(raw: string): string {
+  // Safe regex boundary: strips parentheticals/trademarks/separators from canonical game titles for eBay search queries.
   return raw
     .replace(/\([^)]*\)/g, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
@@ -358,6 +372,7 @@ function cleanQueryText(raw: string): string {
 }
 
 function cleanToyQueryText(raw: string): string {
+  // Safe regex boundary: strips brackets/trademarks/punctuation from toy titles for eBay query construction.
   return raw
     .replace(/[()[\]]/g, ' ')
     .replace(/[™®©]/g, '')
@@ -414,9 +429,11 @@ function normalizeSkylandersQueryQualifier(
   toyType: string | null | undefined,
   toySeries: string | null | undefined,
 ): string {
+  // Safe regex boundary: strips Skylanders Series footnote asterisks (`*`).
   const raw = (toyType || '').replace(/[*]+/g, '').trim();
   const lower = raw.toLowerCase();
   if (!raw || lower === 'series 1' || lower === 'series 1.5') {
+    // Safe regex boundary: omits redundant "Spyro's Adventure" subtitle when searching base Gen-1 Skylanders.
     return toySeries && !/spyro/i.test(toySeries) ? toySeries : '';
   }
   if (lower === 'sidekicks') return 'Sidekick';
@@ -460,9 +477,9 @@ export function buildEbaySearchPlan(
         keywordQuery = `${cleanName} wooden block amiibo`;
       } else if (
         series &&
-        /^(mario|link|luigi|peach|yoshi|zelda|bowser|kirby|donkey kong)$/i.test(
-          cleanName,
-        )
+        !item.title.includes('(') &&
+        !item.title.includes('-') &&
+        cleanName.toLowerCase() !== cleanQueryText(series).toLowerCase()
       ) {
         keywordQuery = `${cleanName} ${cleanQueryText(series)} amiibo`;
       } else {
@@ -493,6 +510,7 @@ export function buildEbaySearchPlan(
       .join(' ');
   }
 
+  // Safe regex boundary: extracts numeric digits from mixed GTIN/UPC barcode strings.
   const cleanBarcode = (item.barcode || '').replace(/\D/g, '');
   if (cleanBarcode.length >= 8 && cleanBarcode.length <= 14) {
     return {
@@ -515,6 +533,7 @@ function tokenizeComparableWords(
   const cleaned = preserveParentheticals
     ? cleanToyQueryText(text)
     : cleanQueryText(text);
+  // Safe regex boundary: strips NFD diacritics and tokenizes on whitespace for sequel-number alignment.
   return cleaned
     .toLowerCase()
     .normalize('NFD')
@@ -530,6 +549,7 @@ function extractSequelNumbers(
 ): Set<string> {
   const nums = new Set<string>();
   for (const tok of tokens) {
+    // Safe regex boundary: matches 1-to-2-digit Arabic sequel numbers across listing vs target titles.
     if (/^\d{1,2}$/.test(tok) && !ignoredPlatformNumbers.has(tok)) {
       nums.add(tok);
     }
@@ -665,6 +685,7 @@ export function classifyListingCondition(
   }
 
   // Classic optical/cased systems: only promote unspecified Used listings to CIB if Like New + box/case mention
+  // Safe regex boundary: checks closed case/box packaging words on Like New eBay listings for classic systems.
   if (condId === '2750' && /\b(case|box)\b/i.test(title)) {
     return 'cib';
   }

@@ -220,6 +220,8 @@ export const BOUTIQUE_FEED_CONFIGS: BoutiqueFeedConfig[] = [
  * helper exported by `./retail.js` so storefront exclusion rules never drift between modules.
  */
 
+// Safe regex boundary: closed table of official console/handheld platform tokens
+// matched strictly as platform labels in storefront headlines/categories.
 const BOUTIQUE_PLATFORM_PATTERNS: Array<{ regex: RegExp; id: number }> = [
   { regex: /\b(?:Nintendo\s+)?Switch\s+2\b/i, id: 27 },
   { regex: /\bNSW2\b/i, id: 27 },
@@ -229,38 +231,81 @@ const BOUTIQUE_PLATFORM_PATTERNS: Array<{ regex: RegExp; id: number }> = [
   { regex: /\b(?:PlayStation\s+4|PS4)\b/i, id: 34 },
   { regex: /\b(?:PlayStation\s+Vita|PS\s*Vita|PSV)\b/i, id: 33 },
   { regex: /\b(?:PlayStation\s+3|PS3)\b/i, id: 32 },
+  { regex: /\b(?:PlayStation\s+Portable|PSP)\b/i, id: 31 },
+  { regex: /\b(?:PlayStation\s+2|PS2)\b/i, id: 30 },
   { regex: /\b(?:PlayStation\s+VR2|PSVR2)\b/i, id: 35 },
   { regex: /\b(?:PlayStation\s+VR|PSVR)\b/i, id: 34 },
+  { regex: /\b(?:PlayStation\s+1|PS1|PSX)\b/i, id: 29 },
   // Xbox One / forward-compatible dual Xbox One + Series X discs classify strictly as Xbox One (49)
   { regex: /\b(?:Xbox\s+One|XB1)\b/i, id: 49 },
   { regex: /\b(?:Xbox\s+Series\s+[XS](?:[|/]S)?|XSX)\b/i, id: 50 },
   { regex: /\b(?:Xbox\s+360|X360)\b/i, id: 48 },
+  {
+    regex: /\bOriginal\s+Xbox\b/i,
+    id: 47,
+  },
   {
     regex:
       /\b(?:ONLY\s+WORKS\s+ON\s+NEW\s+(?:NINTENDO\s+)?3DS(?:\s*(?:&|AND)\s*2DS(?:\s+SYSTEMS)?)?|New\s+(?:Nintendo\s+)?3DS(?:\s+XL|\s+LL)?|N3DS)\b/i,
     id: 25,
   },
   { regex: /\b(?:Nintendo\s+)?3DS\b/i, id: 23 },
-  { regex: /\b(?:Sega\s+Genesis|Mega\s+Drive)\b/i, id: 37 },
-  { regex: /\b(?:Super\s+Nintendo|SNES)\b/i, id: 15 },
-  { regex: /\b(?:Nintendo\s+Entertainment\s+System|NES)\b/i, id: 13 },
+  { regex: /\b(?:Nintendo\s+DS|NDS)\b/i, id: 21 },
+  { regex: /\bWii\s+U\b/i, id: 24 },
+  { regex: /\bNintendo\s+Wii\b/i, id: 22 },
+  { regex: /\b(?:Nintendo\s+)?GameCube\b/i, id: 20 },
   { regex: /\b(?:Game\s+Boy\s+Advance|GBA)\b/i, id: 19 },
   {
     regex: /\b(?:Only\s+for\s+Game\s+Boy\s+Color|Game\s+Boy\s+Color|GBC)\b/i,
     id: 18,
   },
   { regex: /\b(?:Game\s+Boy|GB)\b/i, id: 14 },
+  { regex: /\b(?:Nintendo\s+64DD|64DD)\b/i, id: 55 },
   { regex: /\b(?:Nintendo\s+64|N64)\b/i, id: 17 },
+  { regex: /\bVirtual\s+Boy\b/i, id: 16 },
+  { regex: /\b(?:Super\s+Nintendo|Super\s+Famicom|SNES|SFC)\b/i, id: 15 },
+  { regex: /\b(?:Famicom\s+Disk\s+System|FDS)\b/i, id: 54 },
+  { regex: /\b(?:Nintendo\s+Entertainment\s+System|Famicom|NES)\b/i, id: 13 },
+  { regex: /\b(?:Sega\s+Dreamcast|Dreamcast)\b/i, id: 43 },
+  { regex: /\b(?:Sega\s+Saturn|Saturn)\b/i, id: 42 },
+  { regex: /\bSega\s+32X\b/i, id: 41 },
+  { regex: /\bSega\s+Pico\b/i, id: 40 },
+  { regex: /\b(?:Sega\s+CD|Mega[- ]CD)\b/i, id: 39 },
+  { regex: /\b(?:Sega\s+)?Game\s+Gear\b/i, id: 38 },
+  { regex: /\b(?:Sega\s+Genesis|(?:Sega\s+)?Mega\s+Drive)\b/i, id: 37 },
+  { regex: /\b(?:Sega\s+)?Master\s+System\b/i, id: 36 },
+  { regex: /\b(?:TurboGrafx[- ]?CD|PC\s+Engine\s+CD)\b/i, id: 46 },
+  {
+    regex:
+      /\b(?:TurboGrafx[- ]?16|PC\s+Engine(?:\s+SuperGrafx)?|SuperGrafx)\b/i,
+    id: 45,
+  },
+  { regex: /\bNeo\s+Geo\s+Pocket(?:\s+Color)?\b|\bNGPC\b/i, id: 11 },
+  { regex: /\bNeo\s+Geo\s+CD\b/i, id: 10 },
+  { regex: /\bNeo\s+Geo\s+X\b/i, id: 12 },
+  { regex: /\bNeo\s+Geo(?:\s+AES)?\b/i, id: 9 },
+  { regex: /\bIntellivision\b/i, id: 8 },
+  { regex: /\bColecoVision\b/i, id: 7 },
+  { regex: /\bAtari\s+Jaguar\b/i, id: 6 },
+  { regex: /\bAtari\s+Lynx\b/i, id: 5 },
+  { regex: /\bAtari\s+7800\b/i, id: 4 },
+  { regex: /\bAtari\s+5200\b/i, id: 3 },
+  { regex: /\bAtari\s+2600\b/i, id: 2 },
+  { regex: /\bPhilips\s+CD-i\b/i, id: 28 },
+  { regex: /\b3DO(?:\s+Interactive\s+Multiplayer)?\b/i, id: 1 },
 ];
 
+// Safe regex boundary: checks bare "Xbox" not followed by Xbox 360/One/Series/Live/Game Pass/Design Lab.
 const BARE_XBOX_PLATFORM_REGEX =
   /\bXbox\b(?!\s*(?:360|One|Series|Live|Game\s*Pass|Design\s*Lab))/i;
 
 const BOUTIQUE_PLATFORM_ALT = `(?:${BOUTIQUE_PLATFORM_PATTERNS.map((p) => p.regex.source).join('|')})`;
+// Safe regex boundary: composes closed `BOUTIQUE_PLATFORM_PATTERNS` source list to excise multi-platform storefront separator spans.
 const ANCHORED_CONNECTOR_PLATFORM_SPAN_RE = new RegExp(
   `(?:\\s*[-–—|/]\\s*|\\s+\\b(?:for|on)\\b\\s+(?:the\\s+)?)${BOUTIQUE_PLATFORM_ALT}(?:\\s*(?:,|\\/|\\||&|\\band\\b)\\s*${BOUTIQUE_PLATFORM_ALT})*(?=\\s*(?:$|[-–—|/]|(?:Collector'?s?|Deluxe|Special|Limited|Standard|Physical|Classic|Retro|Anniversary|Definitive|Exclusive|Steelbook)\\b))`,
   'i',
 );
+// Safe regex boundary: composes closed `BOUTIQUE_PLATFORM_PATTERNS` source list to excise trailing bare platform token.
 const TRAILING_BARE_PLATFORM_RE = new RegExp(
   `(?:^|\\s+)${BOUTIQUE_PLATFORM_ALT}(?=\\s*$)`,
   'i',
@@ -330,11 +375,13 @@ export function cleanBoutiqueTitle(
   let title = stripBoutiqueCatalogPrefix(decodeHtmlEntities(rawTitle), {
     stripPreOrderPrefix: true,
   })
+    // Safe regex boundary: strips trademark symbols from raw storefront product titles.
     .replace(/[™®]/g, '')
     .trim();
 
   // 2. Identify region from parentheticals/brackets or trailing delimiters
   let matchedRegion: string | null = null;
+  // Safe regex boundary: closed region descriptor tokens inside boutique storefront brackets/parentheticals.
   const regionDefs: Array<{ regex: RegExp; region: string }> = [
     { regex: /^(?:USA|US|NA|North\s+America)$/i, region: 'USA' },
     { regex: /^(?:Europe|EU|PAL)$/i, region: 'Europe' },
@@ -343,6 +390,7 @@ export function cleanBoutiqueTitle(
     { regex: /^(?:Australia|AUS)$/i, region: 'Australia' },
   ];
 
+  // Safe regex boundary: scans closed `(..)` / `[..]` spans in boutique feed titles for region tokens.
   title = title.replace(/[([][^)\]]*[)\]]/g, (bracketContent) => {
     const inner = bracketContent.slice(1, -1).trim();
     for (const rd of regionDefs) {
@@ -351,9 +399,11 @@ export function cleanBoutiqueTitle(
         return '';
       }
     }
+    // Safe regex boundary: matches compound regional import bracket tags (`(EU Version)`, `(JP Import)`).
     const compMatch = inner.match(
       /\b(EU|Europe|PAL|JP|Japan|USA|US|NA|Asia|Australia|AUS)\b/i,
     );
+    // Safe regex boundary: closed qualifier nouns confirming bracketed region tag refers to edition origin.
     if (compMatch && /\b(version|import|edition|release)\b/i.test(inner)) {
       for (const rd of regionDefs) {
         if (rd.regex.test(compMatch[1])) {
@@ -366,6 +416,7 @@ export function cleanBoutiqueTitle(
   });
 
   // End of title region check (e.g. " - EU", " - JP", " - USA")
+  // Safe regex boundary: strips closed trailing region suffixes (`- EU`, `- JP`, `- USA`, `- Asia`) from storefront titles.
   title = title
     .replace(/\s*-\s*(?:EU|Europe|PAL)\s*$/i, () => {
       if (!matchedRegion) matchedRegion = 'Europe';
@@ -389,6 +440,7 @@ export function cleanBoutiqueTitle(
   let ambiguousXbox = false;
 
   // First, check if any parenthetical/bracket contains platform keywords or pre-order
+  // Safe regex boundary: inspects closed `(..)` / `[..]` spans for platform tokens or `pre-order` boilerplate.
   title = title.replace(/[([][^)\]]*[)\]]/g, (bracketContent) => {
     for (const p of BOUTIQUE_PLATFORM_PATTERNS) {
       if (p.regex.test(bracketContent)) {
@@ -407,6 +459,7 @@ export function cleanBoutiqueTitle(
       }
       return '';
     }
+    // Safe regex boundary: strips bracketed `Pre-Order` storefront tag.
     if (/pre-?order/i.test(bracketContent)) return '';
     return bracketContent;
   });
@@ -436,6 +489,7 @@ export function cleanBoutiqueTitle(
       title.slice(0, matchedSpan.index) +
       title.slice(matchedSpan.index + spanText.length)
     )
+      // Safe regex boundary: collapses whitespace after excising matched storefront platform phrase.
       .replace(/\s+/g, ' ')
       .trim();
   }
@@ -449,6 +503,7 @@ export function cleanBoutiqueTitle(
 
   // 4. Detect and strip Edition markers
   let matchedEdition: string | null = null;
+  // Safe regex boundary: closed table of physical retail special edition descriptors printed on storefront product titles.
   const editionPatterns: Array<{ regex: RegExp; name: string }> = [
     { regex: /\bCollector'?s?\s+Edition\b/i, name: "Collector's Edition" },
     { regex: /\bDeluxe\s+Edition\b/i, name: 'Deluxe Edition' },
@@ -474,6 +529,7 @@ export function cleanBoutiqueTitle(
   }
 
   // Also strip generic edition tags that don't constitute a special edition variant
+  // Safe regex boundary: strips placeholder retail wording (`Standard Edition`, `Pre-Order`, `™`, `®`).
   title = title
     .replace(/\b(?:Standard|Physical)\s+Edition\b/gi, ' ')
     .replace(/\[\s*Pre-?Order\s*\]/gi, ' ')
@@ -481,22 +537,27 @@ export function cleanBoutiqueTitle(
     .trim();
 
   // 5. Clean trademarks, brackets, connectors, and trailing whitespace
+  // Safe regex boundary: strips Unicode trademark symbols `™`/`®`.
   title = title.replace(/[™®]/g, '');
 
+  // Safe regex boundary: strips closed bracketed/parenthetical `Pre-Order` notices left inside boutique titles.
   title = title
     .replace(/[([][^)\]]*[)\]]/g, (match) => {
+      // Safe regex boundary: closed `pre-order`/`preorder` storefront tag check inside brackets.
       if (/pre-?order/i.test(match)) return '';
       return match;
     })
     .trim();
 
   // Remove empty trailing parens like () or []
+  // Safe regex boundary: removes empty bracket shells left after tag extraction.
   title = title.replace(/\(\s*\)|\[\s*\]/g, '').trim();
 
   // Strip trailing/leading connectors and punctuation
   let prev: string;
   do {
     prev = title;
+    // Safe regex boundary: iteratively trims punctuation/preposition boundary connectors (`-`, `:`, `/`, `for`/`on`/`at`).
     title = title
       .replace(/\s*-\s*$/, '')
       .replace(/^\s*-\s*/, '')
@@ -533,12 +594,15 @@ function resolveXboxDisambiguationFromText(
   if (initialPlatformId !== 49 || !wasAmbiguousXbox) {
     return { platformId: initialPlatformId, ambiguousXbox: false };
   }
+  // Safe regex boundary: closed Xbox generation tokens resolving bare `"Xbox"` storefront platform tags.
   if (/\b(?:Xbox\s+One|XB1)\b/i.test(contextText)) {
     return { platformId: 49, ambiguousXbox: false };
   }
+  // Safe regex boundary: closed Xbox Series X/S generation token check for bare `"Xbox"` disambiguation.
   if (/\b(?:Xbox\s+Series\s+[XS](?:[|/]S)?|XSX)\b/i.test(contextText)) {
     return { platformId: 50, ambiguousXbox: false };
   }
+  // Safe regex boundary: closed Xbox 360 generation token check for bare `"Xbox"` disambiguation.
   if (/\b(?:Xbox\s+360|X360)\b/i.test(contextText)) {
     return { platformId: 48, ambiguousXbox: false };
   }
@@ -564,16 +628,20 @@ function extractPlatformFromShopifyText(text: string): {
 // Safe regex boundary: pre-entity HTML scraper guards for raw Shopify/WordPress `body_html`
 // product descriptions before any IGDB or catalog entity exists, filtering store merch lines and
 // prose sentences from bullet lists (must never be used as downstream catalog entity truth).
+// Safe regex boundary: matches closed retail box-set packaging keywords (`Box Set`, `Anthology`).
 const BOX_SET_TITLE_RE =
   /\b(?:deluxe\s+limited\s+edition|box\s+set|anthology|collection\s+box)\b/i;
 
+// Safe regex boundary: closed list of soundtrack/print/merch bullet tokens excluded when extracting box-set included games.
 const BOX_SET_NON_GAME_LINE_RE =
   /\b(?:soundtrack|vinyl|2xlp|3xlp|folio|slipcover|book|artbook|art\s+book|box|case|bag|poster|print|certificate|limited\s+to|individually\s+numbered|cover|sleeve|manual|pin|sticker|patch|keychain|medallion|coin|postcards?|disc(?:s)?\s+for|cartridge(?:s)?\s+for|features?\b|includes?\b|packaging|per\s+customer|shipping|download\s+code|voucher)\b/i;
 
+// Safe regex boundary: filters marketing prose sentences inside product HTML bullet lists.
 const BOX_SET_PROSE_SENTENCE_RE =
   /(?:\.\s+[A-Z]|^(?:featuring|reversible|region[- ]free|full[- ]color|collectible|custom\s+|physical\s+(?:copy|edition|cartridge|disc)|all\s+\d+\s+games)\b)/i;
 
 function normalizeBoxSetBulletText(htmlFrag: string): string {
+  // Safe regex boundary: strips HTML tags, parenthetical notes, bullet glyphs, and excess whitespace from bullet fragments.
   return decodeHtmlEntities(htmlFrag.replace(/<[^>]+>/g, ' '))
     .replace(/\([^)]*\)/g, ' ')
     .replace(/^[•\-*\u2022]+\s*/, '')
@@ -585,7 +653,9 @@ function isCleanBoxSetGameLine(text: string): boolean {
   if (text.length < 2) return false;
   if (BOX_SET_NON_GAME_LINE_RE.test(text)) return false;
   if (BOX_SET_PROSE_SENTENCE_RE.test(text)) return false;
+  // Safe regex boundary: counts whitespace tokens and terminal punctuation to reject multi-sentence descriptions.
   const words = text.split(/\s+/).filter(Boolean);
+  // Safe regex boundary: checks terminal period/exclamation mark indicating a sentence rather than a title.
   if (words.length >= 6 && /[.!]$/.test(text)) return false;
   return !isStorefrontNonGameOrMultiBoxBundle(text);
 }
@@ -601,15 +671,19 @@ function extractTagGamePrefix(
       : [];
   for (const tag of tagList) {
     const trimmedTag = tag.trim();
+    // Safe regex boundary: extracts structured Shopify `game_<slug>` metadata tag emitted by boutique publishers.
     const m = trimmedTag.match(/^game_(.{2,})$/i);
     if (!m) continue;
+    // Safe regex boundary: converts Shopify tag separator hyphens/underscores to spaces.
     const tagTitle = decodeHtmlEntities(m[1].replace(/[-_]+/g, ' ')).trim();
     if (tagTitle.length < 2) continue;
     const normTag = tagTitle.toLowerCase();
     const normClean = cleanTitle.trim().toLowerCase();
     if (normClean.startsWith(normTag) && normClean.length > normTag.length) {
       const rest = cleanTitle.slice(tagTitle.length).trim();
+      // Safe regex boundary: captures trailing `... Edition` label separated after `game_<title>` prefix.
       const edMatch = rest.match(/^(?:[:\-–—]\s*)?(.+\bEditions?)$/i);
+      // Safe regex boundary: verifies separator punctuation immediately after base title slice.
       if (edMatch && cleanTitle[tagTitle.length]?.match(/[\s:\-–—]/)) {
         return {
           baseTitle: cleanTitle.slice(0, tagTitle.length).trim(),
@@ -658,11 +732,13 @@ export function extractBoxSetConstituentGameTitles(
   };
 
   // Layout 1 & 2: Explicit Includes heading followed by <li> rows or standalone <div>/<p> rows
+  // Safe regex boundary: locates bounded HTML section immediately following explicit "Games Included" / "Includes:" headings.
   const includesMatch = bodyHtml.match(
     /(?:games?\s+included|included\s+games|this\s+(?:collection|set)\s+includes|discs?\s+for\s*:|\bincludes\b\s*[:<])([\s\S]{10,4000})/i,
   );
   if (includesMatch) {
     const block = includesMatch[1];
+    // Safe regex boundary: extracts HTML list item (`<li>...</li>`) bullet inner markup from box-set description.
     const liItems = Array.from(
       block.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi),
       (m) => m[1],
@@ -671,7 +747,9 @@ export function extractBoxSetConstituentGameTitles(
     if (liTitles.length >= 2) return liTitles;
 
     // Layout 2 (e.g. PS4 Annapurna): standalone Includes heading followed by <div>/<p> rows or <br>-separated lines
+    // Safe regex boundary: truncates block before subsequent HTML section heading (`<h1>`..`<h6>`).
     const headingStopped = block.split(/<h[1-6]\b/i)[0] || block;
+    // Safe regex boundary: extracts HTML `<div>`/`<p>` line blocks inside box-set "Includes" section.
     const blockItems = Array.from(
       headingStopped.matchAll(/<(?:div|p)[^>]*>([\s\S]*?)<\/(?:div|p)>/gi),
       (m) => m[1],
@@ -679,6 +757,7 @@ export function extractBoxSetConstituentGameTitles(
     const divTitles = collectTitles(blockItems, false);
     if (divTitles.length >= 2) return divTitles;
 
+    // Safe regex boundary: splits HTML `<br>` line-break separators inside box-set "Includes" section.
     const brLines = headingStopped
       .split(/<br\s*\/?>/gi)
       .map((s) => s.trim())
@@ -688,13 +767,16 @@ export function extractBoxSetConstituentGameTitles(
   }
 
   // Layout 3: Leading <ul> before <p> — only accepted when 100% of bullets are clean game titles
+  // Safe regex boundary: extracts leading HTML unordered list (`<ul>...</ul>`) before prose paragraphs.
   const leadingUlMatch = bodyHtml.match(/^\s*<ul[^>]*>([\s\S]*?)<\/ul>/i);
+  // Safe regex boundary: locates first HTML `<p>` tag boundary to verify `<ul>` precedes prose copy.
   const firstParagraphIdx = bodyHtml.search(/<p\b/i);
   if (
     leadingUlMatch &&
     leadingUlMatch.index !== undefined &&
     (firstParagraphIdx === -1 || leadingUlMatch.index < firstParagraphIdx)
   ) {
+    // Safe regex boundary: extracts `<li>...</li>` inner HTML fragments inside leading box-set list.
     const leadingItems = Array.from(
       leadingUlMatch[1].matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi),
       (m) => m[1],
@@ -747,6 +829,7 @@ function parseShopifyBoutiqueItem(
 
   let isPre = baseCleaned.isPreOrder;
   if (!isPre && tagsStr) {
+    // Safe regex boundary: matches Shopify product tag `pre-order`/`preorder` status token.
     isPre = /pre-?order/i.test(tagsStr);
   }
 
@@ -822,6 +905,7 @@ function parseShopifyBoutiqueItem(
 
   for (const v of variants) {
     const vTitle = (v.title || '').trim();
+    // Safe regex boundary: ignores Shopify sentinel placeholder variant name `"Default Title"`.
     if (!vTitle || /^default\s+title$/i.test(vTitle)) continue;
     const vParsed = cleanBoutiqueTitle(vTitle, { requirePlatform: false });
     if (!vParsed.platformId) continue;
@@ -1096,11 +1180,13 @@ interface LimitedGameNewsCategory {
   slug?: string;
 }
 
+// Safe regex boundary: closed editorial post keywords rejecting non-product roundups, podcasts, flash sales, and shipping notices.
 const LGN_NON_ANNOUNCEMENT_REGEX =
   /\b(roundup|weekly\s+(?:recap|deals?)|free\s+shipping\s+deals?|giveaway|contest|podcast|shipping\s+update|flash\s+sale|newsletter|interview|merchandise\s+drop|shipping\s+schedule)\b/i;
 
 function stripWpHtml(html?: string): string {
   if (!html) return '';
+  // Safe regex boundary: strips WordPress REST HTML tags, ellipses entities, and excess whitespace from news headlines/excerpts.
   return decodeHtmlEntities(html.replace(/<[^>]+>/g, ' '))
     .replace(/&hellip;|&#8230;/gi, '...')
     .replace(/\s+/g, ' ')
@@ -1110,31 +1196,55 @@ function stripWpHtml(html?: string): string {
 function stripLgnNewsFraming(rawTitle: string): string {
   const platToken =
     '(?:(?:Nintendo\\s+)?Switch(?:\\s+2)?|NSW2?|PlayStation\\s*[1-5]|PS[1-5]|PlayStation\\s*Vita|PS\\s*Vita|PSVR2?|Xbox\\s+Series\\s+[XS](?:[|/]S)?|Xbox\\s+One|3DS)';
-  return stripLgnPlatformPipeTrailer(
-    rawTitle
-      .replace(
-        /^(?:limited\s+run\s+games|super\s+rare\s+games|strictly\s+limited(?:\s+games)?|red\s+art\s+games|vgnysoft|eastasiasoft|play[- ]?asia|first\s+press\s+games|nis\s+america|serenity\s+forge|fangamer|iam8bit|clear\s+river\s+games|silver\s+lining(?:\s+direct|\s+interactive)?)\s+(?:announces?|reveals?|launches?|opens?\s+pre[- ]?orders?\s+for)\s+/i,
+  // Safe regex boundary: structurally strips any boutique news headline framing `<Publisher> announces/reveals/launches/opens pre-orders for <Game>`
+  // when a physical announcement verb/trigger or pipe trailer is present, avoiding hardcoded publisher allowlists.
+  const hasNewsContext =
+    /(?:gets?|receives?|is\s+getting|announced\s+for)\s+(?:a\s+)?(?:physical\s+(?:release|edition|version)|pre[- ]?orders?)|\bphysical\s+(?:release|edition|version)\s+(?:announced|revealed|now\s+available|up\s+for\s+pre[- ]?order)|\s+\|\s+|\s+(?:on|for)\s+(?:(?:Nintendo\s+)?Switch|PlayStation|PS[1-5]|PS\s*Vita|Xbox|3DS)/i.test(
+      rawTitle,
+    );
+  const withoutHeadlinePrefix = hasNewsContext
+    ? rawTitle.replace(
+        // Safe regex boundary: strips leading `<Short Publisher Name> <announcement verb> ` headline framing only under `hasNewsContext`.
+        /^[^:|!?()[\]]{2,45}?\s+(?:announces?|reveals?|launches?|opens?\s+pre[- ]?orders?\s+for)\s+/i,
         '',
       )
+    : rawTitle;
+  return stripLgnPlatformPipeTrailer(
+    withoutHeadlinePrefix
       .replace(
+        // Safe regex boundary: strips trailing news clause `<Game> gets/receives a physical release/pre-order...`.
         /\s+(?:gets?|receives?|is\s+getting|announced\s+for)\s+(?:a\s+)?(?:physical\s+(?:release|edition|version)|pre[- ]?orders?)\b.*$/i,
         '',
       )
       .replace(
+        // Safe regex boundary: strips trailing `physical release announced/revealed/up for pre-order` news clause.
         /\s+(?:physical\s+(?:release|edition|version)\s+(?:announced|revealed|now\s+available|up\s+for\s+pre[- ]?order))\b.*$/i,
         '',
       ),
   )
     .replace(
+      // Safe regex boundary: strips trailing `on/for <platform(s)>` headline suffix constructed from closed `platToken`.
       new RegExp(
         `\\s+(?:on|for)\\s+${platToken}(?:\\s*(?:,|\\/|&|\\band\\b)\\s*${platToken})*\\s*$`,
         'i',
       ),
       '',
     )
-    .replace(/\s*[([]\s*asia(?:n)?[\s-]+english\s*[\])]\s*/gi, ' ')
-    .replace(/\s+asia(?:n)?[\s-]+english\s*$/i, '')
-    .replace(/\s+/g, ' ')
+    .replace(
+      // Safe regex boundary: strips structural bracketed `(Asia-English)` regional feed tag.
+      /\s*[([]\s*asia(?:n)?[\s-]+english\s*[\])]\s*/gi,
+      ' ',
+    )
+    .replace(
+      // Safe regex boundary: strips trailing unbracketed `Asia-English` feed region marker.
+      /\s+asia(?:n)?[\s-]+english\s*$/i,
+      '',
+    )
+    .replace(
+      // Safe regex boundary: collapses whitespace runs after structural news framing cleanup.
+      /\s+/g,
+      ' ',
+    )
     .trim();
 }
 
@@ -1182,6 +1292,7 @@ export async function fetchLimitedGameNewsReleases(
       if (Array.isArray(cats)) {
         for (const cat of cats) {
           const label = `${cat.name || ''} ${cat.slug || ''}`;
+          // Safe regex boundary: matches LimitedGameNews WordPress category tags for "Asian English" multi-language physical releases.
           if (/asia(?:n)?[\s-]+english/i.test(label)) {
             asiaCategoryIds.add(cat.id);
             continue;
@@ -1228,6 +1339,7 @@ export async function fetchLimitedGameNewsReleases(
         const catIds = Array.isArray(post.categories) ? post.categories : [];
         const isAsiaEnglish =
           catIds.some((id) => asiaCategoryIds.has(id)) ||
+          // Safe regex boundary: detects explicit "Asian English" regional edition marker in news headline/excerpt.
           /\basia(?:n)?[\s-]+english\b/i.test(
             `${decodedHeadline} ${decodedExcerpt}`,
           );

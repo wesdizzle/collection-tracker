@@ -160,11 +160,14 @@ export function parseJournalDate(
   if (!cleaned) return null;
 
   let isApproximate = Boolean(explicitIsApprox);
+  // Safe regex boundary: detects optional approximation prefix ("~", "around", "circa") in provenance dates.
   if (/^(~|around\s+|circa\s+)/i.test(cleaned)) {
     isApproximate = true;
+    // Safe regex boundary: strips matched approximation prefix once detected above.
     cleaned = cleaned.replace(/^(~|around\s+|circa\s+)/i, '').trim();
   }
 
+  // Safe regex boundary: parses strict YYYY year-precision provenance date.
   const yearMatch = cleaned.match(/^(\d{4})$/);
   if (yearMatch) {
     const year = parseInt(yearMatch[1], 10);
@@ -183,6 +186,7 @@ export function parseJournalDate(
     };
   }
 
+  // Safe regex boundary: parses strict YYYY-MM month-precision provenance date.
   const ymMatch = cleaned.match(/^(\d{4})-(\d{2})$/);
   if (ymMatch) {
     const year = parseInt(ymMatch[1], 10);
@@ -204,6 +208,7 @@ export function parseJournalDate(
     };
   }
 
+  // Safe regex boundary: parses strict YYYY-MM-DD day-precision provenance date.
   const ymdMatch = cleaned.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (ymdMatch) {
     const year = parseInt(ymdMatch[1], 10);

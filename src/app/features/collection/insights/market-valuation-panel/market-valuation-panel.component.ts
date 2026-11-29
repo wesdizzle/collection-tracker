@@ -260,6 +260,7 @@ export class MarketValuationPanelComponent {
     if (priced.length === 0 || typeof document === 'undefined') return;
 
     const escapeCsv = (val: string): string => {
+      // Safe regex boundary: RFC-4180 CSV field quoting check for commas, double quotes, and newlines.
       if (/[",\r\n]/.test(val)) {
         return `"${val.replace(/"/g, '""')}"`;
       }

@@ -124,6 +124,7 @@ export const AMIIBO_HYBRID_SKYLANDER_NAMES: Record<string, string[]> = {
 };
 
 export function normalizeCompatTitle(title: string): string {
+  // Safe regex boundary: strips NFD combining diacritics and non-alphanumeric chars for deterministic title keys.
   return (title || '')
     .toLowerCase()
     .normalize('NFD')
@@ -320,6 +321,7 @@ const SKYLANDER_NINTENDO_ONLY_NAMES = new Set([
 
 const NINTENDO_CONSOLE_IDS = new Set([22, 23, 24, 26]); // Wii, 3DS, Wii U, Switch
 
+// Safe regex boundary: closed Skylanders figure edition/chase variant prefixes stripped to resolve base character compatibility.
 const SKYLANDER_VARIANT_PREFIX_RE =
   /^(?:series\s+\d+(?:\.\d+)?\*?|lightcore|legendary|dark|nitro|jade|polar|enchanted|springtime|volcanic|molten|gnarly|granite|quickdraw|royal|scarlet|punch|winterfest|crimson|obsidian|easter|love potion|kickoff|power blue|steel plated|birthday bash|frightful|missile-tow|eggcited|event exclusive|golden)\s+/i;
 

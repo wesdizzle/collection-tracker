@@ -77,15 +77,19 @@ export interface SupersededReleasePair {
  * file extensions, parentheticals, brackets, articles, and non-alphanumeric characters.
  */
 export function normalizeForLabelMatch(name: string): string {
+  // Safe regex boundary: strips deterministic ROM extensions, parenthetical/bracket DAT tags, inverted trailing articles,
+  // diacritics, and punctuation to build exact alphanumeric matching keys for special-label lookups.
   let clean = name
     .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
     .replace(/\s*\([^)]*\)/g, '')
     .replace(/\s*\[[^\]]*\]/g, '')
     .trim();
+  // Safe regex boundary: moves trailing inverted English articles (", The", ", A", ", An") to the front of segments.
   clean = clean.replace(
     /(^|\s-\s)([^,-]+),\s*(the|a|an)(?=\s*(?:-|:|$))/gi,
     '$1$3 $2',
   );
+  // Safe regex boundary: strips NFD combining diacritics, expands HTML/literal ampersands, and strips non-alphanumeric chars.
   return clean
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -1317,6 +1321,8 @@ export interface RetailPackInDiscSpec {
   rationale: string;
 }
 
+// Safe regex boundary: curated historical pack-in bonus demo discs shipped inside physical retail jewel cases
+// (Tron Bonne / Mega Man Legends 2, Zone of the Enders / MGS2 Trial, Dragon Quest VIII / FFXII Demo).
 export const RETAIL_PACKIN_DISCS: RetailPackInDiscSpec[] = [
   {
     romPattern: /^mega man legends 2.*\(demo\)/i,
@@ -1362,6 +1368,7 @@ export function findRetailPackInDisc(
   romName: string | null | undefined,
 ): RetailPackInDiscSpec | null {
   if (!romName) return null;
+  // Safe regex boundary: strips deterministic ROM file extension before matching curated pack-in demo disc specs.
   const clean = romName
     .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
     .trim()
@@ -1910,6 +1917,7 @@ export function getCuratedReleaseTags(
 
   // Never apply retail budget/superseded tags to betas, demos, prototypes, or title updates
   if (
+    // Safe regex boundary: excludes closed non-retail beta/proto/demo/sample/promo/title-update tags from budget-reprint tagging.
     /\b(beta|proto|prototype|demo|kiosk|sample|promo|taikenban|title update)\b/i.test(
       rawLower,
     ) ||
@@ -1926,6 +1934,7 @@ export function getCuratedReleaseTags(
     .filter(Boolean);
 
   // 2a. Subsequent-version budget-exclusive pressings (exact ROM match without extension)
+  // Safe regex boundary: strips deterministic ROM file extension before exact-filename budget table lookup.
   const rawWithoutExt = rawLower
     .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
     .trim();
@@ -2123,6 +2132,7 @@ export interface RedumpMultiDiscQuirkSpec {
  * carry inconsistent regional or variant parentheticals across Disc 1 vs Disc 2/3.
  * Centralizes upstream DAT anomalies here instead of scattering title branches across parsers.
  */
+// Safe regex boundary: curated Redump multi-disc region/label parenthetical quirk rewrites for ODST, RE6, and MGS3 Subsistence.
 export const REDUMP_MULTIDISC_QUIRKS: RedumpMultiDiscQuirkSpec[] = [
   {
     titlePrefixLower: 'halo 3 - odst',
@@ -2237,6 +2247,7 @@ export interface HostEmulatorExtractRule {
  * Curated host-game emulation extract parenthetical tags in No-Intro DATs that do not
  * contain self-describing compilation nouns ("Collection", "Anthology", "All-Stars", etc.).
  */
+// Safe regex boundary: curated DAT host-game parenthetical extract tags (Animal Crossing NES extracts, Zelda GC bonus disc, Polymega, etc.).
 export const RETAIL_HOST_EMULATOR_EXTRACT_RULES: HostEmulatorExtractRule[] = [
   {
     pattern: /\b(?:animal\s+crossing|animal\s+forest)\b/i,

@@ -38,6 +38,7 @@ const UNOFFICIAL_RELEASE_RE =
 
 function decodeXmlEntities(raw: string): string {
   if (!raw || !raw.includes('&')) return raw;
+  // Safe regex boundary: standard XML named and numeric character entity decoder (`&amp;`, `&#NNN;`, `&#xHHH;`).
   return raw
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
@@ -56,6 +57,7 @@ function decodeXmlEntities(raw: string): string {
 
 function parseXmlAttributes(attrString: string): Record<string, string> {
   const attrs: Record<string, string> = {};
+  // Safe regex boundary: XML attribute tokenizer (`name="value"` or `name='value'`) inside `<rom>` / `<release>` elements.
   const attrRe = /([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let match: RegExpExecArray | null;
   while ((match = attrRe.exec(attrString)) !== null) {
@@ -69,6 +71,7 @@ function extractFirstXmlTagText(
   block: string,
   tagName: string,
 ): string | undefined {
+  // Safe regex boundary: fixed internal tag name (`description`, `release`, `serial`) XML element extractor.
   const re = new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}>`, 'i');
   const m = block.match(re);
   if (!m) return undefined;
@@ -80,6 +83,7 @@ function extractFirstXmlTagText(
  * Extracts the `<name>` or CLRMamePro `name "..."` header from a DAT file prefix.
  */
 export function extractDatHeaderName(headText: string): string | null {
+  // Safe regex boundary: extracts `<name>` element or CLRMamePro header `name "..."` field from DAT prefix.
   const nameMatch =
     headText.match(/<name>([^<]+)<\/name>/i) ||
     headText.match(/clrmamepro\s*\(\s*name\s*"([^"]+)"/i) ||
@@ -208,6 +212,7 @@ function parseXmlDatStreaming(
     if (!innerContent) continue;
 
     const roms: DatRom[] = [];
+    // Safe regex boundary: XML `<rom .../>` element scanner within a validated `<game>` block.
     const romRe = /<rom\b([^>]*?)\/?>/gi;
     let romMatch: RegExpExecArray | null;
     while ((romMatch = romRe.exec(innerContent)) !== null) {
@@ -261,15 +266,18 @@ function parseXmlDatStreaming(
 
 function parseClrMameProDat(fileContent: string): DatFileContent {
   let platformName = 'Unknown Platform';
+  // Safe regex boundary: CLRMamePro header `clrmamepro ( name "..." )` format extractor.
   const headerMatch = fileContent.match(/clrmamepro\s*\(\s*name\s*"([^"]+)"/i);
   if (headerMatch) {
     platformName = headerMatch[1];
   }
 
   const releases: DatRelease[] = [];
+  // Safe regex boundary: splits CLRMamePro blocks cleanly at `game (` boundary via lookahead.
   const gameBlocks = fileContent.split(/(?=game\s*\()/gi);
 
   for (const block of gameBlocks) {
+    // Safe regex boundary: extracts quoted `name "..."` property from CLRMamePro `game (...)` block.
     const nameMatch = block.match(/name\s*"([^"]+)"/i);
     if (!nameMatch) continue;
 
@@ -278,8 +286,10 @@ function parseClrMameProDat(fileContent: string): DatFileContent {
       continue;
     }
 
+    // Safe regex boundary: extracts optional `serial "..."` field inside CLRMamePro game stanza.
     const gameSerialMatch = block.match(/(?:^|\n|\r)\s*serial\s*"([^"]+)"/i);
     const gameSerial = gameSerialMatch ? gameSerialMatch[1].trim() : undefined;
+    // Safe regex boundary: extracts optional `category "..."` field inside CLRMamePro game stanza.
     const gameCategoryMatch = block.match(
       /(?:^|\n|\r)\s*category\s+"([^"]+)"/i,
     );
@@ -287,6 +297,7 @@ function parseClrMameProDat(fileContent: string): DatFileContent {
       ? gameCategoryMatch[1].trim()
       : undefined;
 
+    // Safe regex boundary: parses fixed CLRMamePro `rom ( name "..." size ... crc ... md5 ... sha1 ... serial "..." )` syntax.
     const romMatches = block.matchAll(
       /rom\s*\(\s*name\s*"([^"]+)"(?:\s+size\s+(\d+))?(?:\s+crc\s+([a-f0-9]+))?(?:\s+md5\s+([a-f0-9]+))?(?:\s+sha1\s+([a-f0-9]+))?(?:[^)]*serial\s*"([^"]+)")?/gi,
     );

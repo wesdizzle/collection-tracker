@@ -1968,6 +1968,7 @@ export class CollectionService implements OnDestroy {
   }
 
   public getLogoutRedirectUrl(postLogoutPath = '/'): string {
+    // Safe regex boundary: trims trailing slashes before appending OIDC `/logout` endpoint path.
     const issuer = this._oidcIssuer()?.replace(/\/+$/, '');
     if (issuer && typeof window !== 'undefined' && window.location) {
       const target = `${window.location.origin}${postLogoutPath.startsWith('/') ? postLogoutPath : '/'}`;
@@ -2787,6 +2788,7 @@ export class CollectionService implements OnDestroy {
    * @returns A new Game object with the title updated if a ROM name is present.
    */
   private formatTitle(title: string): string {
+    // Safe regex boundary: moves trailing inverted English article (", The", ", A", ", An") to natural word order.
     const match = title.match(/^(.*),\s*(the|a|an)$/i);
     if (match) {
       const article = match[2];
@@ -2816,6 +2818,7 @@ export class CollectionService implements OnDestroy {
     }
 
     // Check if the ROM has a Bonus Disc indicator
+    // Safe regex boundary: preserves explicit `(Bonus Disc)` media indicator in client ROM display title formatting.
     const isBonusDisc = /\bBonus\s+Disc\b/i.test(game.rom_name);
     const hasBonusDiscInBase = /\bBonus\s+Disc\b/i.test(baseTitle);
 
@@ -2838,6 +2841,7 @@ export class CollectionService implements OnDestroy {
       lastDot > 0 ? game.rom_name.substring(0, lastDot) : game.rom_name;
 
     // Ignore Xbox 360 Title Update hash paths
+    // Safe regex boundary: rejects 8-hex Xbox 360 Title Update directory prefixes (`XXXXXXXX\`).
     if (name.includes('\\') || /^[0-9a-f]{8}\\/i.test(name)) {
       return {
         ...game,
@@ -2845,12 +2849,14 @@ export class CollectionService implements OnDestroy {
       };
     }
 
+    // Safe regex boundary: strips parenthetical DAT region/meta tags while retaining `(Bonus Disc)` markers.
     name = name.replace(/\(([^)]+)\)|\[([^\]]+)\]/g, (match) => {
       if (/\bBonus\s+Disc\b/i.test(match)) {
         return '(Bonus Disc)';
       }
       return '';
     });
+    // Safe regex boundary: removes trailing DAT disc index and collapses spaces before UI display formatting.
     name = name.replace(/\b-\s*disc\s+[0-9a-z]\b|\bdisc\s+[0-9a-z]\b/gi, '');
     name = name.replace(/\s+/g, ' ').trim();
 
@@ -3785,6 +3791,7 @@ export class CollectionService implements OnDestroy {
       err instanceof Error &&
       (err.name === 'TimeoutError' ||
         err.name === 'AbortError' ||
+        // Safe regex boundary: detects transient HTTP/fetch failure errors for client retry UX.
         /timeout|network|fetch/i.test(err.message));
     return {
       status: 0,

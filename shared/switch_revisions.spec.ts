@@ -366,7 +366,6 @@ describe('Switch Revisions & nxdumptool Matching Engine', () => {
         rom_crc: null,
         serial_code: 'LA-H-AE98A-USA',
         source: 'nintendo_revised',
-        is_verified_physical: 1,
       },
       {
         platform_id: 26,
@@ -378,7 +377,6 @@ describe('Switch Revisions & nxdumptool Matching Engine', () => {
         rom_crc: null,
         serial_code: 'LA-H-AE98A-USA',
         source: 'nintendo_revised',
-        is_verified_physical: 1,
       },
     ];
 
@@ -444,7 +442,6 @@ describe('Switch Revisions & nxdumptool Matching Engine', () => {
           rom_crc: null,
           serial_code: null,
           source: 'nintendo_revised',
-          is_verified_physical: 1,
         },
         {
           platform_id: 26,
@@ -456,7 +453,6 @@ describe('Switch Revisions & nxdumptool Matching Engine', () => {
           rom_crc: null,
           serial_code: null,
           source: 'nintendo_revised',
-          is_verified_physical: 1,
         },
       ];
 

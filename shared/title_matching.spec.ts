@@ -1931,5 +1931,39 @@ describe('Title Matching Strategies', () => {
         'The Last of Us',
       );
     });
+
+    it('preserves Roman X/X-2 titles, annualized sports 2-digit years, and entity-verified combo splitting', () => {
+      expect(
+        parseComboCartConstituentTitles('Final Fantasy X/X-2 HD Remaster', {
+          hasStandaloneGame: () => true,
+        }),
+      ).toEqual([]);
+
+      expect(
+        parseComboCartConstituentTitles('Super Slash A/Super Slash B', {
+          hasStandaloneGame: () => false,
+        }),
+      ).toEqual([]);
+
+      expect(
+        parseComboCartConstituentTitles('Main Title + Story Expansion', {
+          hasStandaloneGame: (cand) => cand === 'Main Title',
+        }),
+      ).toEqual([]);
+
+      expect(
+        parseComboCartConstituentTitles(
+          'Publisher Bundle: Unknown Title A & Unknown Title B',
+          {
+            hasStandaloneGame: () => false,
+          },
+        ),
+      ).toEqual([]);
+
+      const sportsVariants = buildDetailedIgdbMatchVariants(
+        'F1 Manager 24',
+      ).map((v) => v.title);
+      expect(sportsVariants).toContain('F1 Manager 2024');
+    });
   });
 });

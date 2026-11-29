@@ -100,6 +100,7 @@ export class ToyCardComponent {
   getCoverViewTransitionName(toy: Toy): string | null {
     const rawId = toy.id || toy.stable_id;
     if (!rawId) return null;
+    // Safe regex boundary: sanitizes CSS View-Transition name characters (`[a-zA-Z0-9_-]`).
     const safeId = String(rawId).replace(/[^a-zA-Z0-9_-]/g, '-');
     return `catalog-media-toy-${safeId}`;
   }

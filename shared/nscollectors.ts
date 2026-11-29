@@ -3,11 +3,10 @@
  *
  * Parses CSV exports from the community-maintained r/NSCollectors Switch 1 & Switch 2
  * physical release Google Sheets:
- * - SW1 Master Sheet (`nscollectors`, is_verified_physical = 1)
- * - SW1 Upcoming Releases (`nscollectors_upcoming`, is_verified_physical = 1)
- * - SW1 Code in a Box (`nscollectors_ciab`, is_verified_physical = 0)
- * - SW2 Physical Details (`nscollectors`, is_verified_physical = 1, Game-Key Card tagged)
- * - SW2 Upcoming Releases (`nscollectors_upcoming`, is_verified_physical = 1)
+ * - SW1 Master Sheet (`nscollectors`)
+ * - SW1 Upcoming Releases (`nscollectors_upcoming`)
+ * - SW2 Physical Details (`nscollectors`, Game-Key Card tagged)
+ * - SW2 Upcoming Releases (`nscollectors_upcoming`)
  */
 
 import { CanonicalRelease } from './canonical_releases.js';
@@ -20,24 +19,15 @@ import {
   normalizeTitleForMatching,
 } from './title_matching.js';
 
-export type NsCollectorsSourceType =
-  | 'nscollectors'
-  | 'nscollectors_upcoming'
-  | 'nscollectors_ciab';
+export type NsCollectorsSourceType = 'nscollectors' | 'nscollectors_upcoming';
 
 export interface NsCollectorsTabConfig {
-  id:
-    | 'sw1_master'
-    | 'sw1_upcoming'
-    | 'sw1_ciab'
-    | 'sw2_details'
-    | 'sw2_upcoming';
+  id: 'sw1_master' | 'sw1_upcoming' | 'sw2_details' | 'sw2_upcoming';
   name: string;
   spreadsheetId: string;
   gid: string;
   platformId: 26 | 27;
   source: NsCollectorsSourceType;
-  isVerifiedPhysical: 0 | 1;
 }
 
 export interface NsCollectorsParsedEntry {
@@ -56,7 +46,6 @@ export const NSCOLLECTORS_TABS: NsCollectorsTabConfig[] = [
     gid: '2004832329',
     platformId: 26,
     source: 'nscollectors',
-    isVerifiedPhysical: 1,
   },
   {
     id: 'sw1_upcoming',
@@ -65,16 +54,6 @@ export const NSCOLLECTORS_TABS: NsCollectorsTabConfig[] = [
     gid: '238551450',
     platformId: 26,
     source: 'nscollectors_upcoming',
-    isVerifiedPhysical: 1,
-  },
-  {
-    id: 'sw1_ciab',
-    name: 'SW1 Code in a Box',
-    spreadsheetId: SW1_SHEET_ID,
-    gid: '1406641930',
-    platformId: 26,
-    source: 'nscollectors_ciab',
-    isVerifiedPhysical: 0,
   },
   {
     id: 'sw2_details',
@@ -83,7 +62,6 @@ export const NSCOLLECTORS_TABS: NsCollectorsTabConfig[] = [
     gid: '764784245',
     platformId: 27,
     source: 'nscollectors',
-    isVerifiedPhysical: 1,
   },
   {
     id: 'sw2_upcoming',
@@ -92,7 +70,6 @@ export const NSCOLLECTORS_TABS: NsCollectorsTabConfig[] = [
     gid: '238551450',
     platformId: 27,
     source: 'nscollectors_upcoming',
-    isVerifiedPhysical: 1,
   },
 ];
 
@@ -137,6 +114,7 @@ const MONTH_NAME_MAP: Record<string, string> = {
 export function normalizeNsCollectorsDate(raw?: string | null): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
+  // Safe regex boundary: rejects explicit unreleased/quarter placeholder strings (`TBA`, `Q1 2026`, year-only) without inventing dates.
   if (
     !trimmed ||
     /^(tba|tbd|n\/a|unknown|coming\s+soon|q[1-4]\s+\d{4}|\d{4})$/i.test(trimmed)
@@ -144,6 +122,7 @@ export function normalizeNsCollectorsDate(raw?: string | null): string | null {
     return null;
   }
 
+  // Safe regex boundary: parses ISO YYYY-M-D sheet date strings.
   const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
   if (isoMatch) {
     const year = parseInt(isoMatch[1], 10);
@@ -163,6 +142,7 @@ export function normalizeNsCollectorsDate(raw?: string | null): string | null {
     return null;
   }
 
+  // Safe regex boundary: parses US M/D/YYYY spreadsheet date strings.
   const slashMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
   if (slashMatch) {
     const month = parseInt(slashMatch[1], 10);
@@ -183,6 +163,7 @@ export function normalizeNsCollectorsDate(raw?: string | null): string | null {
     return null;
   }
 
+  // Safe regex boundary: parses English Month DD, YYYY spreadsheet dates (2017-2035).
   const namedMatch = trimmed.match(
     /^(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})$/i,
   );
@@ -212,16 +193,21 @@ function locateColumns(rows: string[][]): NsCollectorsColIndices | null {
   const maxHeaderScan = Math.min(rows.length, 6);
   for (let r = 0; r < maxHeaderScan; r++) {
     const cells = rows[r].map((c) => c.trim().toLowerCase());
+    // Safe regex boundary: locates r/NSCollectors CSV column headers by exact structural header labels.
     const titleCol = cells.findIndex((c) =>
       /^(?:game\s*)?(?:title|name)$|^game$/.test(c),
     );
     if (titleCol === -1) continue;
 
+    // Safe regex boundary: locates "Region" CSV column header.
     const regionCol = cells.findIndex((c) => /\bregion\b/.test(c));
+    // Safe regex boundary: locates release date/window CSV column header.
     const dateCol = cells.findIndex((c) =>
       /\b(?:release\s*)?date\b|\breleased\b|\bwindow\b/.test(c),
     );
+    // Safe regex boundary: locates "Publisher" CSV column header.
     const publisherCol = cells.findIndex((c) => /\bpublisher\b/.test(c));
+    // Safe regex boundary: locates cart format/type/edition/notes CSV column header.
     const formatCol = cells.findIndex((c) =>
       /\b(cart(?:ridge)?\s*(?:type|format|size)?|game[\s-]?key|format|type|edition|distribution|notes)\b/.test(
         c,
@@ -241,6 +227,7 @@ function locateColumns(rows: string[][]): NsCollectorsColIndices | null {
 }
 
 function cleanNsCollectorsTitle(rawTitle: string): string {
+  // Safe regex boundary: strips trailing spreadsheet footnote asterisks (`*`) and collapses spaces.
   return rawTitle
     .replace(/\s*\*+\s*$/, '')
     .replace(/\s+/g, ' ')
@@ -290,13 +277,11 @@ export function parseNsCollectorsCsv(
       const row = rows[r];
       const cleanedTitle = cleanNsCollectorsTitle(row[cols.titleCol] || '');
       if (!cleanedTitle) continue;
+      // Safe regex boundary: skips r/NSCollectors sheet summary/legend footer rows.
       if (/^(total|count|legend|key|last updated)/i.test(cleanedTitle))
         continue;
 
-      const extracted =
-        tab.source === 'nscollectors_ciab'
-          ? { baseTitle: cleanedTitle, edition: null }
-          : extractPhysicalEditionForVariant(cleanedTitle);
+      const extracted = extractPhysicalEditionForVariant(cleanedTitle);
       const rawTitle = cleanedTitle;
       const normTitle = normalizeTitleForMatching(
         extracted.baseTitle || cleanedTitle,
@@ -318,20 +303,17 @@ export function parseNsCollectorsCsv(
       const rawFormat =
         cols.formatCol >= 0 ? (row[cols.formatCol] || '').trim() : '';
       const variantParts: string[] = [];
-      if (tab.source === 'nscollectors_ciab') {
-        variantParts.push('Code in a Box (Download Only)');
-      } else {
-        if (extracted.edition) {
-          variantParts.push(extracted.edition);
-        }
-        if (
-          tab.platformId === 27 &&
-          /\b(game[\s-]?key\s*card|key\s*card|gkc)\b/i.test(
-            `${rawFormat} ${row.join(' ')}`,
-          )
-        ) {
-          variantParts.push('Game-Key Card');
-        }
+      if (extracted.edition) {
+        variantParts.push(extracted.edition);
+      }
+      if (
+        tab.platformId === 27 &&
+        // Safe regex boundary: detects Switch 2 Game-Key Card format labels (`GKC`, `Game-Key Card`).
+        /\b(game[\s-]?key\s*card|key\s*card|gkc)\b/i.test(
+          `${rawFormat} ${row.join(' ')}`,
+        )
+      ) {
+        variantParts.push('Game-Key Card');
       }
       const variants: string | null =
         variantParts.length > 0 ? variantParts.join(', ') : null;
@@ -352,7 +334,6 @@ export function parseNsCollectorsCsv(
               serial_code: null,
               publisher,
               source: tab.source,
-              is_verified_physical: tab.isVerifiedPhysical,
             },
             releaseDate,
           });

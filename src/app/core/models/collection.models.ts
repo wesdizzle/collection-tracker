@@ -646,15 +646,19 @@ export function formatJournalDate(
   if (!cleaned) return 'Unrecorded';
 
   let approx = Boolean(isApproximate);
+  // Safe regex boundary: strips optional approximation prefix ("~", "around", "circa") in provenance dates.
   if (/^(~|around\s+|circa\s+)/i.test(cleaned)) {
     approx = true;
+    // Safe regex boundary: strips matched approximation prefix once detected above.
     cleaned = cleaned.replace(/^(~|around\s+|circa\s+)/i, '').trim();
   }
 
+  // Safe regex boundary: parses strict YYYY precision provenance date.
   if (/^\d{4}$/.test(cleaned)) {
     return `Around ${cleaned}`;
   }
 
+  // Safe regex boundary: parses strict YYYY-MM precision provenance date.
   const ymMatch = cleaned.match(/^(\d{4})-(\d{2})$/);
   if (ymMatch) {
     const year = ymMatch[1];
@@ -663,6 +667,7 @@ export function formatJournalDate(
     return `Around ${monthName} ${year}`;
   }
 
+  // Safe regex boundary: parses strict YYYY-MM-DD provenance date prefix.
   const ymdMatch = cleaned.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (ymdMatch) {
     const year = ymdMatch[1];
@@ -793,74 +798,91 @@ export function isRegionMatchingHome(
   return false;
 }
 
+// Safe regex boundary: closed canonical budget reissue label patterns mapping store/DAT badges
+// to standard display tokens (null label preserves matched capitalization verbatim).
+const BUDGET_TOKEN_RULES: ReadonlyArray<{
+  patterns: readonly RegExp[];
+  label: string | null;
+}> = [
+  {
+    patterns: [
+      /^Greatest Hits$/i,
+      /^Double Pack Greatest Hits$/i,
+      /:\s*Greatest Hits$/i,
+      /\(Greatest Hits\)$/i,
+    ],
+    label: 'Greatest Hits',
+  },
+  {
+    patterns: [
+      /^Platinum Hits$/i,
+      /^Best of Platinum Hits$/i,
+      /^Platinum Family Hits$/i,
+      /\(Platinum Hits\)$/i,
+      /:\s*Platinum Hits$/i,
+    ],
+    label: 'Platinum Hits',
+  },
+  {
+    patterns: [
+      /^Platinum$/i,
+      /^Platinum - Twin Pack$/i,
+      /^Platinum:\s*(?:The Best of|EA Most Wanted)/i,
+    ],
+    label: 'Platinum',
+  },
+  {
+    patterns: [/^Platinum Collection$/i, /\(Platinum Collection\)$/i],
+    label: 'Platinum Collection',
+  },
+  {
+    patterns: [/^Player's Choice/i, /^Players Choice/i],
+    label: "Player's Choice",
+  },
+  { patterns: [/^Nintendo Selects$/i], label: 'Nintendo Selects' },
+  { patterns: [/^PlayStation Hits$/i], label: 'PlayStation Hits' },
+  {
+    patterns: [
+      /^Xbox Classics$/i,
+      /^Classics$/i,
+      /^Classic$/i,
+      /\(Classics\)$/i,
+    ],
+    label: 'Xbox Classics',
+  },
+  {
+    patterns: [
+      /^(?:PSP\s+|PS3\s+|PlayStation\s+)?Essentials$/i,
+      /Classics HD:\s*Essentials/i,
+    ],
+    label: 'Essentials',
+  },
+  { patterns: [/^Favorites$/i, /^Favourites$/i], label: 'Favorites' },
+  { patterns: [/^Sega All Stars$/i], label: 'Sega All Stars' },
+  { patterns: [/^PS\s*one Books$/i], label: 'PSone Books' },
+  {
+    patterns: [
+      /\bthe Best(?:\s+for\s+Family)?$/i,
+      /^EA Best Hits$/i,
+      /^Satakore$/i,
+      /^DreKore$/i,
+      /^BigHit Series$/i,
+      /^Happy Price Selection$/i,
+    ],
+    label: null,
+  },
+];
+
 /**
  * Normalizes a raw budget edition token into a standard canonical budget label string.
  */
 export function normalizeBudgetToken(token: string): string | null {
   const t = token.trim();
   if (!t) return null;
-  if (
-    /^Greatest Hits$/i.test(t) ||
-    /^Double Pack Greatest Hits$/i.test(t) ||
-    /:\s*Greatest Hits$/i.test(t) ||
-    /\(Greatest Hits\)$/i.test(t)
-  ) {
-    return 'Greatest Hits';
-  }
-  if (
-    /^Platinum Hits$/i.test(t) ||
-    /^Best of Platinum Hits$/i.test(t) ||
-    /^Platinum Family Hits$/i.test(t) ||
-    /\(Platinum Hits\)$/i.test(t) ||
-    /:\s*Platinum Hits$/i.test(t)
-  ) {
-    return 'Platinum Hits';
-  }
-  if (
-    /^Platinum$/i.test(t) ||
-    /^Platinum - Twin Pack$/i.test(t) ||
-    /^Platinum:\s*(?:The Best of|EA Most Wanted)/i.test(t)
-  ) {
-    return 'Platinum';
-  }
-  if (/^Platinum Collection$/i.test(t) || /\(Platinum Collection\)$/i.test(t)) {
-    return 'Platinum Collection';
-  }
-  if (/^Player's Choice/i.test(t) || /^Players Choice/i.test(t)) {
-    return "Player's Choice";
-  }
-  if (/^Nintendo Selects$/i.test(t)) {
-    return 'Nintendo Selects';
-  }
-  if (/^PlayStation Hits$/i.test(t)) {
-    return 'PlayStation Hits';
-  }
-  if (
-    /^Xbox Classics$/i.test(t) ||
-    /^Classics$/i.test(t) ||
-    /^Classic$/i.test(t) ||
-    /\(Classics\)$/i.test(t)
-  ) {
-    return 'Xbox Classics';
-  }
-  if (
-    /^(?:PSP\s+|PS3\s+|PlayStation\s+)?Essentials$/i.test(t) ||
-    /Classics HD:\s*Essentials/i.test(t)
-  ) {
-    return 'Essentials';
-  }
-  if (/^Favorites$/i.test(t) || /^Favourites$/i.test(t)) return 'Favorites';
-  if (/^Sega All Stars$/i.test(t)) return 'Sega All Stars';
-  if (/^PS\s*one Books$/i.test(t)) return 'PSone Books';
-  if (
-    /\bthe Best(?:\s+for\s+Family)?$/i.test(t) ||
-    /^EA Best Hits$/i.test(t) ||
-    /^Satakore$/i.test(t) ||
-    /^DreKore$/i.test(t) ||
-    /^BigHit Series$/i.test(t) ||
-    /^Happy Price Selection$/i.test(t)
-  ) {
-    return t;
+  for (const rule of BUDGET_TOKEN_RULES) {
+    if (rule.patterns.some((rx) => rx.test(t))) {
+      return rule.label ?? t;
+    }
   }
   return null;
 }

@@ -210,8 +210,7 @@ export function generateCoverageReport(db: Database.Database): CoverageReport {
   const canonicalRows = db
     .prepare(
       `SELECT id, platform_id, raw_title, normalized_title, region, source
-       FROM canonical_releases
-       WHERE is_verified_physical = 1`,
+       FROM canonical_releases`,
     )
     .all() as CanonicalCoverageRow[];
 
@@ -288,9 +287,10 @@ export function generateCoverageReport(db: Database.Database): CoverageReport {
     }
     const tier = getCanonicalSourceTier(r.effective_source);
     const hasRom = Boolean(r.rom_name);
-    const isCiabRelease =
-      r.effective_source === 'nscollectors_ciab' ||
-      /\b(?:code\s+in\s+a\s+box|ciab)\b/i.test(r.variants || '');
+    // Safe regex boundary: checks closed CIAB variant tag strings when computing upcoming coverage statistics.
+    const isCiabRelease = /\b(?:code\s+in\s+a\s+box|ciab)\b/i.test(
+      r.variants || '',
+    );
     const isUpcomingPhysical =
       Boolean(r.release_date && r.release_date > todayIso) && !isCiabRelease;
     const isVerified = tier > 0 || hasRom || isUpcomingPhysical;
@@ -462,6 +462,7 @@ export function generateCoverageReport(db: Database.Database): CoverageReport {
     };
   });
 
+  // Safe regex boundary: classifies canonical Western / English-speaking region tuples for coverage reporting.
   const WESTERN_REGION_RE =
     /\b(usa|europe|world|north america|uk|united kingdom|australia|new zealand|canada|germany|france|spain|italy|netherlands|sweden|brazil)\b/i;
   const USA_ENGLISH_WESTERN_RE =

@@ -14,6 +14,27 @@ export interface GameMetadata {
   metadata_json?: string | null;
 }
 
+const MAXIS_SIM_TITLES = new Set([
+  'simant',
+  'simcity',
+  'simcopter',
+  'simearth',
+  'simfarm',
+  'simlife',
+  'simisle',
+  'simpark',
+  'simsafari',
+  'simtheme',
+  'simtower',
+  'simtown',
+  'simtunes',
+  'simanimals',
+  'simsville',
+  'simhealth',
+  'simcoaster',
+  'simgolf',
+]);
+
 /**
  * Explicit title/tag redirects for localized names, spin-offs, and multi-game bundles.
  * Null values represent non-franchise or marketing collections that should be ignored.
@@ -319,6 +340,7 @@ function resolveStructuredOrCommaTags(
  * Strips non-alphanumeric characters and converts string to lowercase.
  */
 export function normalize(s: string): string {
+  // Safe regex boundary: folds arbitrary title/tag strings into an alphanumeric slug for comparison.
   return (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
@@ -348,6 +370,7 @@ function stripCreatorBannerOnly(s: string): string {
  * from game titles or tags so IP comparison resolves to the underlying franchise.
  */
 export function stripCreatorPrefix(s: string): string {
+  // Safe regex boundary: strips finite studio/network umbrella banners (Disney, DreamWorks, Nickelodeon).
   return stripCreatorBannerOnly(s)
     .replace(/^Disney(?:'s|s)?\s+/i, '')
     .replace(/^DreamWorks(?:'s)?\s+/i, '')
@@ -360,7 +383,9 @@ export function stripCreatorPrefix(s: string): string {
 function shouldPreserveTrailingNumber(before: string): boolean {
   const trimmed = before.trimEnd();
   if (!trimmed) return true;
+  // Safe regex boundary: detects trailing algebraic/punctuation connectors before a terminal number.
   if (/[+&,\-/]$/.test(trimmed)) return true;
+  // Safe regex boundary: finite English grammatical prepositions/connectors indicating non-sequel trailing numerals (`Street Fighter III: 3rd` / `Area 51`).
   return /(?:^|\s)(?:no\.?|area|cyberpunk|vs\.?|in|of|to|and|for|grades?|books?|vol\.?)$/i.test(
     trimmed,
   );
@@ -386,12 +411,14 @@ export function stripTrailingNumbers(s: string): string {
   }
 
   // Strip trailing Vol. / Volume / Part / Episode suffixes first
+  // Safe regex boundary: structured trailing `Vol./Volume/Part/Episode <I..XVI|digits>` suffix stripping.
   let result = sClean.replace(
     /\s*(?:-|:)?\s*\b(?:Vol\.?|Volume|Part|Episode)\s+(?:XVI|XV|XIV|XIII|XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I|\d+)$/i,
     '',
   );
 
   // Strip uppercase Roman numerals up to XVI (16) unless preceded by a connector
+  // Safe regex boundary: closed finite Roman numeral sequence tokens `I..XVI` at end of series name.
   const romanMatch =
     /^([\s\S]*?)\s+(XVI|XV|XIV|XIII|XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I)$/.exec(
       result,
@@ -401,6 +428,7 @@ export function stripTrailingNumbers(s: string): string {
   }
 
   // Strip Arabic numbers unless preceded by protected prefixes or connectors
+  // Safe regex boundary: matches trailing Arabic sequel digits for canonical series grouping.
   const arabicMatch = /^([\s\S]*?)\s+\d+$/.exec(result);
   if (arabicMatch && !shouldPreserveTrailingNumber(arabicMatch[1])) {
     result = arabicMatch[1];
@@ -410,6 +438,7 @@ export function stripTrailingNumbers(s: string): string {
 }
 
 function finalizeSeriesName(series: string): string {
+  // Safe regex boundary: normalizes curly apostrophes to ASCII `'` on finalized series names.
   return series.replace(/[\u2018\u2019]/g, "'");
 }
 
@@ -514,8 +543,10 @@ function computeGameCanonicalSeriesInternal(
     'collections_list',
   );
 
+  // Safe regex boundary: strips parenthetical metadata noise (`(Video Game)`, `(2018)`) from IGDB collection/franchise names.
   const cleanCollectionTag = (t: string) =>
     stripCreatorBannerOnly(t.replace(/\([^)]*\)/g, '').trim());
+  // Safe regex boundary: strips parenthetical metadata noise before creator/network banner stripping.
   const cleanTag = (t: string) =>
     stripCreatorPrefix(t.replace(/\([^)]*\)/g, '').trim());
 
@@ -756,9 +787,11 @@ function computeGameCanonicalSeriesInternal(
   const isMarvel =
     franchisesRaw.some((f) => normalize(f) === 'marvel') ||
     seriesRaw.some((s) => normalize(s) === 'marvel') ||
+    // Safe regex boundary: anchored leading `Marvel` banner guard while excluding unrelated `Marvel Land`.
     (/^marvel(?:\b|'s)/i.test(cleanTitle) &&
       !/^marvel land\b/i.test(cleanTitle));
 
+  // Safe regex boundary: curated flagship DC/Marvel hero series overriding IGDB's broad "Marvel"/"DC Comics" umbrella tags.
   const SUPERHERO_PATTERNS: Array<{ pattern: RegExp; series: string }> = [
     // DC
     { pattern: /\bbatman\b/i, series: 'Batman' },
@@ -810,6 +843,7 @@ function computeGameCanonicalSeriesInternal(
     return 'Thor';
   }
   if (
+    // Safe regex boundary: matches standalone Marvel "Hulk" / "Incredible Hulk" while excluding Warhammer "Space Hulk" & wrestler "Hulk Hogan".
     /\bhulk\b/i.test(cleanTitle) &&
     !/\bspace hulk\b/i.test(cleanTitle) &&
     !/\bhulk hogan\b/i.test(cleanTitle) &&
@@ -962,7 +996,9 @@ function computeGameCanonicalSeriesInternal(
   const MARIO_WORD_RE = /\b(?:mario(?:'s)?|mariowa)\b/i;
   const LUIGI_WORD_RE = /\bluigi(?:'s)?\b/i;
   const YOSHI_WORD_RE = /\byoshi(?:'s)?\b/i;
+  // Safe regex boundary: distinguishes Wario / WarioWare titles from unrelated substrings.
   const WARIO_WORD_RE = /\b(?:wario(?:'s)?|warioware)\b/i;
+  // Safe regex boundary: matches closed Mario-universe character names in series metadata tags.
   const hasMarioSeriesTag = seriesRaw.some((s) =>
     /\b(?:mario|luigi|yoshi|wario|warioware)\b/i.test(s),
   );
@@ -1047,9 +1083,11 @@ function computeGameCanonicalSeriesInternal(
       return 'WarioWare';
     const hasMarioTitleOrSeries =
       MARIO_WORD_RE.test(cleanTitle) ||
+      // Safe regex boundary: checks exact word `"mario"` in IGDB series tags.
       seriesRaw.some((s) => /\bmario\b/i.test(s));
     if (
       WARIO_WORD_RE.test(cleanTitle) ||
+      // Safe regex boundary: checks exact word `"wario"` in IGDB series tags.
       seriesRaw.some((s) => /\bwario\b/i.test(s)) ||
       (franchisesRaw.some((f) => normalize(f) === 'wario') &&
         !hasMarioTitleOrSeries)
@@ -1057,6 +1095,7 @@ function computeGameCanonicalSeriesInternal(
       return 'Wario';
     if (
       YOSHI_WORD_RE.test(cleanTitle) ||
+      // Safe regex boundary: checks exact word `"yoshi"` in IGDB series tags.
       seriesRaw.some((s) => /\byoshi\b/i.test(s)) ||
       (franchisesRaw.some((f) => normalize(f) === 'yoshi') &&
         !hasMarioTitleOrSeries)
@@ -1132,8 +1171,11 @@ function computeGameCanonicalSeriesInternal(
 
   if (
     !isTitleSonic &&
+    // Safe regex boundary: matches Atlus "Persona" RPG franchise keyword in title or IGDB collection/franchise tag.
     (/\bpersona\b/i.test(cleanTitle) ||
+      // Safe regex boundary: matches `"Persona..."` series tag prefix in IGDB collections.
       seriesRaw.some((s) => /^persona(?:\b|:)/i.test(s.trim())) ||
+      // Safe regex boundary: matches `"Persona..."` franchise tag prefix in IGDB franchises.
       franchisesRaw.some((f) => /^persona(?:\b|:)/i.test(f.trim())))
   ) {
     return 'Persona';
@@ -1189,10 +1231,17 @@ function computeGameCanonicalSeriesInternal(
   if (titleLower.includes('simcity')) return 'SimCity';
   if (titleLower.startsWith('the sims') || titleLower.includes('the sims'))
     return 'The Sims';
+  // Closed Maxis `Sim*` single-word legacy titles so unrelated English words (`Simon`, `Simple`, `Simulator`) never false-trigger
+  const firstWordAlpha = cleanTitle
+    .trim()
+    // Safe regex boundary: splits leading whitespace token and strips non-letters for exact Maxis `Sim*` Set membership.
+    .split(/\s+/)[0]
+    ?.toLowerCase()
+    .replace(/[^a-z]/g, '');
   if (
-    /^(?:sim\s|simant|simcity|simcopter|simearth|simfarm|simlife|simisle|simpark|simsafari|simtheme|simtower|simtown|simtunes|simanimals|simsville|simhealth|simcoaster|simgolf)\b/i.test(
-      cleanTitle,
-    ) ||
+    // Safe regex boundary: matches legacy Maxis "Sim <word>" spaced titles alongside exact Maxis compound Set lookup.
+    /^sim\s+/i.test(cleanTitle) ||
+    (firstWordAlpha != null && MAXIS_SIM_TITLES.has(firstWordAlpha)) ||
     seriesRaw.some((s) => normalize(s) === 'sim') ||
     franchisesRaw.some((f) => normalize(f) === 'sim')
   ) {
@@ -1331,6 +1380,7 @@ function computeGameCanonicalSeriesInternal(
   const titleSignificantWords = new Set(
     cleanTitle
       .toLowerCase()
+      // Safe regex boundary: splits ASCII alphanumeric tokens to score significant shared words against IGDB candidates.
       .split(/[^a-z0-9]+/)
       .filter((w) => w.length >= 3 && !STOP_WORDS.has(w)),
   );
@@ -1361,6 +1411,7 @@ function computeGameCanonicalSeriesInternal(
         (normTitle.includes(normCand) || rawNormTitle.includes(normCand));
       const candWords = cand
         .toLowerCase()
+        // Safe regex boundary: splits candidate series tag into ASCII alphanumeric words for overlap scoring.
         .split(/[^a-z0-9]+/)
         .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
       const sharesSignificantWord = candWords.some((w) =>
@@ -1391,8 +1442,11 @@ function computeGameCanonicalSeriesInternal(
       }
 
       // First token match boost (e.g. "Crash" in "Crash Nitro Kart" matching first word of "Crash Bandicoot")
+      // Safe regex boundary: extracts leading whitespace-delimited word from candidate, clean title, and raw title.
       const candFirstWord = (cand.split(/\s+/)[0] || '').toLowerCase();
+      // Safe regex boundary: extracts first whitespace-delimited token of cleaned game title.
       const titleFirstWord = (cleanTitle.split(/\s+/)[0] || '').toLowerCase();
+      // Safe regex boundary: extracts first whitespace-delimited token of raw banner-stripped game title.
       const rawTitleFirstWord = (
         rawBannerCleanTitle.split(/\s+/)[0] || ''
       ).toLowerCase();

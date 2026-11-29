@@ -364,17 +364,17 @@ describe('reconcile_releases', () => {
           (6004, 'ff12-ps2', 'Final Fantasy XII', 30, 666004, NULL),
           (6005, 'batman-arkham-goty-ps3', 'Batman: Arkham City', 32, 666005, NULL);
 
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, is_verified_physical, source)
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source)
         VALUES
-          (9001, 34, 'LEGO Marvel''s Avengers', '${normalizeTitleForMatching("LEGO Marvel's Avengers")}', 'USA', 'LEGO Marvel''s Avengers (USA).iso', 'aaaabbbb', 1, 'redump'),
-          (9002, 34, 'Marvel''s Avengers', '${normalizeTitleForMatching("Marvel's Avengers")}', 'USA', 'Marvel''s Avengers (USA).iso', '11112222', 1, 'redump'),
-          (9003, 32, 'Batman: Arkham City', '${normalizeTitleForMatching('Batman: Arkham City')}', 'USA', 'Batman - Arkham City (USA).iso', 'ccccdddd', 1, 'redump'),
-          (9004, 30, 'Grand Theft Auto III', '${normalizeTitleForMatching('Grand Theft Auto III')}', 'USA', 'Grand Theft Auto III (USA).iso', 'eeeeffff', 1, 'redump'),
-          (9005, 19, 'Fire Emblem - Rekka no Ken', '${normalizeTitleForMatching('Fire Emblem - Rekka no Ken')}', 'Japan', 'Fire Emblem - Rekka no Ken (Japan).gba', '12345678', 1, 'no-intro'),
-          (9006, 18, 'Pokemon - Goldene Edition', '${normalizeTitleForMatching('Pokemon - Goldene Edition')}', 'Germany', 'Pokemon - Goldene Edition (Germany).gbc', '87654321', 1, 'no-intro'),
-          (9007, 30, 'Crash Twinsanity', '${normalizeTitleForMatching('Crash Twinsanity')}', 'USA', 'Crash Twinsanity (USA) (v2.00).iso', '06c5bb4a', 1, 'redump'),
-          (9008, 30, 'Final Fantasy XII', '${normalizeTitleForMatching('Final Fantasy XII')}', 'USA', 'Final Fantasy XII (USA) (Demo).iso', '99990000', 1, 'redump'),
-          (9009, 32, 'Batman: Arkham City - Game of the Year Edition', '${normalizeTitleForMatching('Batman: Arkham City')}', 'USA', 'Batman - Arkham City - Game of the Year Edition (USA).iso', '033a0e50', 1, 'redump');
+          (9001, 34, 'LEGO Marvel''s Avengers', '${normalizeTitleForMatching("LEGO Marvel's Avengers")}', 'USA', 'LEGO Marvel''s Avengers (USA).iso', 'aaaabbbb', 'redump'),
+          (9002, 34, 'Marvel''s Avengers', '${normalizeTitleForMatching("Marvel's Avengers")}', 'USA', 'Marvel''s Avengers (USA).iso', '11112222', 'redump'),
+          (9003, 32, 'Batman: Arkham City', '${normalizeTitleForMatching('Batman: Arkham City')}', 'USA', 'Batman - Arkham City (USA).iso', 'ccccdddd', 'redump'),
+          (9004, 30, 'Grand Theft Auto III', '${normalizeTitleForMatching('Grand Theft Auto III')}', 'USA', 'Grand Theft Auto III (USA).iso', 'eeeeffff', 'redump'),
+          (9005, 19, 'Fire Emblem - Rekka no Ken', '${normalizeTitleForMatching('Fire Emblem - Rekka no Ken')}', 'Japan', 'Fire Emblem - Rekka no Ken (Japan).gba', '12345678', 'no-intro'),
+          (9006, 18, 'Pokemon - Goldene Edition', '${normalizeTitleForMatching('Pokemon - Goldene Edition')}', 'Germany', 'Pokemon - Goldene Edition (Germany).gbc', '87654321', 'no-intro'),
+          (9007, 30, 'Crash Twinsanity', '${normalizeTitleForMatching('Crash Twinsanity')}', 'USA', 'Crash Twinsanity (USA) (v2.00).iso', '06c5bb4a', 'redump'),
+          (9008, 30, 'Final Fantasy XII', '${normalizeTitleForMatching('Final Fantasy XII')}', 'USA', 'Final Fantasy XII (USA) (Demo).iso', '99990000', 'redump'),
+          (9009, 32, 'Batman: Arkham City - Game of the Year Edition', '${normalizeTitleForMatching('Batman: Arkham City')}', 'USA', 'Batman - Arkham City - Game of the Year Edition (USA).iso', '033a0e50', 'redump');
 
         INSERT INTO game_releases (id, game_id, region, canonical_release_id, rom_name, rom_crc)
         VALUES
@@ -548,10 +548,10 @@ describe('reconcile_releases', () => {
           ('101-1', 101, 'USA'),
           ('102-1', 102, 'USA'),
           ('103-1', 103, 'USA');
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source, is_verified_physical) VALUES
-          (501, 15, 'Chrono Trigger (USA)', '${normalizeTitleForMatching('Chrono Trigger')}', 'USA', 'Chrono Trigger (USA).sfc', '1111aaaa', 'dat', 1),
-          (502, 15, 'Super Metroid (Japan, USA)', '${normalizeTitleForMatching('Super Metroid')}', 'USA', 'Super Metroid (Japan, USA).sfc', '2222bbbb', 'dat', 1),
-          (503, 15, 'EarthBound (USA)', '${normalizeTitleForMatching('EarthBound')}', 'USA', 'EarthBound (USA).sfc', '3333cccc', 'dat', 1);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source) VALUES
+          (501, 15, 'Chrono Trigger (USA)', '${normalizeTitleForMatching('Chrono Trigger')}', 'USA', 'Chrono Trigger (USA).sfc', '1111aaaa', 'dat'),
+          (502, 15, 'Super Metroid (Japan, USA)', '${normalizeTitleForMatching('Super Metroid')}', 'USA', 'Super Metroid (Japan, USA).sfc', '2222bbbb', 'dat'),
+          (503, 15, 'EarthBound (USA)', '${normalizeTitleForMatching('EarthBound')}', 'USA', 'EarthBound (USA).sfc', '3333cccc', 'dat');
       `);
 
       try {
@@ -593,10 +593,10 @@ describe('reconcile_releases', () => {
           ('4189-1', 4189, 'USA'),
           ('4205-1', 4205, 'USA'),
           ('4999-1', 4999, 'USA');
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source, is_verified_physical) VALUES
-          (901, 49, 'Minecraft Dungeons - Hero Edition', '${normalizeTitleForMatching('Minecraft Dungeons - Hero Edition')}', 'USA, Europe', 'Minecraft Dungeons - Hero Edition (USA, Europe).iso', 'aaaa1111', 'dat', 1),
-          (902, 49, 'Pac-Man Championship Edition 2 + Arcade Game Series', '${normalizeTitleForMatching('Pac-Man Championship Edition 2 + Arcade Game Series')}', 'USA', 'Pac-Man Championship Edition 2 + Arcade Game Series (USA).iso', 'bbbb2222', 'dat', 1),
-          (903, 49, 'Persona 5', '${normalizeTitleForMatching('Persona 5')}', 'USA', 'Persona 5 (USA).iso', 'cccc3333', 'dat', 1);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source) VALUES
+          (901, 49, 'Minecraft Dungeons - Hero Edition', '${normalizeTitleForMatching('Minecraft Dungeons - Hero Edition')}', 'USA, Europe', 'Minecraft Dungeons - Hero Edition (USA, Europe).iso', 'aaaa1111', 'dat'),
+          (902, 49, 'Pac-Man Championship Edition 2 + Arcade Game Series', '${normalizeTitleForMatching('Pac-Man Championship Edition 2 + Arcade Game Series')}', 'USA', 'Pac-Man Championship Edition 2 + Arcade Game Series (USA).iso', 'bbbb2222', 'dat'),
+          (903, 49, 'Persona 5', '${normalizeTitleForMatching('Persona 5')}', 'USA', 'Persona 5 (USA).iso', 'cccc3333', 'dat');
       `);
 
       try {
@@ -651,9 +651,9 @@ describe('reconcile_releases', () => {
           ('7002-1', 7002, 'USA'),
           ('7003-1', 7003, 'USA'),
           ('7004-1', 7004, 'USA');
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source, is_verified_physical) VALUES
-          (8001, 26, 'Overcooked: Gourmet Edition', '${normalizeTitleForMatching('Overcooked: Gourmet Edition')}', 'USA', 'Overcooked - Gourmet Edition (USA).xci', '1122aabb', 'dat', 1),
-          (8002, 26, 'Slime Rancher', '${normalizeTitleForMatching('Slime Rancher')}', 'USA', 'Slime Rancher (USA).xci', '3344ccdd', 'dat', 1);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source) VALUES
+          (8001, 26, 'Overcooked: Gourmet Edition', '${normalizeTitleForMatching('Overcooked: Gourmet Edition')}', 'USA', 'Overcooked - Gourmet Edition (USA).xci', '1122aabb', 'dat'),
+          (8002, 26, 'Slime Rancher', '${normalizeTitleForMatching('Slime Rancher')}', 'USA', 'Slime Rancher (USA).xci', '3344ccdd', 'dat');
       `);
 
       try {

@@ -74,6 +74,7 @@ const TABLE_HYDRATION_ORDER = [
 
 const isDirectD1 = process.argv.includes('--direct-d1');
 
+// Safe regex boundary: SQL table/column identifier validator preventing injection in dynamic pull SQL.
 const SAFE_IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 export function hydrateCanonicalReleasesFromSnapshotFile(

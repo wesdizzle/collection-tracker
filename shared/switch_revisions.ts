@@ -127,6 +127,7 @@ export function normalizeSpreadsheetRegion(
   if (!cleaned || cleaned === '-' || cleaned.toLowerCase() === 'n/a')
     return null;
 
+  // Safe regex boundary: splits Switch revision sheet comma- or slash-delimited multi-region cell strings.
   const tokens = cleaned
     .split(/[,/]+/)
     .map((t) => t.trim().toUpperCase())
@@ -339,6 +340,7 @@ export function extractSwitchProductCode5(
   serialCode: string | null | undefined,
 ): string | null {
   if (!serialCode) return null;
+  // Safe regex boundary: extracts 5-character Nintendo Switch cart product ID from fixed `L[A-Z]-(?:H-)?XXXXX` serial format.
   const match = serialCode
     .trim()
     .toUpperCase()
@@ -354,6 +356,7 @@ export function isLaunchPrintHigherRevisionComment(
   comments: string | null | undefined,
 ): boolean {
   if (!comments) return false;
+  // Safe regex boundary: matches Switch revision sheet curation phrasing noting 001+ was the launch cartridge run.
   return /revision\s+00[1-9]\s+is\s+(?:probably\s+)?the\s+only\s+one\s+available|cartridges\s+from\s+the\s+launch\s+print\s+are\s+00[1-9]|only\s+revised\s+cartridge\s+00[1-9]/i.test(
     comments,
   );
@@ -372,6 +375,7 @@ export function detectExplicitPastRevisionRegions(
     combined.includes('EUROPE ONLY') ||
     combined.includes('SRG RELEASE') ||
     combined.includes('SUPER RARE GAMES') ||
+    // Safe regex boundary: matches closed Switch revision sheet parenthetical "(EUR)" region tag.
     /\(EUR\)/i.test(rawTitle)
   ) {
     return ['Europe'];
@@ -379,6 +383,7 @@ export function detectExplicitPastRevisionRegions(
   if (
     combined.includes('JPN COPIES ONLY') ||
     combined.includes('JAPAN ONLY') ||
+    // Safe regex boundary: matches closed Switch revision sheet parenthetical "(JPN)" region tag.
     /\(JPN\)/i.test(rawTitle)
   ) {
     return ['Japan'];
@@ -388,6 +393,7 @@ export function detectExplicitPastRevisionRegions(
     combined.includes('US COPIES ONLY') ||
     combined.includes('LRG RELEASE') ||
     combined.includes('LIMITED RUN') ||
+    // Safe regex boundary: matches closed Switch revision sheet parenthetical "(USA)" region tag.
     /\(USA\)/i.test(rawTitle)
   ) {
     return ['USA'];
@@ -395,6 +401,7 @@ export function detectExplicitPastRevisionRegions(
   if (
     combined.includes('KOR COPIES ONLY') ||
     combined.includes('KOREA ONLY') ||
+    // Safe regex boundary: matches closed Switch revision sheet parenthetical "(KOR)" region tag.
     /\(KOR\)/i.test(rawTitle)
   ) {
     return ['Korea'];
@@ -402,6 +409,7 @@ export function detectExplicitPastRevisionRegions(
   if (
     combined.includes('ASIA COPIES ONLY') ||
     combined.includes('ASIA ONLY') ||
+    // Safe regex boundary: matches closed Switch revision sheet parenthetical "(ASI)" / "(ASIA)" tag.
     /\(ASI(?:A)?\)/i.test(rawTitle)
   ) {
     return ['Asia'];
@@ -439,6 +447,7 @@ export function formatSwitchRevisionVariant(
   const cleanVer = versionOnCart.trim();
 
   const formattedRev = cleanRev && cleanRev !== '-' ? `Rev ${cleanRev}` : '';
+  // Safe regex boundary: strips optional leading "v" prefix before normalizing `v<version>` Switch variant label.
   const formattedVer =
     cleanVer && cleanVer !== '-' ? `v${cleanVer.replace(/^v/i, '')}` : '';
 
@@ -498,6 +507,7 @@ export function parseSwitchRevisionsCsv(
       // Switch 2 sheet rows occasionally shift the front cart code into the Region column
       // (e.g. "LN-A8XTB-USA-0" in col 5 with col 6 blank). Recover both fields.
       if (!frontCartCode && region) {
+        // Safe regex boundary: recovers shifted Nintendo `LA/LN-H-XXXXX-REG` front cart code when placed into region column.
         const shiftedCartMatch = region.match(
           /^L[A-Z]-(?:H-)?[A-Z0-9]{5}-([A-Z]{3})\b/i,
         );
@@ -584,6 +594,7 @@ export function parseSwitchRevisionsCsv(
   for (const gameRows of mainRowsByGameKey.values()) {
     // 1. Comment: "Revisions 000 and 001 are identical" (e.g., Dungeon Encounters)
     for (const row of gameRows) {
+      // Safe regex boundary: matches "Revisions 000 and 001 are identical" curation note for Rev 001 rows.
       if (
         /^0*1$/.test(row.revisionNum) &&
         /revisions?\s+000\s+and\s+001\s+are\s+identical/i.test(row.comments)
@@ -603,6 +614,7 @@ export function parseSwitchRevisionsCsv(
     >();
     for (const row of gameRows) {
       const code5 = extractSwitchProductCode5(row.frontCartCode);
+      // Safe regex boundary: validates numeric revision cell strings before integer parsing.
       if (!code5 || !/^\d+$/.test(row.revisionNum)) continue;
       const revInt = parseInt(row.revisionNum, 10);
       let group = rowsByCode5.get(code5);
@@ -620,6 +632,7 @@ export function parseSwitchRevisionsCsv(
       const rev1Entry = group.find((g) => g.revInt === 1);
       if (rev1Entry) {
         for (const { row, revInt } of group) {
+          // Safe regex boundary: matches "includes 000 and 001 cartridges" spreadsheet comment note.
           if (
             revInt === 0 &&
             /includes\s+000\s+and\s+001\s+cartridges/i.test(row.comments)
@@ -644,6 +657,7 @@ export function parseSwitchRevisionsCsv(
       // Only propagate when the minimum revision is not restricted to a single region
       if (
         detectExplicitPastRevisionRegions(minEntry.row.comments, '') !== null ||
+        // Safe regex boundary: skips base-revision propagation when spreadsheet comments state "only has 000".
         /only\s+has\s+000/i.test(minEntry.row.comments)
       ) {
         continue;
@@ -708,6 +722,7 @@ export function parseSwitchRevisionsCsv(
 
       // Look up base game from main tabs (supporting known Past Revisions title aliases & region suffixes)
       const rawNorm = normalizeTitleForMatching(lastSeenGameName);
+      // Safe regex boundary: strips fixed Past Revisions parenthetical region codes before title lookup.
       const strippedTitle = lastSeenGameName
         .replace(/\s*\((?:USA|EUR|JPN|KOR|ASI|ASIA|AUS|WORLD)\)\s*$/i, '')
         .trim();
@@ -876,7 +891,6 @@ export function parseSwitchRevisionsCsv(
         barcode: null,
         publisher: comments,
         source: 'nintendo_revised',
-        is_verified_physical: 1,
       });
     } else {
       const existing = releasesMap.get(key)!;
@@ -924,6 +938,7 @@ export interface NxdumptoolParseResult {
  * (such as ':' or '/') are replaced by underscores.
  */
 export function normalizeNxdumptoolTitle(title: string): string {
+  // Safe regex boundary: restores `:` path replacement from `_` in nxdumptool filenames and normalizes whitespace.
   return title.replace(/_/g, ': ').replace(/\s+/g, ' ').trim();
 }
 
@@ -944,10 +959,12 @@ export function normalizeNxdumptoolTitle(title: string): string {
 export function parseNxdumptoolFilename(
   fileName: string,
 ): NxdumptoolParseResult {
+  // Safe regex boundary: strips `.xci` / `.nsp` Nintendo Switch container file extensions.
   const baseName = fileName.replace(/\.(?:xci|nsp)$/i, '').trim();
 
   // Extract trailing dump flags like [NKA][NC][NT], (ISD), (CT)
   const dumpFlags: string[] = [];
+  // Safe regex boundary: peels trailing closed nxdumptool metadata/dump flags `[NKA]` / `(CT)`.
   const flagRegex = /\s*(\[[A-Z0-9\s]+\]|\([A-Z0-9\s]+\))$/i;
   let remaining = baseName;
 
@@ -956,6 +973,7 @@ export function parseNxdumptoolFilename(
     if (!match) break;
     const token = match[1].trim();
     // Do not strip TitleID [0100...] or version [v0] as dump flags
+    // Safe regex boundary: protects structured Switch 16-hex TitleID `[0100...]` and patch `[vN]` brackets from flag stripping.
     if (/^\[0100[0-9A-F]{12}\]$/i.test(token) || /^\[v\d+\]$/i.test(token)) {
       break;
     }
@@ -964,6 +982,7 @@ export function parseNxdumptoolFilename(
   }
 
   // Check if remaining contains nxdumptool segment pattern: <Title> [<16-hex TitleID>][v<int>]
+  // Safe regex boundary: matches nxdumptool fixed `<Title> [16-hex TitleID][v<int>]` binary filename segments.
   const segmentRegex = /(.*?)\s*\[(0100[0-9A-Fa-f]{12})\]\[v(\d+)\]/g;
   const segments: NxdumptoolGameSegment[] = [];
 
@@ -975,6 +994,7 @@ export function parseNxdumptoolFilename(
     const patchLevel = Math.round(versionInt / 65536);
 
     // If leading '+' present from previous multi-game segment, strip it
+    // Safe regex boundary: trims `+` multi-game cart segment separator between Switch TitleIDs.
     rawTitlePart = rawTitlePart.replace(/^\+\s*/, '').trim();
 
     // Check if a display version is attached to the title (e.g. "Bayonetta 1.1" or "ANIMAL WELL 1.0.2")
@@ -982,6 +1002,7 @@ export function parseNxdumptoolFilename(
     let displayVersion: string | null = null;
     let titleWithoutVersion = rawTitlePart;
 
+    // Safe regex boundary: extracts dotted nxdumptool version suffix (e.g. `1.0.2`, `2021.9.14`) before TitleID bracket.
     const versionSuffixMatch = rawTitlePart.match(
       /\s+v?(\d+(?:\.\d+)+[a-z0-9_-]*)$/i,
     );
@@ -1034,6 +1055,7 @@ export function normalizeVersionString(
   ver: string | null | undefined,
 ): string | null {
   if (!ver) return null;
+  // Safe regex boundary: strips leading `v` before numeric dotted version canonicalization.
   const cleaned = ver.trim().replace(/^v/i, '');
   if (!cleaned) return null;
   const parts = cleaned.split('.').map((p) => parseInt(p, 10));
@@ -1052,12 +1074,15 @@ export function extractVersionFromVariant(
   variant: string | null | undefined,
 ): string | null {
   if (!variant) return null;
+  // Safe regex boundary: extracts version number from standardized Switch variant strings `(v1.2.0)`, `Rev 1.2.3`, or `v1.2`.
   const parenMatch = variant.match(/\(v([^)?]+)\)/i);
   if (parenMatch) return parenMatch[1].trim();
   const revVerMatch = variant.match(/\bRev\s+([0-9]+\.[0-9][0-9a-z.,_/\s-]*)/i);
   if (revVerMatch) {
+    // Safe regex boundary: trims trailing `, rev N` revision clause from dotted version string.
     return revVerMatch[1].replace(/,\s*rev\s*\d+.*$/i, '').trim();
   }
+  // Safe regex boundary: matches bare leading `v<version>` variant strings.
   const bareVerMatch = variant.trim().match(/^v([0-9][0-9a-z._/-]*)$/i);
   return bareVerMatch ? bareVerMatch[1].trim() : null;
 }
@@ -1070,6 +1095,7 @@ export function splitVariantVersions(
   rawVer: string | null | undefined,
 ): string[] {
   if (!rawVer) return [];
+  // Safe regex boundary: splits multi-game version cells on `/` / `,` and strips `1:` / `2:` cart numbering prefixes.
   return rawVer
     .split(/[/,]/)
     .map((part) => part.replace(/^\s*\d+\s*:\s*/, '').trim())
@@ -1085,6 +1111,7 @@ export function extractRevisionFromVariant(
   variant: string | null | undefined,
 ): number | null {
   if (!variant) return null;
+  // Safe regex boundary: parses integer cartridge revision ID `Rev NNN` while excluding dotted game version numbers.
   const match = variant.match(/\bRev\s*(\d+)(?![.\d])/i);
   return match ? parseInt(match[1], 10) : null;
 }

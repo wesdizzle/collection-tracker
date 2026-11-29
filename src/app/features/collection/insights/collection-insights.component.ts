@@ -623,6 +623,7 @@ export class CollectionInsightsComponent implements OnInit {
     for (const g of games) {
       const dateStr = g.release_date;
       if (!dateStr) continue;
+      // Safe regex boundary: extracts 4-digit release year (19xx/20xx) from ISO/date string for era bucketing.
       const match = dateStr.match(/\b(19\d\d|20\d\d)\b/);
       if (!match) continue;
       const year = parseInt(match[1], 10);

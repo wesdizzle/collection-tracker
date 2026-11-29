@@ -65,6 +65,7 @@ import worker, {
   syncWorkerLaunchDayNotifications,
   syncWorkerNsCollectors,
   syncWorkerPs5Db,
+  syncWorkerRetailBackCatalog,
   syncWorkerRetailDeals,
   syncWorkerRetailPreOrders,
   syncWorkerSerialStation,
@@ -5252,8 +5253,8 @@ describe('Worker API Logic', () => {
 
       it('syncWorkerBroadCatalogPopulation populates canonical releases into games and evaluates user_tracking_rules', async () => {
         db.exec(`
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, is_verified_physical)
-          VALUES (5001, 26, 'F-Zero 99 Physical Edition (USA)', 'fzero99physicaledition', 'USA', 1);
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region)
+          VALUES (5001, 26, 'F-Zero 99 Physical Edition (USA)', 'fzero99physicaledition', 'USA');
           INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored)
           VALUES (1, 'platform', '26', 2, 'home', 0);
         `);
@@ -5293,10 +5294,10 @@ describe('Worker API Logic', () => {
       it('syncWorkerBroadCatalogPopulation only applies series rules to metadata-backed series and skips compilation-extracted ROMs', async () => {
         db.exec(`
           UPDATE platforms SET igdb_id = 59 WHERE id = 26;
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, is_verified_physical)
-          VALUES (6201, 26, 'Tennis (USA)', '${normalizeTitleForMatching('Tennis')}', 'USA', 'Tennis (USA).a26', 1),
-                 (6202, 26, 'Star Fox 64 (USA)', '${normalizeTitleForMatching('Star Fox 64')}', 'USA', 'Star Fox 64 (USA).a26', 1),
-                 (6203, 26, 'Baseball', '${normalizeTitleForMatching('Baseball')}', 'USA', 'Baseball (USA) (Activision Anthology - Remix Edition).a26', 1);
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name)
+          VALUES (6201, 26, 'Tennis (USA)', '${normalizeTitleForMatching('Tennis')}', 'USA', 'Tennis (USA).a26'),
+                 (6202, 26, 'Star Fox 64 (USA)', '${normalizeTitleForMatching('Star Fox 64')}', 'USA', 'Star Fox 64 (USA).a26'),
+                 (6203, 26, 'Baseball', '${normalizeTitleForMatching('Baseball')}', 'USA', 'Baseball (USA) (Activision Anthology - Remix Edition).a26');
           INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored)
           VALUES (1, 'series', 'Tennis', 2, 'home', 0),
                  (1, 'series', 'Star Fox', 2, 'home', 0),
@@ -5387,6 +5388,12 @@ describe('Worker API Logic', () => {
                 };
               });
               return Response.json(out);
+            }
+            if (url === 'https://api.igdb.com/v4/games') {
+              if (opts?.igdbStatus && opts.igdbStatus !== 200) {
+                return new Response('boom', { status: opts.igdbStatus });
+              }
+              return Response.json([]);
             }
             return new Response('unexpected', { status: 500 });
           },
@@ -5628,9 +5635,9 @@ describe('Worker API Logic', () => {
       it('syncWorkerBroadCatalogPopulation inserts IGDB metadata inline when strictly matched and still inserts unmatched games', async () => {
         db.exec(`
           UPDATE platforms SET igdb_id = 59 WHERE id = 26;
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, is_verified_physical)
-          VALUES (6001, 26, 'Alien (USA)', '${normalizeTitleForMatching('Alien')}', 'USA', 1),
-                 (6002, 26, 'Obscure Thing (USA)', '${normalizeTitleForMatching('Obscure Thing')}', 'USA', 1);
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region)
+          VALUES (6001, 26, 'Alien (USA)', '${normalizeTitleForMatching('Alien')}', 'USA'),
+                 (6002, 26, 'Obscure Thing (USA)', '${normalizeTitleForMatching('Obscure Thing')}', 'USA');
         `);
         const { igdbBodies } = stubIgdbFetch({ Alien: [alienIgdb] });
         try {
@@ -5666,8 +5673,8 @@ describe('Worker API Logic', () => {
       it('syncWorkerBroadCatalogPopulation keeps seeding without metadata when IGDB fails', async () => {
         db.exec(`
           UPDATE platforms SET igdb_id = 59 WHERE id = 26;
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, is_verified_physical)
-          VALUES (6101, 26, 'Alien (USA)', '${normalizeTitleForMatching('Alien')}', 'USA', 1);
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region)
+          VALUES (6101, 26, 'Alien (USA)', '${normalizeTitleForMatching('Alien')}', 'USA');
         `);
         stubIgdbFetch({}, { igdbStatus: 500 });
         try {
@@ -5687,8 +5694,8 @@ describe('Worker API Logic', () => {
 
       it('POST /api/admin/catalog-seed returns streamlined maintenance telemetry and getBroadCatalogSeedStatus honors includeTableBounds', async () => {
         db.exec(`
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, is_verified_physical)
-          VALUES (7001, 26, 'Telemetry Game (USA)', 'telemetrygame', 'USA', 1);
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region)
+          VALUES (7001, 26, 'Telemetry Game (USA)', 'telemetrygame', 'USA');
           INSERT INTO games (stable_id, id, title, platform_id)
           VALUES (8001, 'telemetry-game', 'Telemetry Game', 26);
         `);
@@ -5775,10 +5782,10 @@ describe('Worker API Logic', () => {
           VALUES ('luigis-mansion-2-hd-switch-jpn', 9201, 'Japan');
           INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored)
           VALUES (1, 'series', 'Luigi''s Mansion', 2, 'home', 0);
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, serial_code, source, is_verified_physical)
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, serial_code, source)
           VALUES
-            (9501, 26, 'Unknown Past Typo', '${normalizeTitleForMatching('Unknown Past Typo')}', 'World', 'Rev 000 (v1.0.0)', NULL, 'nintendo_revised', 1),
-            (9502, 26, 'Luigi''s Mansion 2 HD', '${normalizeTitleForMatching("Luigi's Mansion 2 HD")}', 'USA', 'Rev 000 (v1.0.0)', 'LA-H-BANRA-USA', 'nintendo_revised', 1);
+            (9501, 26, 'Unknown Past Typo', '${normalizeTitleForMatching('Unknown Past Typo')}', 'World', 'Rev 000 (v1.0.0)', NULL, 'nintendo_revised'),
+            (9502, 26, 'Luigi''s Mansion 2 HD', '${normalizeTitleForMatching("Luigi's Mansion 2 HD")}', 'USA', 'Rev 000 (v1.0.0)', 'LA-H-BANRA-USA', 'nintendo_revised');
           INSERT INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '9500');
         `);
 
@@ -5886,8 +5893,8 @@ describe('Worker API Logic', () => {
           VALUES (9203, 'ps4-overlap-stub', 'Overlap Stub Game', 34);
           INSERT INTO game_releases (id, game_id, region, canonical_release_id)
           VALUES ('9203-1', 9203, 'Europe', NULL);
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source, is_verified_physical)
-          VALUES (9550, 34, 'Overlap Stub Game', '${normalizeTitleForMatching('Overlap Stub Game')}', 'Europe, Australia', 'Overlap Stub Game (Europe, Australia).iso', 'deadbeef', 'dat', 1);
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source)
+          VALUES (9550, 34, 'Overlap Stub Game', '${normalizeTitleForMatching('Overlap Stub Game')}', 'Europe, Australia', 'Overlap Stub Game (Europe, Australia).iso', 'deadbeef', 'dat');
           INSERT INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '9549');
         `);
 
@@ -5924,8 +5931,8 @@ describe('Worker API Logic', () => {
 
       it('syncWorkerBroadCatalogPopulation safely ingests titles matching Object.prototype properties such as Constructor', async () => {
         db.exec(`
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, is_verified_physical)
-          VALUES (9601, 34, 'Constructor', '${normalizeTitleForMatching('Constructor')}', 'USA', 1);
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region)
+          VALUES (9601, 34, 'Constructor', '${normalizeTitleForMatching('Constructor')}', 'USA');
           INSERT INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '9600');
         `);
 
@@ -6240,13 +6247,13 @@ describe('Worker API Logic', () => {
             ('wr64-usa', 9410, 'USA', 'AABBCCDD'),
             ('cb2-usa', 9411, 'USA', '11223344'),
             ('box1-usa', 9412, 'USA', '55667788');
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_crc, is_verified_physical)
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_crc)
           VALUES
-            (9701, 26, 'Wave Race 64 - Kawasaki Jet Ski (Japan)', '${normalizeTitleForMatching('Wave Race 64 - Kawasaki Jet Ski')}', 'Japan', 'EEFF0011', 1),
-            (9702, 26, 'Crash 2 Alternate Title (USA)', '${normalizeTitleForMatching('Crash 2 Alternate Title')}', 'USA', '11223344', 1),
-            (9705, 26, 'Crash 2 Alternate Title (Europe)', '${normalizeTitleForMatching('Crash 2 Alternate Title')}', 'Europe', '11223355', 1),
-            (9703, 26, 'Super Mega Trilogy Pack (USA)', '${normalizeTitleForMatching('Super Mega Trilogy Pack')}', 'USA', '55667788', 1),
-            (9704, 26, 'Alien (USA)', '${normalizeTitleForMatching('Alien')}', 'USA', '99887766', 1);
+            (9701, 26, 'Wave Race 64 - Kawasaki Jet Ski (Japan)', '${normalizeTitleForMatching('Wave Race 64 - Kawasaki Jet Ski')}', 'Japan', 'EEFF0011'),
+            (9702, 26, 'Crash 2 Alternate Title (USA)', '${normalizeTitleForMatching('Crash 2 Alternate Title')}', 'USA', '11223344'),
+            (9705, 26, 'Crash 2 Alternate Title (Europe)', '${normalizeTitleForMatching('Crash 2 Alternate Title')}', 'Europe', '11223355'),
+            (9703, 26, 'Super Mega Trilogy Pack (USA)', '${normalizeTitleForMatching('Super Mega Trilogy Pack')}', 'USA', '55667788'),
+            (9704, 26, 'Alien (USA)', '${normalizeTitleForMatching('Alien')}', 'USA', '99887766');
           INSERT INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '9700');
         `);
 
@@ -6363,10 +6370,10 @@ describe('Worker API Logic', () => {
           VALUES
             ('9501-1', 9501, 'USA'),
             ('9502-1', 9502, 'USA');
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_crc, is_verified_physical)
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_crc)
           VALUES
-            (9801, 26, 'Rune Factory - Guardians of Azuma - Nintendo Switch 2 Edition (USA)', '${normalizeTitleForMatching('Rune Factory - Guardians of Azuma - Nintendo Switch 2 Edition')}', 'USA', 'DEAD1234', 1),
-            (9802, 26, 'Rune Factory - Guardians of Azuma - Nintendo Switch 2 Edition (Europe)', '${normalizeTitleForMatching('Rune Factory - Guardians of Azuma - Nintendo Switch 2 Edition')}', 'Europe', 'DEAD5678', 1);
+            (9801, 26, 'Rune Factory - Guardians of Azuma - Nintendo Switch 2 Edition (USA)', '${normalizeTitleForMatching('Rune Factory - Guardians of Azuma - Nintendo Switch 2 Edition')}', 'USA', 'DEAD1234'),
+            (9802, 26, 'Rune Factory - Guardians of Azuma - Nintendo Switch 2 Edition (Europe)', '${normalizeTitleForMatching('Rune Factory - Guardians of Azuma - Nintendo Switch 2 Edition')}', 'Europe', 'DEAD5678');
           INSERT INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '9800');
         `);
 
@@ -6829,10 +6836,10 @@ describe('Worker API Logic', () => {
             (9704, '9704', 'Secret of Mana', 15, NULL, NULL, 0, NULL),
             (9705, '9705', 'PlayStation VR Demo Disc Test', 34, NULL, '/covers/test.jpg', 0, NULL),
             (9706, '9706', 'EarthBound Trilogy Collection', 15, NULL, NULL, 0, '{"constituent_games":["EarthBound","Mother"]}');
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical)
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source)
           VALUES
-            (97020, 15, 'EarthBound', 'earthbound', 'USA', 'dat', 1),
-            (97021, 15, 'EarthBound - Year One Edition', 'earthbound', 'Europe', 'dat', 1);
+            (97020, 15, 'EarthBound', 'earthbound', 'USA', 'dat'),
+            (97021, 15, 'EarthBound - Year One Edition', 'earthbound', 'Europe', 'dat');
           INSERT INTO game_releases (id, game_id, region, canonical_release_id)
           VALUES
             ('9701-1', 9701, 'USA', NULL),
@@ -6998,8 +7005,8 @@ describe('Worker API Logic', () => {
           VALUES (9750, '9750', 'Sonic Racing: CrossWorlds', 26, 325608, 'https://images.igdb.com/t_cover_big/co9e16.jpg', 'Sonic racer.', 'Sonic the Hedgehog');
           INSERT INTO game_releases (id, game_id, region)
           VALUES ('9750-1', 9750, 'Europe');
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical)
-          VALUES (97500, 26, 'Sonic Racing: CrossWorlds - Year One Edition', 'sonicracingcrossworldsyearone', 'USA', 'nscollectors', 1);
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source)
+          VALUES (97500, 26, 'Sonic Racing: CrossWorlds - Year One Edition', 'sonicracingcrossworldsyearone', 'USA', 'nscollectors');
           INSERT INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '97499');
         `);
 
@@ -7135,14 +7142,14 @@ describe('Worker API Logic', () => {
           UPDATE platforms SET igdb_id = 5 WHERE id = 22;
           INSERT INTO canonical_releases (
             id, platform_id, raw_title, normalized_title, region, also_released_as,
-            packin_host_normalized_title, rom_name, rom_crc, is_verified_physical
+            packin_host_normalized_title, rom_name, rom_crc
           ) VALUES
-            (9901, 29, 'Mega Man Legends 2 (USA) (Demo)', '${normalizeTitleForMatching('Mega Man Legends 2')}', 'USA', NULL, '${tbNorm}', 'Mega Man Legends 2 (USA) (Demo).cue', 'PACKIN01', 1),
-            (9902, 29, 'Misadventures of Tron Bonne, The (USA)', '${tbNorm}', 'USA', 'Greatest Hits', NULL, 'Misadventures of Tron Bonne, The (USA).cue', 'TBHOST01', 1),
-            (9903, 24, 'Bayonetta (USA)', '${bayo1Norm}', 'USA', NULL, NULL, 'Bayonetta (USA).wux', 'BAYO1001', 1),
-            (9904, 24, 'Bayonetta 2 (USA)', '${bayo2Norm}', 'USA', NULL, NULL, 'Bayonetta 2 (USA).wux', 'BAYO2001', 1),
-            (9905, 24, 'Rodea the Sky Soldier (USA)', '${normalizeTitleForMatching('Rodea the Sky Soldier')}', 'USA', NULL, NULL, 'Rodea the Sky Soldier (USA).wux', 'RODEA24', 1),
-            (9906, 22, 'Rodea the Sky Soldier (USA)', '${normalizeTitleForMatching('Rodea the Sky Soldier')}', 'USA', NULL, NULL, 'Rodea the Sky Soldier (USA).iso', 'RODEA22', 1);
+            (9901, 29, 'Mega Man Legends 2 (USA) (Demo)', '${normalizeTitleForMatching('Mega Man Legends 2')}', 'USA', NULL, '${tbNorm}', 'Mega Man Legends 2 (USA) (Demo).cue', 'PACKIN01'),
+            (9902, 29, 'Misadventures of Tron Bonne, The (USA)', '${tbNorm}', 'USA', 'Greatest Hits', NULL, 'Misadventures of Tron Bonne, The (USA).cue', 'TBHOST01'),
+            (9903, 24, 'Bayonetta (USA)', '${bayo1Norm}', 'USA', NULL, NULL, 'Bayonetta (USA).wux', 'BAYO1001'),
+            (9904, 24, 'Bayonetta 2 (USA)', '${bayo2Norm}', 'USA', NULL, NULL, 'Bayonetta 2 (USA).wux', 'BAYO2001'),
+            (9905, 24, 'Rodea the Sky Soldier (USA)', '${normalizeTitleForMatching('Rodea the Sky Soldier')}', 'USA', NULL, NULL, 'Rodea the Sky Soldier (USA).wux', 'RODEA24'),
+            (9906, 22, 'Rodea the Sky Soldier (USA)', '${normalizeTitleForMatching('Rodea the Sky Soldier')}', 'USA', NULL, NULL, 'Rodea the Sky Soldier (USA).iso', 'RODEA22');
           INSERT INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '9900');
         `);
 
@@ -7241,10 +7248,10 @@ describe('Worker API Logic', () => {
           db.exec(`
             INSERT INTO canonical_releases (
               id, platform_id, raw_title, normalized_title, region,
-              packin_host_normalized_title, rom_name, rom_crc, is_verified_physical
+              packin_host_normalized_title, rom_name, rom_crc
             ) VALUES (
               9907, 29, 'Mega Man Legends 2 (USA) (Demo)', '${normalizeTitleForMatching('Mega Man Legends 2')}', 'USA',
-              'unmatchedhosttitle', 'Mega Man Legends 2 (USA) (Demo).cue', 'PACKIN02', 1
+              'unmatchedhosttitle', 'Mega Man Legends 2 (USA) (Demo).cue', 'PACKIN02'
             );
           `);
           const preBodiesCount = igdbBodies.length;
@@ -7272,13 +7279,13 @@ describe('Worker API Logic', () => {
             (9603, '9603', 'Final Fantasy XIV Online', 26, 386, NULL, '{"alternative_names":[{"id":1,"name":"Final Fantasy XIV: A Realm Reborn","comment":"Alternative title"}]}'),
             (9604, '9604', 'Blasphemous', 26, 26820, NULL, '{"game_type":0}'),
             (9605, '9605', 'Re-Volt H2 Edition', 26, NULL, NULL, NULL);
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_crc, source, is_verified_physical)
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_crc, source)
           VALUES
-            (10001, 26, 'Outlast Trinity', '${normalizeTitleForMatching('Outlast Trinity')}', 'USA', 'Outlast II', 'AA110001', 'dat', 1),
-            (10002, 26, 'Walking Dead - A Telltale Games Series - The Complete First Season Plus 400 Days', '${normalizeTitleForMatching('Walking Dead - A Telltale Games Series - The Complete First Season Plus 400 Days')}', 'USA', NULL, NULL, 'retail_catalog', 1),
-            (10003, 26, 'Final Fantasy XIV Online - A Realm Reborn', '${normalizeTitleForMatching('Final Fantasy XIV Online - A Realm Reborn')}', 'USA', NULL, 'FF140001', 'dat', 1),
-            (10004, 26, 'Blasphemous Martyrs Edition', '${normalizeTitleForMatching('Blasphemous Martyrs Edition')}', 'USA', NULL, NULL, 'nscollectors_upcoming', 1),
-            (10005, 26, 'Re-Volt', '${normalizeTitleForMatching('Re-Volt')}', 'Asia', NULL, NULL, 'nscollectors', 1);
+            (10001, 26, 'Outlast Trinity', '${normalizeTitleForMatching('Outlast Trinity')}', 'USA', 'Outlast II', 'AA110001', 'dat'),
+            (10002, 26, 'Walking Dead - A Telltale Games Series - The Complete First Season Plus 400 Days', '${normalizeTitleForMatching('Walking Dead - A Telltale Games Series - The Complete First Season Plus 400 Days')}', 'USA', NULL, NULL, 'retail_catalog'),
+            (10003, 26, 'Final Fantasy XIV Online - A Realm Reborn', '${normalizeTitleForMatching('Final Fantasy XIV Online - A Realm Reborn')}', 'USA', NULL, 'FF140001', 'dat'),
+            (10004, 26, 'Blasphemous Martyrs Edition', '${normalizeTitleForMatching('Blasphemous Martyrs Edition')}', 'USA', NULL, NULL, 'nscollectors_upcoming'),
+            (10005, 26, 'Re-Volt', '${normalizeTitleForMatching('Re-Volt')}', 'Asia', NULL, NULL, 'nscollectors');
           INSERT INTO game_releases (id, game_id, region, variants, rom_crc, canonical_release_id, verified_source)
           VALUES
             ('9601-1', 9601, 'USA', NULL, 'AA110001', 10001, 'dat'),
@@ -7771,10 +7778,10 @@ describe('Worker API Logic', () => {
 
       it('performCanonicalReleasesBackup writes chunked R2 backup across cursor ticks, skips when clean, and re-runs on drift', async () => {
         db.exec(`
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, is_verified_physical, source)
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source)
           VALUES
-            (10, 1, 'Game A (USA)', 'gamea', 'USA', 1, 'dat'),
-            (20, 1, 'Game B (Europe)', 'gameb', 'Europe', 1, 'nintendo_revised');
+            (10, 1, 'Game A (USA)', 'gamea', 'USA', 'dat'),
+            (20, 1, 'Game B (Europe)', 'gameb', 'Europe', 'nintendo_revised');
         `);
 
         await markCanonicalReleasesDirty(mockEnv);
@@ -7858,8 +7865,8 @@ describe('Worker API Logic', () => {
 
         // Third backup: row added directly -> metadata mismatch triggers fresh backup
         db.exec(`
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, is_verified_physical, source)
-          VALUES (30, 1, 'Game C (Japan)', 'gamec', 'Japan', 1, 'dat');
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source)
+          VALUES (30, 1, 'Game C (Japan)', 'gamec', 'Japan', 'dat');
         `);
         const third = await performCanonicalReleasesBackup(mockEnv, {
           pageSize: 10,
@@ -9608,8 +9615,8 @@ describe('Worker API Logic', () => {
 
     it('marks non-DAT canonical_release_id rows as is_source_verified = 1 in R2 degraded list and detail fallbacks', async () => {
       db.prepare(
-        `INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical)
-         VALUES (701, 35, 'Non-DAT PS5 Game', 'nondatps5game', 'USA', 'ps5db', 1)`,
+        `INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source)
+         VALUES (701, 35, 'Non-DAT PS5 Game', 'nondatps5game', 'USA', 'ps5db')`,
       ).run();
       db.prepare(
         `INSERT INTO games (stable_id, id, title, platform_id)
@@ -10979,18 +10986,18 @@ describe('Worker API Logic', () => {
 
       const oldUpcomingCanon = db
         .prepare(
-          `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, source, is_verified_physical)
-           VALUES (26, 'Graduating Quest', 'graduatingquest', 'USA', 'nscollectors_upcoming', 1)`,
+          `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, source)
+           VALUES (26, 'Graduating Quest', 'graduatingquest', 'USA', 'nscollectors_upcoming')`,
         )
         .run();
       // Seed historical graduated upcoming rows + their verified master counterparts so we verify
       // graduated rows are excluded from the 50% truncation sanity denominator.
       db.prepare(
-        `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, source, is_verified_physical)
-         VALUES (26, 'Graduated Historical One', 'graduatedhistoricalone', 'USA', 'nscollectors_upcoming', 1),
-                (26, 'Graduated Historical One', 'graduatedhistoricalone', 'USA', 'nscollectors', 1),
-                (26, 'Graduated Historical Two', 'graduatedhistoricaltwo', 'USA', 'nscollectors_upcoming', 1),
-                (26, 'Graduated Historical Two', 'graduatedhistoricaltwo', 'USA', 'nscollectors', 1)`,
+        `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, source)
+         VALUES (26, 'Graduated Historical One', 'graduatedhistoricalone', 'USA', 'nscollectors_upcoming'),
+                (26, 'Graduated Historical One', 'graduatedhistoricalone', 'USA', 'nscollectors'),
+                (26, 'Graduated Historical Two', 'graduatedhistoricaltwo', 'USA', 'nscollectors_upcoming'),
+                (26, 'Graduated Historical Two', 'graduatedhistoricaltwo', 'USA', 'nscollectors')`,
       ).run();
       db.prepare(
         `INSERT INTO games (stable_id, id, title, platform_id, region)
@@ -11112,10 +11119,10 @@ describe('Worker API Logic', () => {
 
     it('syncWorkerNsCollectors skips cancellation pruning when upcoming tab truncates below 50%', async () => {
       db.prepare(
-        `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, source, is_verified_physical)
-         VALUES (26, 'Upcoming One', 'upcomingone', 'USA', 'nscollectors_upcoming', 1),
-                (26, 'Upcoming Two', 'upcomingtwo', 'USA', 'nscollectors_upcoming', 1),
-                (26, 'Upcoming Three', 'upcomingthree', 'USA', 'nscollectors_upcoming', 1)`,
+        `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, source)
+         VALUES (26, 'Upcoming One', 'upcomingone', 'USA', 'nscollectors_upcoming'),
+                (26, 'Upcoming Two', 'upcomingtwo', 'USA', 'nscollectors_upcoming'),
+                (26, 'Upcoming Three', 'upcomingthree', 'USA', 'nscollectors_upcoming')`,
       ).run();
 
       const fetchSpy = vi
@@ -11156,8 +11163,8 @@ describe('Worker API Logic', () => {
          VALUES ('sub-sd-1', 1, 'https://push.example.com/sd-1', 'p256', 'auth', '{"enabled": true, "notify_watched_series": true}', 'agent', datetime('now'), datetime('now'))`,
       ).run();
       db.prepare(
-        `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, is_verified_physical)
-         VALUES (26, 'Fire Emblem Engage (USA)', 'fireemblemengage', 'USA', 1)`,
+        `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region)
+         VALUES (26, 'Fire Emblem Engage (USA)', 'fireemblemengage', 'USA')`,
       ).run();
 
       const webPushSpy = vi
@@ -11809,10 +11816,10 @@ describe('Worker API Logic', () => {
   describe('Scheduled PlayStation verification crons (PS5DB & SerialStation)', () => {
     it('syncWorkerPs5Db is SHA-256 hash-gated, upgrades lower-tier retail rows, links PS5 releases, and marks dirty flags', async () => {
       db.exec(`
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, publisher, source, is_verified_physical)
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, publisher, source)
         VALUES
-          (8001, 35, 'Returnal', 'returnal', 'USA', NULL, 'retail_catalog', 1),
-          (8002, 35, 'Astro Bot', 'astrobot', 'USA', NULL, 'dat', 1);
+          (8001, 35, 'Returnal', 'returnal', 'USA', NULL, 'retail_catalog'),
+          (8002, 35, 'Astro Bot', 'astrobot', 'USA', NULL, 'dat');
         INSERT INTO games (stable_id, id, title, platform_id)
         VALUES
           (8101, '8101', 'Returnal', 35),
@@ -11906,10 +11913,10 @@ describe('Worker API Logic', () => {
 
     it('syncWorkerSerialStation advances cursor across 2 pages, fails soft without advancing cursor, respects 2h cooldown, enforces hierarchy, and marks catalog_chunks_dirty only when linked rows change', async () => {
       db.exec(`
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical)
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source)
         VALUES
-          (8201, 34, 'Bloodborne', 'blodborne', 'USA', 'dat', 1),
-          (8202, 35, 'Stellar Blade', 'stellarblade', 'USA', 'ps5db', 1);
+          (8201, 34, 'Bloodborne', 'blodborne', 'USA', 'dat'),
+          (8202, 35, 'Stellar Blade', 'stellarblade', 'USA', 'ps5db');
         INSERT INTO games (stable_id, id, title, platform_id)
         VALUES
           (8301, '8301', 'Gravity Rush Remastered', 34);
@@ -12877,11 +12884,11 @@ describe('Worker API Logic', () => {
 
       db.exec(`
         INSERT OR IGNORE INTO platforms (id, name, display_name, igdb_id) VALUES (26, 'switch', 'Nintendo Switch', 130);
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, is_verified_physical, source) VALUES
-          (100, 26, 'Telemetry Cursor Row', 'telemetrycursorrow', 'USA', 1, 'dat'),
-          (500, 26, 'Taito CE Bundle', 'taitocebundle', 'USA', 1, 'retail_catalog'),
-          (501, 26, 'Real Game - Nintendo Switch', 'realgamenintendoswitch', 'USA', 1, 'retail_catalog'),
-          (5010, 26, 'Unlinked Storefront Junk', 'unlinkedstorefrontjunk', 'USA', 1, 'retail_catalog');
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source) VALUES
+          (100, 26, 'Telemetry Cursor Row', 'telemetrycursorrow', 'USA', 'dat'),
+          (500, 26, 'Taito CE Bundle', 'taitocebundle', 'USA', 'retail_catalog'),
+          (501, 26, 'Real Game - Nintendo Switch', 'realgamenintendoswitch', 'USA', 'retail_catalog'),
+          (5010, 26, 'Unlinked Storefront Junk', 'unlinkedstorefrontjunk', 'USA', 'retail_catalog');
         INSERT INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '100');
       `);
 
@@ -12952,8 +12959,8 @@ describe('Worker API Logic', () => {
 
       // Paid tier runs canonical_tailer on additional cron slot hours (e.g. 05 UTC) when rows are pending
       db.exec(`
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, is_verified_physical, source) VALUES
-          (5020, 26, 'Second Tailer Game (USA)', 'secondtailergame', 'USA', 1, 'dat');
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source) VALUES
+          (5020, 26, 'Second Tailer Game (USA)', 'secondtailergame', 'USA', 'dat');
       `);
       const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
       vi.stubGlobal(
@@ -13260,7 +13267,7 @@ describe('Worker API Logic', () => {
         classifyIgdbVersionParentEdition(
           {
             id: 999111,
-            name: 'Sonic Mania: Complete Edition [nscollectors_ciab]',
+            name: 'Sonic Mania: Complete Edition [Code in a Box]',
             game_type: 9,
             first_release_date: 1534291200,
             version_parent: {
@@ -13444,8 +13451,8 @@ describe('Worker API Logic', () => {
           ('boutique_seed_completed', '1'),
           ('boutique_store_seeded:Strictly Limited Games', '1'),
           ('watched_series_discovery_cursor', '0');
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, is_verified_physical, source) VALUES
-          (81001, 26, 'Bloodstained: Ritual of the Night - Complete Edition', '${normalizeTitleForMatching('Bloodstained: Ritual of the Night - Complete Edition')}', 'USA', 1, 'dat');
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source) VALUES
+          (81001, 26, 'Bloodstained: Ritual of the Night - Complete Edition', '${normalizeTitleForMatching('Bloodstained: Ritual of the Night - Complete Edition')}', 'USA', 'dat');
         INSERT INTO games (stable_id, id, title, platform_id, region, igdb_id, canonical_series) VALUES
           (9001, '9001', 'Overlord', 26, 'USA', 366896, 'Overlord'),
           (9002, '9002', 'Overlord: Dagdan Collection', 26, 'USA', 407117, 'Overlord'),
@@ -13771,14 +13778,14 @@ describe('Worker API Logic', () => {
           ('9202-1', 9202, 'USA'),
           ('9203-1', 9203, 'USA'),
           ('9204-1', 9204, 'USA');
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical) VALUES
-          (9501, 26, 'Overcooked: Gourmet Edition', '${normalizeTitleForMatching('Overcooked: Gourmet Edition')}', 'USA', 'nscollectors', 1),
-          (9502, 26, 'Slime Rancher', '${normalizeTitleForMatching('Slime Rancher')}', 'USA', 'nscollectors', 1);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source) VALUES
+          (9501, 26, 'Overcooked: Gourmet Edition', '${normalizeTitleForMatching('Overcooked: Gourmet Edition')}', 'USA', 'nscollectors'),
+          (9502, 26, 'Slime Rancher', '${normalizeTitleForMatching('Slime Rancher')}', 'USA', 'nscollectors');
       `);
 
       const initialExisting = db
         .prepare(
-          'SELECT id, platform_id, raw_title, normalized_title, region, variants, serial_code, barcode, publisher, source, is_verified_physical FROM canonical_releases WHERE platform_id = 26',
+          'SELECT id, platform_id, raw_title, normalized_title, region, variants, serial_code, barcode, publisher, source FROM canonical_releases WHERE platform_id = 26',
         )
         .all() as WorkerCanonicalMergeRow[];
 
@@ -13799,7 +13806,6 @@ describe('Worker API Logic', () => {
             barcode: null,
             publisher: 'Team17',
             source: 'nscollectors',
-            is_verified_physical: 1,
           },
           {
             platform_id: 26,
@@ -13813,7 +13819,6 @@ describe('Worker API Logic', () => {
             barcode: null,
             publisher: 'Monomi Park',
             source: 'nscollectors',
-            is_verified_physical: 1,
           },
         ],
         initialExisting,
@@ -13960,8 +13965,8 @@ describe('Worker API Logic', () => {
         INSERT INTO games (stable_id, id, title, platform_id, igdb_id, bundle_parent_id) VALUES
           (9459, '9459', 'Star Harbor Box Set', 26, NULL, NULL),
           (9461, '9461', 'Star Harbor - Bonus Disc', 26, 88001, 9459);
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_crc, is_verified_physical) VALUES
-          (9910, 26, 'Star Harbor (USA)', '${normalizeTitleForMatching('Star Harbor')}', 'USA', 'ABC12345', 1);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_crc) VALUES
+          (9910, 26, 'Star Harbor (USA)', '${normalizeTitleForMatching('Star Harbor')}', 'USA', 'ABC12345');
         INSERT INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '9909');
       `);
 
@@ -14048,8 +14053,8 @@ describe('Worker API Logic', () => {
           WHERE igdb_id IS NOT NULL AND bundle_parent_id IS NULL;
         INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored)
         VALUES (1, 'series', 'Crystal Vale', 2, 'home', 0);
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_crc, is_verified_physical) VALUES
-          (9920, 26, 'Crystal Vale (Europe)', '${normalizeTitleForMatching('Crystal Vale')}', 'Europe', 'EF012345', 1);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_crc) VALUES
+          (9920, 26, 'Crystal Vale (Europe)', '${normalizeTitleForMatching('Crystal Vale')}', 'Europe', 'EF012345');
       `);
 
       let raceTriggered = false;
@@ -14159,10 +14164,10 @@ describe('Worker API Logic', () => {
           (2809, '2809', 'Darksiders: Warmastered Edition', 34, 25081, 'Darksiders', 'Darksiders'),
           (2847, '2847', 'Doom: The Classics Collection', 34, 144510, 'Doom', 'Doom');
 
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_name, rom_crc, serial_code, source, is_verified_physical) VALUES
-          (725078, 34, 'Darksiders II - Deathinitive Edition', 'darksidersiideathinitive', 'USA', NULL, 'Darksiders II - Deathinitive Edition (USA) (En,Fr,Es).iso', '4c06cb69', 'CUSA-02420', 'dat', 1),
-          (725162, 34, 'Darksiders - Warmastered Edition', 'darksiderswarmastered', 'USA', NULL, 'Darksiders - Warmastered Edition (USA).iso', 'bdaaf829', 'CUSA-05347', 'dat', 1),
-          (726702, 34, 'Doom - The Classics Collection', 'doomclassicscollection', 'USA', NULL, 'Doom - The Classics Collection (USA) (En,Ja,Fr,De,Es,It) (v01.00).iso', 'eb629249', 'CUSA-28429', 'dat', 1);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_name, rom_crc, serial_code, source) VALUES
+          (725078, 34, 'Darksiders II - Deathinitive Edition', 'darksidersiideathinitive', 'USA', NULL, 'Darksiders II - Deathinitive Edition (USA) (En,Fr,Es).iso', '4c06cb69', 'CUSA-02420', 'dat'),
+          (725162, 34, 'Darksiders - Warmastered Edition', 'darksiderswarmastered', 'USA', NULL, 'Darksiders - Warmastered Edition (USA).iso', 'bdaaf829', 'CUSA-05347', 'dat'),
+          (726702, 34, 'Doom - The Classics Collection', 'doomclassicscollection', 'USA', NULL, 'Doom - The Classics Collection (USA) (En,Ja,Fr,De,Es,It) (v01.00).iso', 'eb629249', 'CUSA-28429', 'dat');
 
         INSERT INTO game_releases (id, game_id, region, variants, rom_name, rom_crc, serial_code, canonical_release_id, verified_source) VALUES
           ('2808-1', 2808, 'USA', NULL, 'Darksiders II - Deathinitive Edition (USA) (En,Fr,Es).iso', '4c06cb69', 'CUSA-02420', 725078, 'dat'),
@@ -14184,7 +14189,7 @@ describe('Worker API Logic', () => {
         .prepare(
           `SELECT id, platform_id, raw_title, normalized_title, region, variants,
                   also_released_as, packin_host_normalized_title, rom_name, rom_crc,
-                  serial_code, barcode, publisher, source, is_verified_physical
+                  serial_code, barcode, publisher, source
            FROM canonical_releases WHERE platform_id = 34`,
         )
         .all() as WorkerCanonicalMergeRow[];
@@ -14203,7 +14208,6 @@ describe('Worker API Logic', () => {
             rom_crc: null,
             serial_code: 'CUSA-05347',
             source: 'dat',
-            is_verified_physical: 1,
           },
           // Distinct v02.00 Redump release MUST preserve rom_name & rom_crc on INSERT
           {
@@ -14216,7 +14220,6 @@ describe('Worker API Logic', () => {
             rom_crc: 'f41c8bae',
             serial_code: 'CUSA-28429',
             source: 'dat',
-            is_verified_physical: 1,
           },
         ],
         initialExisting,
@@ -14251,11 +14254,11 @@ describe('Worker API Logic', () => {
       // 2) Seed null-CRC DAT rows for Darksiders #2808/#2809 and Doom v01.00 + distinct Doom v02.00 past cursor
       db.exec(`
         DELETE FROM canonical_releases WHERE platform_id = 34 AND rom_crc = 'f41c8bae';
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_name, rom_crc, serial_code, source, is_verified_physical) VALUES
-          (1216347, 34, 'Darksiders - Warmastered Edition', 'darksiderswarmastered', 'USA', 'Warmastered Edition', NULL, NULL, 'CUSA-05347', 'dat', 1),
-          (1216349, 34, 'Darksiders II - Deathinitive Edition', 'darksidersiideathinitive', 'USA', 'Deathinitive Edition', NULL, NULL, 'CUSA-02420', 'dat', 1),
-          (1216499, 34, 'Doom - The Classics Collection', 'doomclassicscollection', 'USA', 'v01.00', NULL, NULL, 'CUSA-28429', 'dat', 1),
-          (1216500, 34, 'Doom - The Classics Collection', 'doomclassicscollection', 'USA', 'v02.00', 'Doom - The Classics Collection (USA) (v02.00).iso', 'f41c8bae', 'CUSA-28429', 'dat', 1);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_name, rom_crc, serial_code, source) VALUES
+          (1216347, 34, 'Darksiders - Warmastered Edition', 'darksiderswarmastered', 'USA', 'Warmastered Edition', NULL, NULL, 'CUSA-05347', 'dat'),
+          (1216349, 34, 'Darksiders II - Deathinitive Edition', 'darksidersiideathinitive', 'USA', 'Deathinitive Edition', NULL, NULL, 'CUSA-02420', 'dat'),
+          (1216499, 34, 'Doom - The Classics Collection', 'doomclassicscollection', 'USA', 'v01.00', NULL, NULL, 'CUSA-28429', 'dat'),
+          (1216500, 34, 'Doom - The Classics Collection', 'doomclassicscollection', 'USA', 'v02.00', 'Doom - The Classics Collection (USA) (v02.00).iso', 'f41c8bae', 'CUSA-28429', 'dat');
       `);
 
       const webPushSpy = vi
@@ -14318,10 +14321,10 @@ describe('Worker API Logic', () => {
     it('mergeDuplicateGameIntoTarget collapses identical-CRC and Switch product+Rev releases, preserves status 4 parts, and composes distinct-media editions', async () => {
       db.exec(`
         INSERT OR IGNORE INTO platforms (id, name, display_name, igdb_id) VALUES (26, 'switch', 'Nintendo Switch', 130);
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_crc, serial_code, source, is_verified_physical) VALUES
-          (9701, 26, 'Monster Hunter Rise', 'monsterhunterrise', 'USA', 'Rev 000', 'ABCD1111', 'LA-H-AXSEB-USA', 'dat', 1),
-          (9702, 26, 'Monster Hunter Rise - Deluxe Edition', 'monsterhunterrisedeluxe', 'USA', NULL, NULL, NULL, 'retail_catalog', 1),
-          (9703, 26, 'Monster Hunter Rise - Sunbreak', 'monsterhunterrisesunbreak', 'USA', 'Rev 001', 'EFGH2222', 'LA-H-AXSEC-USA', 'dat', 1);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_crc, serial_code, source) VALUES
+          (9701, 26, 'Monster Hunter Rise', 'monsterhunterrise', 'USA', 'Rev 000', 'ABCD1111', 'LA-H-AXSEB-USA', 'dat'),
+          (9702, 26, 'Monster Hunter Rise - Deluxe Edition', 'monsterhunterrisedeluxe', 'USA', NULL, NULL, NULL, 'retail_catalog'),
+          (9703, 26, 'Monster Hunter Rise - Sunbreak', 'monsterhunterrisesunbreak', 'USA', 'Rev 001', 'EFGH2222', 'LA-H-AXSEC-USA', 'dat');
         INSERT INTO games (stable_id, id, title, platform_id, igdb_id) VALUES
           (9710, '9710', 'Monster Hunter Rise', 26, 55001),
           (9711, '9711', 'Monster Hunter Rise: Deluxe Edition', 26, NULL);
@@ -14447,9 +14450,9 @@ describe('Worker API Logic', () => {
 
     it('upgrades coarse Switch Seeking rows in place during syncWorkerSwitchRevisions and syncWorkerBroadCatalogPopulation without creating duplicates', async () => {
       db.exec(`
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical) VALUES
-          (9801, 26, 'Paper Trail', 'papertrail', 'USA', 'nscollectors', 1),
-          (9802, 26, 'Golf Story', 'golfstory', 'USA', 'retail_catalog', 1);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source) VALUES
+          (9801, 26, 'Paper Trail', 'papertrail', 'USA', 'nscollectors'),
+          (9802, 26, 'Golf Story', 'golfstory', 'USA', 'retail_catalog');
         INSERT INTO games (stable_id, id, title, platform_id) VALUES
           (9810, '9810', 'Paper Trail', 26),
           (9811, '9811', 'Golf Story', 26);
@@ -14495,8 +14498,8 @@ describe('Worker API Logic', () => {
 
         // Now add a DAT canonical row for Golf Story past the cursor and run broad catalog sync
         db.exec(`
-          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source, is_verified_physical) VALUES
-            (19803, 26, 'Golf Story (USA)', 'golfstory', 'USA', 'Golf Story (USA).nsp', 'C0FFEE11', 'dat', 1);
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source) VALUES
+            (19803, 26, 'Golf Story (USA)', 'golfstory', 'USA', 'Golf Story (USA).nsp', 'C0FFEE11', 'dat');
           INSERT OR REPLACE INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '19802');
         `);
         await syncWorkerBroadCatalogPopulation(mockEnv);
@@ -14521,10 +14524,10 @@ describe('Worker API Logic', () => {
     it('syncWorkerWatchedSeriesDiscovery skips duplicate edition ingestion when canonical release is already claimed and sets regional image_url from game_localizations', async () => {
       db.exec(`
         UPDATE platforms SET igdb_id = 130, launch_date = '2017-03-03' WHERE id = 26;
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical) VALUES
-          (9901, 26, 'Xenoblade Chronicles 3: Expansion Pass', 'xenobladechronicles3expansionpass', 'USA', 'nscollectors', 1),
-          (9902, 26, 'Xenoblade Chronicles X', 'xenobladechroniclesx', 'USA', 'dat', 1),
-          (9903, 26, 'Xenoblade Chronicles X', 'xenobladechroniclesx', 'Japan', 'dat', 1);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source) VALUES
+          (9901, 26, 'Xenoblade Chronicles 3: Expansion Pass', 'xenobladechronicles3expansionpass', 'USA', 'nscollectors'),
+          (9902, 26, 'Xenoblade Chronicles X', 'xenobladechroniclesx', 'USA', 'dat'),
+          (9903, 26, 'Xenoblade Chronicles X', 'xenobladechroniclesx', 'Japan', 'dat');
         INSERT INTO games (stable_id, id, title, platform_id, igdb_id) VALUES
           (9910, '9910', 'Xenoblade Chronicles 3: Expansion Pass', 26, 200100);
         INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source) VALUES
@@ -14628,9 +14631,9 @@ describe('Worker API Logic', () => {
 
     it('syncWorkerNsCollectors collapses graduating upcoming duplicates cleanly when master canonical_release_id is already held', async () => {
       db.exec(`
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical) VALUES
-          (9601, 26, 'Hollow Knight: Silksong', 'hollowknightsilksong', 'USA', 'nscollectors_upcoming', 1),
-          (9602, 26, 'Hollow Knight: Silksong', 'hollowknightsilksong', 'USA', 'nscollectors', 1);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source) VALUES
+          (9601, 26, 'Hollow Knight: Silksong', 'hollowknightsilksong', 'USA', 'nscollectors_upcoming'),
+          (9602, 26, 'Hollow Knight: Silksong', 'hollowknightsilksong', 'USA', 'nscollectors');
         INSERT INTO games (stable_id, id, title, platform_id, region) VALUES
           (9610, '9610', 'Hollow Knight: Silksong', 26, 'USA');
         INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source) VALUES
@@ -14877,11 +14880,11 @@ describe('Worker API Logic', () => {
       }
     });
 
-    it('mergeDuplicateGameIntoTarget and applyWorkerCanonicalHierarchyMerge handle cross-region identical CRCs and unverified same-CRC renames cleanly', async () => {
+    it('mergeDuplicateGameIntoTarget and applyWorkerCanonicalHierarchyMerge handle cross-region identical CRCs and lower-priority same-CRC renames cleanly', async () => {
       db.exec(`
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source, is_verified_physical) VALUES
-          (9630, 34, 'Old Dat Title', 'olddattitle', 'USA', 'Old Dat Title (USA).iso', 'FACE1234', 'dat', 0),
-          (9635, 34, 'Cross Region CRC Game (USA)', 'crossregioncrcgame', 'USA', 'Cross Region.iso', 'CAFE5678', 'dat', 1);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source) VALUES
+          (9630, 34, 'Old Retail Title', 'oldretailtitle', 'USA', NULL, 'FACE1234', 'retail_catalog'),
+          (9635, 34, 'Cross Region CRC Game (USA)', 'crossregioncrcgame', 'USA', 'Cross Region.iso', 'CAFE5678', 'dat');
         INSERT INTO games (stable_id, id, title, platform_id, igdb_id) VALUES
           (9631, '9631', 'Cross Region CRC Game', 34, 888001),
           (9632, '9632', 'Cross Region CRC Game Stub', 34, NULL);
@@ -14928,7 +14931,6 @@ describe('Worker API Logic', () => {
             barcode: null,
             publisher: 'NewPub',
             source: 'dat',
-            is_verified_physical: 1,
           },
         ],
         canonExisting,
@@ -14943,17 +14945,17 @@ describe('Worker API Logic', () => {
       expect(
         db
           .prepare(
-            `SELECT raw_title, region, is_verified_physical FROM canonical_releases WHERE id = 9630`,
+            `SELECT raw_title, region, source FROM canonical_releases WHERE id = 9630`,
           )
           .get(),
       ).toEqual({
         raw_title: 'Renamed Completely Different Title',
         region: 'USA, Europe',
-        is_verified_physical: 1,
+        source: 'dat',
       });
     });
 
-    it('syncWorkerDats supports No-Intro Libretro fallback, isPlatformMatch rejection, MAME Neo Geo AES, and 3-target retro rotation', async () => {
+    it('syncWorkerDats supports Spludlow No-Intro XMLs (with xmlns:xsi root attributes), isPlatformMatch rejection, MAME Neo Geo AES, and 3-target retro rotation', async () => {
       db.exec(`
         INSERT OR IGNORE INTO platforms (id, name, display_name) VALUES
           (19, 'gba', 'Game Boy Advance'),
@@ -14966,16 +14968,17 @@ describe('Worker API Logic', () => {
           ('aes-rel-1', 9711, 'USA, Japan');
       `);
 
-      const gbaDat = `clrmamepro (
-  name "Nintendo - Game Boy Advance"
-  description "Nintendo - Game Boy Advance"
-)
-
-game (
-  name "Metroid Fusion (USA)"
-  description "Metroid Fusion (USA)"
-  rom ( name "Metroid Fusion (USA).gba" size 8388608 crc d50041da )
-)`;
+      const gbaDat = `<?xml version="1.0"?>
+<datafile xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="https://datomatic.no-intro.org/stuff https://datomatic.no-intro.org/stuff/schema_nointro_datfile_v4.xsd">
+  <header>
+    <name>Nintendo - Game Boy Advance</name>
+    <description>Nintendo - Game Boy Advance</description>
+  </header>
+  <game name="Metroid Fusion (USA)">
+    <description>Metroid Fusion (USA)</description>
+    <rom name="Metroid Fusion (USA).gba" size="8388608" crc="d50041da"/>
+  </game>
+</datafile>`;
       const gbcWrongHeaderDat = `<?xml version="1.0"?>
 <datafile>
   <header><name>Nintendo - Game Boy Color</name></header>
@@ -14998,22 +15001,19 @@ game (
         .spyOn(globalThis, 'fetch')
         .mockImplementation(async (input, init) => {
           const url = String(input);
-          if (url.includes('spludlow.co.uk')) {
-            return new Response('Service Unavailable', { status: 503 });
-          }
           if (
-            url.includes('libretro-database') &&
-            url.includes('Game%20Boy%20Advance')
+            url.includes('data.spludlow.co.uk') &&
+            url.includes('Game%20Boy%20Advance.xml')
           ) {
             if (init?.method === 'HEAD') {
               return new Response(null, {
                 status: 200,
-                headers: { ETag: '"libretro-gba-v1"' },
+                headers: { ETag: '"spludlow-gba-v1"' },
               });
             }
             return new Response(serveWrongHeader ? gbcWrongHeaderDat : gbaDat, {
               status: 200,
-              headers: { ETag: '"libretro-gba-v1"' },
+              headers: { ETag: '"spludlow-gba-v1"' },
             });
           }
           if (url.includes('hash/neogeo.xml')) {
@@ -15027,6 +15027,24 @@ game (
               status: 200,
               headers: { ETag: '"mame-aes-v1"' },
             });
+          }
+          if (url.includes('redump.info/datfile/')) {
+            const slug = url.split('/').pop() || '3DO';
+            const headerMap: Record<string, string> = {
+              '3DO': 'Panasonic - 3DO Interactive Multiplayer',
+              PSX: 'Sony - PlayStation',
+              AJCD: 'Atari - Jaguar CD',
+            };
+            if (init?.method === 'HEAD') {
+              return new Response(null, {
+                status: 200,
+                headers: { ETag: `"redump-${slug}-v1"` },
+              });
+            }
+            return new Response(
+              `<?xml version="1.0"?><datafile><header><name>${headerMap[slug] || slug}</name></header><game name="Retro Sample ${slug} (USA)"><rom name="Retro Sample ${slug} (USA).bin" size="1024" crc="aa112233"/></game></datafile>`,
+              { status: 200, headers: { ETag: `"redump-${slug}-v1"` } },
+            );
           }
           return new Response('Not Found', { status: 404 });
         });
@@ -15148,11 +15166,11 @@ game (
     it('applyWorkerCanonicalHierarchyMerge atomically re-queues unlinked upgraded rows above catalog_seed_cursor while preserving linked IDs', async () => {
       db.exec(`
         INSERT INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '5000');
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical) VALUES
-          (100, 34, 'Unverified Behind Cursor Alpha', 'unverifiedbehindcursoralpha', 'USA', 'dat', 0),
-          (101, 34, 'Retail Behind Cursor Beta', 'retailbehindcursorbeta', 'USA', 'retail_catalog', 1),
-          (102, 34, 'Linked Behind Cursor Gamma', 'linkedbehindcursorgamma', 'USA', 'retail_catalog', 1),
-          (5000, 34, 'Cursor Watermark Game', 'cursorwatermarkgame', 'USA', 'dat', 1);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source) VALUES
+          (100, 34, 'Lgn Behind Cursor Alpha', 'lgnbehindcursoralpha', 'USA', 'lgn'),
+          (101, 34, 'Retail Behind Cursor Beta', 'retailbehindcursorbeta', 'USA', 'retail_catalog'),
+          (102, 34, 'Linked Behind Cursor Gamma', 'linkedbehindcursorgamma', 'USA', 'retail_catalog'),
+          (5000, 34, 'Cursor Watermark Game', 'cursorwatermarkgame', 'USA', 'dat');
         INSERT INTO games (stable_id, id, title, platform_id) VALUES
           (9701, '9701', 'Linked Behind Cursor Gamma', 34);
         INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source) VALUES
@@ -15168,17 +15186,16 @@ game (
         [
           {
             platform_id: 34,
-            raw_title: 'Unverified Behind Cursor Alpha',
-            normalized_title: 'unverifiedbehindcursoralpha',
+            raw_title: 'Lgn Behind Cursor Alpha',
+            normalized_title: 'lgnbehindcursoralpha',
             region: 'USA',
             variants: null,
-            rom_name: 'Unverified Behind Cursor Alpha (USA).iso',
+            rom_name: 'Lgn Behind Cursor Alpha (USA).iso',
             rom_crc: '1111aaaa',
             serial_code: null,
             barcode: null,
             publisher: null,
             source: 'dat',
-            is_verified_physical: 1,
           },
           {
             platform_id: 34,
@@ -15192,7 +15209,6 @@ game (
             barcode: null,
             publisher: null,
             source: 'dat',
-            is_verified_physical: 1,
           },
           {
             platform_id: 34,
@@ -15206,7 +15222,6 @@ game (
             barcode: null,
             publisher: null,
             source: 'dat',
-            is_verified_physical: 1,
           },
         ],
         existingRows,
@@ -15226,27 +15241,24 @@ game (
 
       const alphaRow = db
         .prepare(
-          `SELECT id, source, is_verified_physical, rom_crc FROM canonical_releases WHERE normalized_title = 'unverifiedbehindcursoralpha'`,
+          `SELECT id, source, rom_crc FROM canonical_releases WHERE normalized_title = 'lgnbehindcursoralpha'`,
         )
         .get() as {
         id: number;
         source: string;
-        is_verified_physical: number;
         rom_crc: string;
       };
       expect(alphaRow.id).toBeGreaterThan(5000);
       expect(alphaRow.source).toBe('dat');
-      expect(alphaRow.is_verified_physical).toBe(1);
       expect(alphaRow.rom_crc).toBe('1111aaaa');
 
       const betaRow = db
         .prepare(
-          `SELECT id, source, is_verified_physical, rom_crc FROM canonical_releases WHERE normalized_title = 'retailbehindcursorbeta'`,
+          `SELECT id, source, rom_crc FROM canonical_releases WHERE normalized_title = 'retailbehindcursorbeta'`,
         )
         .get() as {
         id: number;
         source: string;
-        is_verified_physical: number;
         rom_crc: string;
       };
       expect(betaRow.id).toBeGreaterThan(5000);
@@ -15271,6 +15283,710 @@ game (
         canonical_release_id: 102,
         verified_source: 'dat',
       });
+    });
+
+    it('syncWorkerBoutiquePreOrders holds hash on IGDB 500/cap and never writes hardware boutique_announced keys', async () => {
+      db.exec(
+        `UPDATE platforms SET igdb_id = 130, launch_date = '2017-03-03' WHERE id = 26;`,
+      );
+      const igdbEnv = {
+        ...mockEnv,
+        TWITCH_CLIENT_ID: mockEnv.TWITCH_CLIENT_ID || 'test-client-id',
+        TWITCH_CLIENT_SECRET:
+          mockEnv.TWITCH_CLIENT_SECRET || 'test-client-secret',
+      };
+      const publishedAt = new Date().toISOString();
+      const lrgProducts = [
+        ...Array.from({ length: 11 }, (_, idx) => {
+          const num = String(idx + 1).padStart(2, '0');
+          return {
+            id: 7100 + idx,
+            title: `Boutique Cap Game ${num} [Nintendo Switch]`,
+            handle: `boutique-cap-game-${num}-switch`,
+            tags: ['pre-order', 'Nintendo Switch'],
+            published_at: publishedAt,
+            variants: [
+              { title: 'Standard Edition', price: '49.99', available: true },
+            ],
+          };
+        }),
+        {
+          id: 7199,
+          title: '8BitDo Wireless Controller [Nintendo Switch]',
+          handle: '8bitdo-wireless-controller-switch',
+          tags: ['pre-order', 'Nintendo Switch'],
+          published_at: publishedAt,
+          variants: [
+            { title: 'Default Title', price: '49.99', available: true },
+          ],
+        },
+      ];
+
+      let igdbShouldFail = true;
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(
+          async (input: string | URL | Request, init?: RequestInit) => {
+            const urlStr =
+              typeof input === 'string'
+                ? input
+                : input instanceof URL
+                  ? input.toString()
+                  : input.url;
+            if (
+              urlStr.includes(
+                'limitedrungames.com/collections/all/products.json',
+              )
+            ) {
+              return Response.json({ products: lrgProducts });
+            }
+            if (urlStr.includes('limitedgamenews.com')) {
+              return Response.json([]);
+            }
+            if (urlStr.includes('/products.json')) {
+              return Response.json({ products: [] });
+            }
+            if (urlStr.includes('id.twitch.tv/oauth2/token')) {
+              return Response.json({ access_token: 'tok', expires_in: 3600 });
+            }
+            if (urlStr.includes('api.igdb.com/v4/multiquery')) {
+              if (igdbShouldFail) {
+                return new Response('upstream error', { status: 500 });
+              }
+              const bodyText = typeof init?.body === 'string' ? init.body : '';
+              const allIgdbCandidates = Array.from({ length: 11 }, (_, idx) => {
+                const num = String(idx + 1).padStart(2, '0');
+                return {
+                  id: 97100 + idx,
+                  name: `Boutique Cap Game ${num}`,
+                  url: `https://www.igdb.com/games/boutique-cap-game-${num}`,
+                  platforms: [130],
+                  first_release_date: 1700000000,
+                };
+              });
+              const queryNames = Array.from(
+                bodyText.matchAll(/query games "(q\d+)"/g),
+              ).map((m) => m[1]);
+              return Response.json(
+                queryNames.map((name) => ({ name, result: allIgdbCandidates })),
+              );
+            }
+            if (urlStr.includes('api.igdb.com/v4/games')) {
+              if (igdbShouldFail) {
+                return new Response('upstream error', { status: 500 });
+              }
+              return Response.json([]);
+            }
+            return Response.json([]);
+          },
+        );
+
+      try {
+        await syncWorkerBoutiquePreOrders(igdbEnv);
+        expect(
+          db
+            .prepare(
+              `SELECT value FROM sync_state WHERE key = 'boutique_feed_hash'`,
+            )
+            .get(),
+        ).toBeUndefined();
+        expect(
+          db
+            .prepare(
+              `SELECT key FROM sync_state WHERE key LIKE 'boutique_announced:%8bitdo%'`,
+            )
+            .all(),
+        ).toEqual([]);
+        expect(
+          db
+            .prepare(`SELECT stable_id FROM games WHERE title LIKE '%8BitDo%'`)
+            .all(),
+        ).toEqual([]);
+
+        igdbShouldFail = false;
+        const cappedRun = await syncWorkerBoutiquePreOrders(igdbEnv);
+        expect(cappedRun.ingestedCount).toBe(10);
+        expect(
+          db
+            .prepare(
+              `SELECT value FROM sync_state WHERE key = 'boutique_feed_hash'`,
+            )
+            .get(),
+        ).toBeUndefined();
+
+        const drainedRun = await syncWorkerBoutiquePreOrders(igdbEnv);
+        expect(drainedRun.ingestedCount).toBe(1);
+        expect(
+          db
+            .prepare(
+              `SELECT value FROM sync_state WHERE key = 'boutique_feed_hash'`,
+            )
+            .get(),
+        ).toBeDefined();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('syncWorkerRetailPreOrders holds hash on IGDB 500 and materializes special editions onto existing verified base games', async () => {
+      db.exec(`
+        UPDATE platforms SET igdb_id = 130, launch_date = '2017-03-03' WHERE id = 26;
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id)
+        VALUES (9951, '9951', 'Sea of Stars', 26, 123456);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source)
+        VALUES (5951, 26, 'Sea of Stars (USA)', '${normalizeTitleForMatching('Sea of Stars')}', 'USA', 'dat');
+        INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source)
+        VALUES ('9951-1', 9951, 'USA', 5951, 'dat');
+      `);
+      const igdbEnv = {
+        ...mockEnv,
+        TWITCH_CLIENT_ID: mockEnv.TWITCH_CLIENT_ID || 'test-client-id',
+        TWITCH_CLIENT_SECRET:
+          mockEnv.TWITCH_CLIENT_SECRET || 'test-client-secret',
+      };
+      const vgpPreOrders = [
+        {
+          id: 99510,
+          title: 'Sea of Stars Deluxe Edition - Nintendo Switch',
+          handle: 'sea-of-stars-deluxe-switch',
+          product_type: 'Switch Games',
+          tags: ['pre-order'],
+          variants: [
+            { title: 'Default Title', price: '59.99', available: true },
+          ],
+        },
+        {
+          id: 99511,
+          title: 'Mystery Galaxy Quest - Nintendo Switch',
+          handle: 'mystery-galaxy-quest-switch',
+          product_type: 'Switch Games',
+          tags: ['pre-order'],
+          variants: [
+            { title: 'Default Title', price: '49.99', available: true },
+          ],
+        },
+      ];
+
+      let igdbShouldFail = true;
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(
+          async (input: string | URL | Request, init?: RequestInit) => {
+            const urlStr =
+              typeof input === 'string'
+                ? input
+                : input instanceof URL
+                  ? input.toString()
+                  : input.url;
+            if (
+              urlStr.includes(
+                'videogamesplus.ca/collections/pre-orders/products.json',
+              )
+            ) {
+              return Response.json({ products: vgpPreOrders });
+            }
+            if (
+              urlStr.includes('videogamesplus.ca/collections/all/products.json')
+            ) {
+              return Response.json({ products: [] });
+            }
+            if (urlStr.includes('pnpgamesonline.com')) {
+              return Response.json([]);
+            }
+            if (urlStr.includes('id.twitch.tv/oauth2/token')) {
+              return Response.json({ access_token: 'tok', expires_in: 3600 });
+            }
+            if (urlStr.includes('api.igdb.com/v4/multiquery')) {
+              if (igdbShouldFail) {
+                return new Response('upstream error', { status: 500 });
+              }
+              const bodyText = typeof init?.body === 'string' ? init.body : '';
+              const queryNames = Array.from(
+                bodyText.matchAll(/query games "(q\d+)"/g),
+              ).map((m) => m[1]);
+              return Response.json(
+                queryNames.map((name) => ({
+                  name,
+                  result: [
+                    {
+                      id: 123456,
+                      name: 'Sea of Stars',
+                      url: 'https://www.igdb.com/games/sea-of-stars',
+                      platforms: [130],
+                      first_release_date: 1693267200,
+                    },
+                    {
+                      id: 995199,
+                      name: 'Mystery Galaxy Quest',
+                      url: 'https://www.igdb.com/games/mystery-galaxy-quest',
+                      platforms: [130],
+                      first_release_date: 1700000000,
+                    },
+                  ],
+                })),
+              );
+            }
+            if (urlStr.includes('api.igdb.com/v4/games')) {
+              return igdbShouldFail
+                ? new Response('upstream error', { status: 500 })
+                : Response.json([]);
+            }
+            return new Response('', { status: 500 });
+          },
+        );
+
+      try {
+        await syncWorkerRetailPreOrders(igdbEnv);
+        expect(
+          db
+            .prepare(
+              `SELECT value FROM sync_state WHERE key = 'retail_preorders_hash'`,
+            )
+            .get(),
+        ).toBeUndefined();
+
+        igdbShouldFail = false;
+        const okRes = await syncWorkerRetailPreOrders(igdbEnv);
+        expect(okRes.ingestedCount).toBeGreaterThanOrEqual(1);
+        const releasesAfterExisting = db
+          .prepare(
+            `SELECT id, variants, verified_source FROM game_releases WHERE game_id = 9951 ORDER BY id ASC`,
+          )
+          .all() as Array<{
+          id: string;
+          variants: string | null;
+          verified_source: string | null;
+        }>;
+        expect(releasesAfterExisting).toHaveLength(2);
+        expect(releasesAfterExisting[1].variants).toContain('Deluxe Edition');
+        expect(
+          db
+            .prepare(
+              `SELECT value FROM sync_state WHERE key = 'retail_preorders_hash'`,
+            )
+            .get(),
+        ).toBeDefined();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('syncWorkerDats preserves retro cursor on budget cap, advances retro cursor on GET SHA-256 unchanged, and Ps5Db/SerialStation do not advance cursors/hashes on truncation', async () => {
+      const datHeaderBySlug: Record<string, string> = {
+        '3DO': 'Panasonic - 3DO Interactive Multiplayer',
+        PSX: 'Sony - PlayStation',
+        AJCD: 'Atari - Jaguar CD',
+      };
+      const makeXml = (slug: string) =>
+        `<?xml version="1.0"?><datafile><header><name>${datHeaderBySlug[slug] || slug}</name></header>` +
+        Array.from(
+          { length: 4 },
+          (_, i) =>
+            `<game name="${slug} Game ${i + 1} (USA)"><rom name="${slug} Game ${i + 1} (USA).bin" crc="${String(1000 + i).padStart(8, '0')}"/></game>`,
+        ).join('') +
+        `</datafile>`;
+      const ps5Csv = [
+        'Title,Physical Publisher,Game Publisher,Limited Print',
+        ...Array.from(
+          { length: 9005 },
+          (_, i) => `Ps5Db Cap Title ${i + 1},Limited Run Games,Indie Pub,Yes`,
+        ),
+      ].join('\n');
+
+      db.exec(
+        `DELETE FROM sync_state WHERE key LIKE 'dat_sync_meta:%' OR key IN ('worker_dat_retro_cursor', 'ps5db_sync_hash', 'serialstation_cursor_offset', 'serialstation_last_run');`,
+      );
+      for (let i = 1; i <= 80; i++) {
+        const sid = 11000 + i;
+        db.exec(`
+          INSERT INTO games (stable_id, id, title, platform_id) VALUES (${sid}, '${sid}', 'Serial Trunc Game ${i}', 35);
+          INSERT INTO game_releases (id, game_id, region) VALUES ('${sid}-1', ${sid}, 'USA');
+        `);
+      }
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(
+          async (input: string | URL | Request, init?: RequestInit) => {
+            const urlStr =
+              typeof input === 'string'
+                ? input
+                : input instanceof URL
+                  ? input.toString()
+                  : input.url;
+            const method = (init?.method || 'GET').toUpperCase();
+            if (urlStr.includes('redump.info/datfile/')) {
+              const slug = urlStr.split('/').pop() || '3DO';
+              return method === 'HEAD'
+                ? new Response(null, { status: 200 })
+                : new Response(makeXml(slug), { status: 200 });
+            }
+            if (
+              urlStr.includes('1LNoL9HTVyLutj9T_bWNM54qkyrPGV1tSkiTBJAus-cE')
+            ) {
+              return new Response(ps5Csv, { status: 200 });
+            }
+            if (urlStr.includes('api.serialstation.com/v1/releases/')) {
+              const offsetMatch = urlStr.match(/offset=(\d+)/);
+              const offset = offsetMatch ? Number(offsetMatch[1]) : 0;
+              const items = Array.from({ length: 100 }, (_, i) => {
+                const num = offset + i + 1;
+                return {
+                  id: `ss-${num}`,
+                  name:
+                    num <= 80
+                      ? `Serial Trunc Game ${num}`
+                      : `Serial Extra Game ${num}`,
+                  regions: ['US'],
+                  title_id: `PPSA${String(10000 + num).padStart(5, '0')}`,
+                  release_type: 'PHYSICAL',
+                };
+              });
+              return Response.json({ items });
+            }
+            return new Response('', { status: 404 });
+          },
+        );
+
+      try {
+        const cappedRes = await syncWorkerDats(mockEnv, {
+          mode: 'retro',
+          maxWriteBudget: 1,
+        });
+        expect(
+          cappedRes.results.some((r) => r.status === 'budget_capped'),
+        ).toBe(true);
+        expect(
+          (
+            db
+              .prepare(
+                `SELECT value FROM sync_state WHERE key = 'worker_dat_retro_cursor'`,
+              )
+              .get() as { value: string } | undefined
+          )?.value,
+        ).toBe('0');
+        expect(
+          db
+            .prepare(
+              `SELECT value FROM sync_state WHERE key = 'dat_sync_meta:redump:3do'`,
+            )
+            .get(),
+        ).toBeUndefined();
+
+        const run1 = await syncWorkerDats(mockEnv, {
+          mode: 'retro',
+          maxWriteBudget: 5000,
+        });
+        expect(run1.retroCursor).toBe(3);
+        expect(
+          (
+            db
+              .prepare(
+                `SELECT value FROM sync_state WHERE key = 'worker_dat_retro_cursor'`,
+              )
+              .get() as { value: string } | undefined
+          )?.value,
+        ).toBe('3');
+
+        // Reset cursor to 0 with cached SHA-256 meta still present and no ETag/Last-Modified:
+        // GET unchanged SHA-256 hits matchedUnchangedHash and still advances retroCursor.
+        db.exec(
+          `UPDATE sync_state SET value = '0' WHERE key = 'worker_dat_retro_cursor';`,
+        );
+        const run2 = await syncWorkerDats(mockEnv, {
+          mode: 'retro',
+          maxWriteBudget: 5000,
+        });
+        expect(run2.retroCursor).toBe(3);
+        expect(
+          (
+            db
+              .prepare(
+                `SELECT value FROM sync_state WHERE key = 'worker_dat_retro_cursor'`,
+              )
+              .get() as { value: string } | undefined
+          )?.value,
+        ).toBe('3');
+
+        await syncWorkerPs5Db(mockEnv);
+        expect(
+          db
+            .prepare(
+              `SELECT value FROM sync_state WHERE key = 'ps5db_sync_hash'`,
+            )
+            .get(),
+        ).toBeUndefined();
+
+        const ssRes = await syncWorkerSerialStation(mockEnv, { force: true });
+        expect(ssRes.nextOffset).toBe(0);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('syncWorkerSwitchRevisions persists publisher and links World revisions with serial_code while skipping World without serial_code', async () => {
+      db.exec(`
+        INSERT INTO games (stable_id, id, title, platform_id) VALUES
+          (9801, '9801', 'Rune Factory 5', 26),
+          (9802, '9802', 'World No Serial Game', 26);
+      `);
+      const mainCsv = [
+        'Game Name,Rev,Version on Cart,Download Required,Download Size,Region,Cart Code,Comments',
+        '"Rune Factory 5","001","1.0.1","No","0 MB","World","LA-H-WLD01-WLD","Marvelous"',
+        '"World No Serial Game","000","1.0.0","No","0 MB","World","","Mystery Pub"',
+      ].join('\n');
+      const emptyCsv =
+        'Game Name,Rev,Version on Cart,Download Required,Download Size,Region,Cart Code,Comments\n';
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input: string | URL | Request) => {
+          const urlStr =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.toString()
+                : input.url;
+          if (urlStr.includes('gid=0')) {
+            return new Response(mainCsv, { status: 200 });
+          }
+          if (urlStr.includes('docs.google.com/spreadsheets')) {
+            return new Response(emptyCsv, { status: 200 });
+          }
+          return new Response('', { status: 404 });
+        });
+
+      try {
+        await syncWorkerSwitchRevisions(mockEnv);
+        const linkedWorldWithSerial = db
+          .prepare(
+            `SELECT region, serial_code, publisher, verified_source FROM game_releases WHERE game_id = 9801`,
+          )
+          .all() as Array<{
+          region: string | null;
+          serial_code: string | null;
+          publisher: string | null;
+          verified_source: string | null;
+        }>;
+        expect(linkedWorldWithSerial).toHaveLength(1);
+        expect(linkedWorldWithSerial[0]).toMatchObject({
+          serial_code: 'LA-H-WLD01-WLD',
+          publisher: 'Marvelous',
+          verified_source: 'nintendo_revised',
+        });
+
+        const skippedWorldNoSerial = db
+          .prepare(`SELECT id FROM game_releases WHERE game_id = 9802`)
+          .all();
+        expect(skippedWorldNoSerial).toEqual([]);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('syncWorkerRetailBackCatalog fetches slice 0 VGP Xbox One page 1 and advances cursor', async () => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input: string | URL | Request) => {
+          const urlStr =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.toString()
+                : input.url;
+          if (
+            urlStr.includes(
+              'videogamesplus.ca/collections/all-xbox-one/products.json',
+            )
+          ) {
+            return Response.json({
+              products: [
+                {
+                  id: 77701,
+                  title: 'Sunset Overdrive Day One Edition - Xbox One',
+                  handle: 'sunset-overdrive-xbone',
+                  product_type: 'Xbox One Games',
+                  variants: [
+                    {
+                      title: 'Default Title',
+                      price: '19.99',
+                      barcode: '885370804645',
+                      available: true,
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          return new Response('', { status: 500 });
+        });
+
+      try {
+        await syncWorkerRetailBackCatalog(mockEnv);
+        const row = db
+          .prepare(
+            `SELECT platform_id, raw_title, barcode, source FROM canonical_releases WHERE platform_id = 49 AND barcode = '885370804645'`,
+          )
+          .get() as {
+          platform_id: number;
+          raw_title: string;
+          barcode: string;
+          source: string;
+        };
+        expect(row).toEqual({
+          platform_id: 49,
+          raw_title: 'Sunset Overdrive Day One Edition',
+          barcode: '885370804645',
+          source: 'retail_catalog',
+        });
+        const cursorRow = db
+          .prepare(
+            `SELECT value FROM sync_state WHERE key = 'retail_backcatalog_cursor_v1'`,
+          )
+          .get() as { value: string };
+        expect(JSON.parse(cursorRow.value)).toEqual({ sliceIndex: 1, page: 1 });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('syncWorkerBroadCatalogPopulation holds Tier-4 retail_catalog on IGDB 500 without advancing cursor past minSliceId', async () => {
+      db.exec(`
+        UPDATE platforms SET igdb_id = 24, launch_date = '2001-03-21' WHERE id = 19;
+        UPDATE platforms SET igdb_id = 130, launch_date = '2017-03-03' WHERE id = 26;
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source) VALUES
+          (15001, 19, 'Advance Wars (USA)', '${normalizeTitleForMatching('Advance Wars')}', 'USA', 'dat'),
+          (15002, 26, 'Mystery Merch Indie Edition', '${normalizeTitleForMatching('Mystery Merch Indie Edition')}', 'USA', 'retail_catalog');
+        INSERT OR REPLACE INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '15000');
+      `);
+      const igdbEnv = {
+        ...mockEnv,
+        TWITCH_CLIENT_ID: mockEnv.TWITCH_CLIENT_ID || 'test-client-id',
+        TWITCH_CLIENT_SECRET:
+          mockEnv.TWITCH_CLIENT_SECRET || 'test-client-secret',
+      };
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input: string | URL | Request) => {
+          const urlStr =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.toString()
+                : input.url;
+          if (urlStr.includes('id.twitch.tv/oauth2/token')) {
+            return Response.json({ access_token: 'tok', expires_in: 3600 });
+          }
+          if (urlStr.includes('api.igdb.com')) {
+            return new Response('upstream error', { status: 500 });
+          }
+          return Response.json([]);
+        });
+
+      try {
+        await syncWorkerBroadCatalogPopulation(igdbEnv);
+        expect(
+          db
+            .prepare(
+              `SELECT stable_id FROM games WHERE platform_id = 19 AND title LIKE '%Advance Wars%'`,
+            )
+            .all(),
+        ).toHaveLength(1);
+        expect(
+          db
+            .prepare(
+              `SELECT stable_id FROM games WHERE title LIKE '%Mystery Merch%'`,
+            )
+            .all(),
+        ).toEqual([]);
+        const cursorRow = db
+          .prepare(
+            `SELECT value FROM sync_state WHERE key = 'catalog_seed_cursor'`,
+          )
+          .get() as { value: string };
+        expect(cursorRow.value).toBe('15001');
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('worker.scheduled sweeps odd price cache shard 1 when scheduledTime modulo 8 equals 1', async () => {
+      db.exec(
+        `INSERT OR REPLACE INTO sync_state (key, value) VALUES ('worker_plan_tier', 'free');`,
+      );
+      const freshExpiresAt = new Date(Date.now() + 3_600_000).toISOString();
+      await mockEnv.BACKUP_BUCKET!.put(
+        'cache/ebay-prices/shard-1.json',
+        JSON.stringify({
+          updatedAt: new Date().toISOString(),
+          items: {
+            'game:expired': {
+              item_type: 'game',
+              item_id: 'expired',
+              loose_cents: 1000,
+              cib_cents: 1500,
+              new_cents: 2500,
+              loose_sample_size: 1,
+              cib_sample_size: 1,
+              new_sample_size: 1,
+              confidence: 'low',
+              source: 'ebay_browse',
+              fetched_at: '1970-01-01T00:00:00.000Z',
+              expires_at: '1970-01-01T00:00:00.000Z',
+              query_used: 'expired',
+              sample_listings: { loose: [], cib: [], new: [] },
+              last_error: null,
+            },
+            'game:fresh': {
+              item_type: 'game',
+              item_id: 'fresh',
+              loose_cents: 2000,
+              cib_cents: 3000,
+              new_cents: 4500,
+              loose_sample_size: 2,
+              cib_sample_size: 2,
+              new_sample_size: 2,
+              confidence: 'low',
+              source: 'ebay_browse',
+              fetched_at: new Date().toISOString(),
+              expires_at: freshExpiresAt,
+              query_used: 'fresh',
+              sample_listings: { loose: [], cib: [], new: [] },
+              last_error: null,
+            },
+          },
+        }),
+      );
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => Response.json({}));
+      try {
+        const workerDefault = (await import('./worker')).default;
+        await workerDefault.scheduled(
+          {
+            scheduledTime: (360000 * 8 + 1) * 3_600_000,
+            cron: '0 * * * *',
+            noRetry: () => {},
+          } as ScheduledEvent,
+          mockEnv,
+          {
+            waitUntil: () => {},
+            passThroughOnException: () => {},
+          } as unknown as ExecutionContext,
+        );
+        const obj = await mockEnv.BACKUP_BUCKET!.get(
+          'cache/ebay-prices/shard-1.json',
+        );
+        expect(obj).not.toBeNull();
+        const after = JSON.parse(await obj!.text()) as {
+          items: Record<string, unknown>;
+        };
+        expect(Object.keys(after.items)).toEqual(['game:fresh']);
+      } finally {
+        fetchSpy.mockRestore();
+      }
     });
   });
 });

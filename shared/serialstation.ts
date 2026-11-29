@@ -144,6 +144,7 @@ export function mapSerialStationTitleIdToPlatformId(
   _isPsVr?: number | boolean | null,
 ): number | null {
   void _isPsVr;
+  // Safe regex boundary: strips punctuation/dashes from fixed Sony CUSA/PPSA/NPUB title IDs.
   const cleanId = (titleId || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
   const prefix = cleanId.slice(0, 4);
 
@@ -176,6 +177,7 @@ export function mapSerialStationTitleIdToPlatformId(
 }
 
 function inferRegionFromTitleId(titleId: string | null | undefined): string {
+  // Safe regex boundary: normalizes alphanumeric characters before inspecting fixed region byte at index 2 of PlayStation title IDs.
   const cleanId = (titleId || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
   if (cleanId.length < 4) return 'World';
   const regionChar = cleanId[2];
@@ -255,6 +257,7 @@ function cleanTmdbTitle(item: SerialStationTmdbItem): string {
     names.find((n) => n.language === '18' && n.name)?.name ||
     item.name ||
     '';
+  // Safe regex boundary: strips trademark symbols and normalizes whitespace in TMDB/SerialStation release names.
   return english.replace(/[™®©]/g, '').replace(/\s+/g, ' ').trim();
 }
 
@@ -282,6 +285,7 @@ export function parseSerialStationRecords(
 
   for (const rel of releases) {
     if (rel.release_type && rel.release_type !== 'PHYSICAL') continue;
+    // Safe regex boundary: strips trademark symbols and normalizes whitespace on SerialStation release names.
     const rawTitle = (rel.name || '')
       .replace(/[™®©]/g, '')
       .replace(/\s+/g, ' ')
@@ -301,6 +305,7 @@ export function parseSerialStationRecords(
 
     const region = normalizeSerialStationRegions(rel.regions, cleanId);
     const edition = (rel.edition || '').trim();
+    // Safe regex boundary: treats explicit "Original"/"Standard" edition tokens as canonical base variant.
     const variants =
       edition && !/^(original|standard)$/i.test(edition) ? edition : null;
     const barcode = (rel.barcode || '').trim() || null;
@@ -320,7 +325,6 @@ export function parseSerialStationRecords(
       barcode,
       publisher: null,
       source: 'serialstation',
-      is_verified_physical: 1,
     });
   }
 
@@ -356,7 +360,6 @@ export function parseSerialStationRecords(
       barcode: null,
       publisher: null,
       source: 'serialstation',
-      is_verified_physical: 1,
     });
   }
 

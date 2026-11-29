@@ -74,6 +74,7 @@ interface WooStoreProductRaw {
 
 function isHardwareOrAccessoryType(productType?: string | null): boolean {
   if (!productType) return false;
+  // Safe regex boundary: filters Shopify/WooCommerce hardware & accessory `product_type` taxonomy strings.
   return /\b(hardware|consoles?|controllers?|headsets?|accessories)\b/i.test(
     productType,
   );
@@ -137,6 +138,7 @@ async function fetchShopifyCollectionPages(params: {
           const firstVariant = prod.variants?.[0];
           const priceRaw = parseFloat(firstVariant?.price || '0') || 0;
           const rawBarcode = (firstVariant?.barcode || '').trim();
+          // Safe regex boundary: validates numeric GTIN/UPC barcode digits before storing.
           const barcode =
             rawBarcode.length >= 8 && /^\d+$/.test(rawBarcode)
               ? rawBarcode
@@ -345,6 +347,7 @@ async function fetchPnpBackCatalogPages(
           if (!platformId || !PNP_ACCEPTED_PLATFORM_IDS.has(platformId)) {
             if (
               platformId === undefined &&
+              // Safe regex boundary: matches fallback Xbox One/Series X, Vita, and PS4 platform keywords in WooCommerce taxonomy.
               /\b(xbox\s*one|xb1|xbox\s*series|xsx|ps\s*vita|psv|ps4|playstation\s*4)\b/i.test(
                 `${catStr} ${decodedName}`,
               )
@@ -451,7 +454,6 @@ export function parseRetailBackCatalog(
       barcode: null,
       publisher: 'Limited Game News',
       source: 'lgn',
-      is_verified_physical: 1,
     });
   }
 
@@ -492,7 +494,6 @@ export function parseRetailBackCatalog(
       barcode: null,
       publisher: item.store,
       source: 'retail_catalog',
-      is_verified_physical: 1,
     });
   }
 
@@ -516,6 +517,7 @@ export function parseRetailBackCatalog(
     const normTitle = normalizeTitleForMatching(baseTitle);
     if (!baseTitle || !normTitle) continue;
     if (isCanonicalNoiseTitle(cleanTitle, platformId)) continue;
+    // Safe regex boundary: extracts closed retail import region tags (PAL/PEGI/UK/EU, JPN/JPIM, Asia-English/MSE).
     const region =
       /\b(PAL(?:\s+IMPORT)?|PEGI|UK(?:\s+IMPORT)?|EUR(?:OPE)?(?:\s+IMPORT)?|EU\s+IMPORT)\b/i.test(
         item.name,
@@ -541,7 +543,6 @@ export function parseRetailBackCatalog(
       barcode: item.upc || null,
       publisher: item.store,
       source: 'retail_catalog',
-      is_verified_physical: 1,
     });
   }
 

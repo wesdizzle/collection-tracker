@@ -67,16 +67,11 @@ describe('syncCanonicalSources (Multi-Source Adapter Integration)', () => {
       'Title,Publisher,Region,Release Date\nMetroid Dread,Nintendo,NA,Oct 8 2021\n',
       'utf8',
     );
-    fs.writeFileSync(
-      path.join(nsDir, 'sw1_ciab.csv'),
-      'Title,Publisher,Region\nOverwatch,Blizzard,NA\n',
-      'utf8',
-    );
 
     // Pre-existing serialstation row should NOT be deleted when serialstation artifact is missing
     db.exec(`
-      INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, serial_code, source, is_verified_physical)
-      VALUES (34, 'Bloodborne', 'bloodborne', 'USA', 'CUSA00900', 'serialstation', 1);
+      INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, serial_code, source)
+      VALUES (34, 'Bloodborne', 'bloodborne', 'USA', 'CUSA00900', 'serialstation');
       INSERT INTO games (stable_id, id, title, platform_id)
       VALUES (1001, '1001', 'Astro Bot', 35);
       INSERT INTO game_releases (id, game_id, region)
@@ -92,7 +87,7 @@ describe('syncCanonicalSources (Multi-Source Adapter Integration)', () => {
       skipReconcile: true,
       sqlOutputPath,
     });
-    expect(drySummary.insertedCount).toBe(3);
+    expect(drySummary.insertedCount).toBe(2);
     expect(drySummary.deletedCount).toBe(0);
     expect(drySummary.linkedNonDatReleases).toBe(1);
     const countAfterDry = (
@@ -111,7 +106,7 @@ describe('syncCanonicalSources (Multi-Source Adapter Integration)', () => {
       skipReconcile: true,
       sqlOutputPath,
     });
-    expect(summary.insertedCount).toBe(3);
+    expect(summary.insertedCount).toBe(2);
     expect(summary.updatedCount).toBe(0);
     expect(summary.deletedCount).toBe(0);
     expect(summary.linkedNonDatReleases).toBe(1);
@@ -122,14 +117,6 @@ describe('syncCanonicalSources (Multi-Source Adapter Integration)', () => {
       )
       .get() as { canonical_release_id: number | null };
     expect(linkedRel.canonical_release_id).toBeGreaterThan(0);
-
-    const ciabRow = db
-      .prepare(
-        "SELECT is_verified_physical, variants FROM canonical_releases WHERE source = 'nscollectors_ciab'",
-      )
-      .get() as { is_verified_physical: number; variants: string };
-    expect(ciabRow.is_verified_physical).toBe(0);
-    expect(ciabRow.variants).toContain('Code in a Box');
 
     // 3. Re-running is completely idempotent (0 writes)
     const rerun = await syncCanonicalSources({
@@ -216,11 +203,11 @@ describe('syncCanonicalSources (Multi-Source Adapter Integration)', () => {
     //    - Legacy polluted boutique retail_catalog row linked to a game_release (26) that should re-clean in place
     //    - Unlinked Persona 4 game (33) that must NOT link to Persona 5, plus Final Fantasy VII (34) linking to Final Fantasy 7
     db.exec(`
-      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_name, rom_crc, serial_code, publisher, source, is_verified_physical)
+      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_name, rom_crc, serial_code, publisher, source)
       VALUES
-        (10, 34, 'Celeste', 'celeste', 'USA', NULL, 'Celeste (USA).iso', 'deadbeef', NULL, NULL, 'dat', 1),
-        (20, 35, 'Returnal', 'returnal', 'USA', NULL, NULL, NULL, NULL, 'Sony Interactive Entertainment', 'ps5db', 1),
-        (30, 26, 'Limited Run #198: Axiom Verge', 'limitedrun198axiomverge', 'USA', NULL, NULL, NULL, NULL, 'Limited Run Games', 'retail_catalog', 1);
+        (10, 34, 'Celeste', 'celeste', 'USA', NULL, 'Celeste (USA).iso', 'deadbeef', NULL, NULL, 'dat'),
+        (20, 35, 'Returnal', 'returnal', 'USA', NULL, NULL, NULL, NULL, 'Sony Interactive Entertainment', 'ps5db'),
+        (30, 26, 'Limited Run #198: Axiom Verge', 'limitedrun198axiomverge', 'USA', NULL, NULL, NULL, NULL, 'Limited Run Games', 'retail_catalog');
 
       INSERT INTO games (stable_id, id, title, platform_id)
       VALUES
@@ -436,14 +423,14 @@ describe('syncCanonicalSources (Multi-Source Adapter Integration)', () => {
 
     db.exec(`
       -- Case (a): Narrow Japan Tier 1 DAT must NOT absorb World Tier 3 PS5DB
-      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source, is_verified_physical)
+      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source)
       VALUES
-        (501, 35, 'Among Us', 'amongus', 'Japan', 'Among Us (Japan).iso', 'aaaa1111', 'dat', 1),
-        (502, 35, 'Among Us', 'amongus', 'World', NULL, NULL, 'ps5db', 1),
+        (501, 35, 'Among Us', 'amongus', 'Japan', 'Among Us (Japan).iso', 'aaaa1111', 'dat'),
+        (502, 35, 'Among Us', 'amongus', 'World', NULL, NULL, 'ps5db'),
       -- Case (b): Tier 1 USA DAT absorbs Tier 3 USA PS5DB; later Tier 4 USA retail_catalog must repoint to DAT (503), not deleted PS5DB (504)
-        (503, 35, 'Returnal', 'returnal', 'USA', 'Returnal (USA).iso', 'bbbb2222', 'dat', 1),
-        (504, 35, 'Returnal', 'returnal', 'USA', NULL, NULL, 'ps5db', 1),
-        (505, 35, 'Returnal - PlayStation 5', 'returnalplaystation5', 'USA', NULL, NULL, 'retail_catalog', 1);
+        (503, 35, 'Returnal', 'returnal', 'USA', 'Returnal (USA).iso', 'bbbb2222', 'dat'),
+        (504, 35, 'Returnal', 'returnal', 'USA', NULL, NULL, 'ps5db'),
+        (505, 35, 'Returnal - PlayStation 5', 'returnalplaystation5', 'USA', NULL, NULL, 'retail_catalog');
 
       INSERT INTO games (stable_id, id, title, platform_id)
       VALUES
@@ -492,13 +479,13 @@ describe('syncCanonicalSources (Multi-Source Adapter Integration)', () => {
       ),
     );
     preDb.exec(`
-      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source, is_verified_physical)
+      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source)
       VALUES
-        (501, 35, 'Among Us', 'amongus', 'Japan', 'Among Us (Japan).iso', 'aaaa1111', 'dat', 1),
-        (502, 35, 'Among Us', 'amongus', 'World', NULL, NULL, 'ps5db', 1),
-        (503, 35, 'Returnal', 'returnal', 'USA', 'Returnal (USA).iso', 'bbbb2222', 'dat', 1),
-        (504, 35, 'Returnal', 'returnal', 'USA', NULL, NULL, 'ps5db', 1),
-        (505, 35, 'Returnal - PlayStation 5', 'returnalplaystation5', 'USA', NULL, NULL, 'retail_catalog', 1);
+        (501, 35, 'Among Us', 'amongus', 'Japan', 'Among Us (Japan).iso', 'aaaa1111', 'dat'),
+        (502, 35, 'Among Us', 'amongus', 'World', NULL, NULL, 'ps5db'),
+        (503, 35, 'Returnal', 'returnal', 'USA', 'Returnal (USA).iso', 'bbbb2222', 'dat'),
+        (504, 35, 'Returnal', 'returnal', 'USA', NULL, NULL, 'ps5db'),
+        (505, 35, 'Returnal - PlayStation 5', 'returnalplaystation5', 'USA', NULL, NULL, 'retail_catalog');
       INSERT INTO games (stable_id, id, title, platform_id)
       VALUES (3001, '3001', 'Among Us', 35), (3002, '3002', 'Returnal', 35);
       INSERT INTO game_releases (id, game_id, region, canonical_release_id)
@@ -560,9 +547,9 @@ describe('syncCanonicalSources (Multi-Source Adapter Integration)', () => {
     );
 
     db.exec(`
-      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical)
+      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source)
       VALUES
-        (601, 26, 'Previously Synced Retail Game', 'previouslysyncedretailgame', 'USA', 'retail_catalog', 1);
+        (601, 26, 'Previously Synced Retail Game', 'previouslysyncedretailgame', 'USA', 'retail_catalog');
       INSERT INTO games (stable_id, id, title, platform_id)
       VALUES
         (4001, '4001', 'Previously Synced Retail Game', 26);

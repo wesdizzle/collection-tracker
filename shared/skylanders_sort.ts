@@ -176,6 +176,7 @@ export interface SkylandersSortEntry<T extends SkylandersToyInput> {
 }
 
 function escapeRegExp(literal: string): string {
+  // Safe regex boundary: escapes standard ECMAScript RegExp metacharacters for literal word-boundary matching.
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
@@ -267,8 +268,10 @@ export function extractSkylandersNameParts(
   name: string,
   categoryOrder = 1,
 ): SkylandersNameParts {
+  // Safe regex boundary: normalizes whitespace and strips Skylanders Series/Gear/Figure catalog framing tokens.
   let cleanName = (name || '').replace(/\s+/g, ' ').trim();
 
+  // Safe regex boundary: strips Skylanders Wave/Series, Gear, and Figure category suffixes.
   cleanName = cleanName
     .replace(/\b(?:series\s*\d+|series-\d+)\b/gi, '')
     .replace(/\bgear\b/gi, '')
@@ -280,11 +283,13 @@ export function extractSkylandersNameParts(
   const poseModifiers: string[] = [];
 
   if (categoryOrder === 5) {
+    // Safe regex boundary: extracts leading Legendary/Golden variant qualifier on Magic Items.
     const leadMagicMod = cleanName.match(/^(legendary|golden)\s+/i);
     if (leadMagicMod) {
       variantModifiers.push(leadMagicMod[1]);
       cleanName = cleanName.slice(leadMagicMod[0].length).trim();
     }
+    // Safe regex boundary: identifies Mystery Chest Bronze/Gold/Silver variant prefixes.
     if (/mystery chest$/i.test(cleanName)) {
       const chestMod = cleanName.match(/^(bronze|gold|silver)\s+/i);
       if (chestMod) {
@@ -300,6 +305,7 @@ export function extractSkylandersNameParts(
   }
 
   if (categoryOrder === 3 || categoryOrder === 4) {
+    // Safe regex boundary: extracts leading Legendary variant modifier on Skylanders Trap/Vehicle names.
     const leadMod = cleanName.match(/^(legendary)\s+/i);
     if (leadMod) {
       variantModifiers.push(leadMod[1]);
@@ -314,23 +320,29 @@ export function extractSkylandersNameParts(
 
   // Step A: Strip chase/deco variant modifiers (longest-first), protecting compound base names.
   for (const mod of CHASE_VARIANT_MODIFIERS) {
+    // Safe regex boundary: protects compound Skylander character names ("Golden Queen", "Gold Rusher", "Doom Stone").
     if (mod === 'golden' && /\bgolden\s+queen\b/i.test(cleanName)) {
       continue;
     }
+    // Safe regex boundary: protects compound "Gold Rusher" Skylander vehicle name.
     if (mod === 'gold' && /\bgold\s+rusher\b/i.test(cleanName)) {
       continue;
     }
+    // Safe regex boundary: protects compound "Doom Stone" Trap Master character name.
     if (mod === 'stone' && /\bdoom\s+stone\b/i.test(cleanName)) {
       continue;
     }
+    // Safe regex boundary: word-boundary match using escaped literal from closed `CHASE_VARIANT_MODIFIERS`.
     const regex = new RegExp(`\\b${escapeRegExp(mod)}\\b`, 'gi');
     const match = cleanName.match(regex);
     if (match) {
       variantModifiers.push(match[0]);
+      // Safe regex boundary: collapses residual whitespace after stripping matched modifier.
       cleanName = cleanName.replace(regex, '').replace(/\s+/g, ' ').trim();
     }
   }
 
+  // Safe regex boundary: preserves compound "King Pen" Sensei name when stripping leading "King" modifier.
   if (
     cleanName.toLowerCase().startsWith('king ') &&
     !/\bking\s+pen\b/i.test(cleanName)
@@ -341,16 +353,19 @@ export function extractSkylandersNameParts(
 
   // Step B: Strip standard repose / LightCore / Sidekick prefixes separately.
   for (const prefix of POSE_REPOSE_PREFIXES) {
+    // Safe regex boundary: protects compound "Turbo Charge Donkey Kong" SuperCharger name.
     if (
       prefix === 'turbo' &&
       /\bturbo\s+charge\s+donkey\s+kong\b/i.test(cleanName)
     ) {
       continue;
     }
+    // Safe regex boundary: word-boundary match using escaped literal from closed `POSE_REPOSE_PREFIXES`.
     const regex = new RegExp(`\\b${escapeRegExp(prefix)}\\b`, 'gi');
     const match = cleanName.match(regex);
     if (match) {
       poseModifiers.push(match[0]);
+      // Safe regex boundary: collapses residual whitespace after stripping pose prefix.
       cleanName = cleanName.replace(regex, '').replace(/\s+/g, ' ').trim();
     }
   }

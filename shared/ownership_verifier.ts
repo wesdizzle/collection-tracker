@@ -264,11 +264,24 @@ export const GAME_EXTENSIONS = new Set([
   '.xiso.iso',
 ]);
 
+// Safe regex boundary: matches standard console serial/title-id formats (`SLUS-20001`, `PCSE00120`, `CUSA-11970`).
+const STANDARD_CATALOG_SERIAL_RE = /^[A-Z]{3,4}-?\d{4,5}$/i;
+
+function normalizeCatalogSerialCode(code: string): string {
+  // Safe regex boundary: strips non-alphanumeric separators from validated serial codes.
+  return code.replace(/[^a-z0-9]/gi, '').toUpperCase();
+}
+
+function normalizeSlashPath(filePath: string): string {
+  // Safe regex boundary: normalizes Windows/Unix path separators (`\` -> `/`) and trims trailing slashes.
+  return filePath.replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
 /**
  * Extracts the basename of a path string (handling both `/` and `\`).
  */
 function extractFileNameFromPath(filePath: string): string {
-  const normalized = filePath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const normalized = normalizeSlashPath(filePath);
   const idx = normalized.lastIndexOf('/');
   return idx === -1 ? normalized : normalized.slice(idx + 1);
 }
@@ -300,6 +313,7 @@ function parseFilenameParts(filename: string): { name: string; ext: string } {
  * Standardizes platform names to facilitate mapping between folder names and database entries.
  */
 function cleanPlatformName(name: string): string {
+  // Safe regex boundary: strips hardware manufacturer prefixes and non-alphanumerics for folder-to-platform mapping.
   return name
     .toLowerCase()
     .replace(
@@ -336,12 +350,14 @@ export function getScannedPlatformIds(
  * do not end in `000`).
  */
 export function isUpdateOrDlcDump(filename: string): boolean {
+  // Safe regex boundary: matches closed bracketed digital update/DLC dump markers (`[UPD]`, `[DLC]`, `[Update]`).
   if (/\[(?:upd|dlc|update)\]/i.test(filename)) {
     return true;
   }
 
   const parsed = parseNxdumptoolFilename(filename);
   if (parsed.isNxdumptool) {
+    // Safe regex boundary: validates 16-hex Nintendo Switch TitleID tokens extracted by the nxdumptool parser.
     const segmentsWithTitleId = parsed.segments.filter(
       (s) => s.titleId && /^[0-9A-Fa-f]{16}$/.test(s.titleId),
     );
@@ -411,12 +427,14 @@ export function isIgnoredFile(filename: string): boolean {
   }
 
   // State files (e.g. .state, .state1, .state.auto)
+  // Safe regex boundary: ignores emulator save-state sidecars (`.state`, `.state1`, `.state.auto`).
   if (/\.state(\d+|\.auto)?$/i.test(lower)) {
     return true;
   }
 
   // Multi-track secondary .bin audio/data files (e.g. Track 2.bin, Track 02.bin, Track 2 of 5.bin)
   // Track 1 is retained as the primary entry for bin/cue releases.
+  // Safe regex boundary: ignores Redump secondary `.bin` audio tracks (`Track 2+` / `Side 2+`) when Track 1 is present.
   if (/(?:track|side)\s*(?:0?[2-9]|[1-9]\d+).*\.bin$/i.test(lower)) {
     return true;
   }
@@ -443,6 +461,7 @@ export function getGameFileParts(filename: string): {
   const ext = parsed.ext;
 
   // Clean parentheticals and brackets from the base title
+  // Safe regex boundary: strips closed No-Intro/Redump `(..)` / `[..]` metadata tags before title comparison.
   let baseTitle = base
     .replace(/\s*[([][^\])]*[)\]]/g, '')
     .replace(/\s+/g, ' ')
@@ -465,7 +484,9 @@ export function getGameFileParts(filename: string): {
  * Splits a base title into individual segments based on delimiters (~, /, :, -).
  */
 export function getTitleSegments(baseTitle: string): string[] {
+  // Safe regex boundary: splits compound title separators (` - `, `~`, `/`, `:`) into comparison segments.
   let normalized = baseTitle.replace(/\s+-\s+/g, '___SPLIT___');
+  // Safe regex boundary: splits remaining delimiter punctuation (`~`, `/`, `:`) into segment tokens.
   normalized = normalized.replace(/[~/:]/g, '___SPLIT___');
   return normalized
     .split('___SPLIT___')
@@ -571,20 +592,31 @@ export function findDbPlatform(
     neogeo: 'neo geo aes',
   };
 
-  const sortedFallbackKeys = Object.keys(fallbacks).sort(
-    (a, b) => b.length - a.length,
-  );
+  const FALLBACK_WORD_PATTERNS: ReadonlyArray<{
+    key: string;
+    compactKey: string;
+    dbVal: string;
+    wordPattern: RegExp;
+  }> = Object.keys(fallbacks)
+    .sort((a, b) => b.length - a.length)
+    .map((key) => ({
+      key,
+      // Safe regex boundary: strips spaces from closed `fallbacks` platform alias key for compact directory comparisons.
+      compactKey: key.replace(/\s+/g, ''),
+      dbVal: fallbacks[key],
+      // Safe regex boundary: builds word-boundary matcher per closed `fallbacks` platform alias key.
+      wordPattern: new RegExp(`\\b${key}\\b`, 'i'),
+    }));
 
-  for (const key of sortedFallbackKeys) {
-    const dbVal = fallbacks[key];
+  for (const entry of FALLBACK_WORD_PATTERNS) {
     if (
-      lowerDat === key ||
-      lowerDat === key.replace(/\s+/g, '') ||
-      new RegExp(`\\b${key}\\b`, 'i').test(lowerDat)
+      lowerDat === entry.key ||
+      lowerDat === entry.compactKey ||
+      entry.wordPattern.test(lowerDat)
     ) {
       const matched = dbPlatforms.find((p) => {
         const pName = (p.display_name || p.name).toLowerCase();
-        return pName === dbVal || pName.includes(dbVal);
+        return pName === entry.dbVal || pName.includes(entry.dbVal);
       });
       if (matched) return matched;
     }
@@ -626,9 +658,7 @@ export function collapseContainerDirectories(
   const containerPrefixes = new Set<string>();
 
   for (const entry of entries) {
-    const norm = entry.relativePath
-      .replace(/\\/g, '/')
-      .replace(/^\/+|\/+$/g, '');
+    const norm = normalizeSlashPath(entry.relativePath);
     const lower = norm.toLowerCase();
 
     if (lower.endsWith('/eboot.bin') || lower.endsWith('/default.xex')) {
@@ -656,9 +686,7 @@ export function collapseContainerDirectories(
   const result: CrawledFileEntry[] = [];
 
   for (const entry of entries) {
-    const norm = entry.relativePath
-      .replace(/\\/g, '/')
-      .replace(/^\/+|\/+$/g, '');
+    const norm = normalizeSlashPath(entry.relativePath);
     const matchedPrefix = sortedPrefixes.find((prefix) =>
       norm.toLowerCase().startsWith(prefix.toLowerCase() + '/'),
     );
@@ -687,6 +715,7 @@ export function collapseContainerDirectories(
  */
 export function normalizeRegion(region: string | null): string[] {
   if (!region) return [];
+  // Safe regex boundary: splits delimited DAT/catalog region lists on whitespace and commas.
   return region
     .toLowerCase()
     .split(/[\s,]+/)
@@ -750,9 +779,11 @@ export function normalizeRomBaseForMatching(base: string): string {
   let s = base.toLowerCase().trim();
 
   // Strip Track 1 indicator (e.g. "(Track 1)", "(Track 01)")
+  // Safe regex boundary: strips Redump Track 1 marker so single-data-track cue/bin pairs match DAT base names.
   s = s.replace(/[-_\s]*\(track\s+0*1\)/gi, '');
 
   // Strip Redump language tags (e.g. "(En,Ja,Fr,De,Es)", "(En,Fr)", "(En,Es)", etc.)
+  // Safe regex boundary: strips closed Redump parenthetical ISO language tuples `(En,Fr,De)` during loose fallback matching.
   s = s.replace(
     /\(\s*(?:en|ja|fr|de|es|it|nl|pt|sv|no|da|fi|ko|zh|ru|pl)(?:\s*,\s*(?:en|ja|fr|de|es|it|nl|pt|sv|no|da|fi|ko|zh|ru|pl))*\s*\)/gi,
     '',
@@ -762,14 +793,18 @@ export function normalizeRomBaseForMatching(base: string): string {
   s = stripDiscIndicator(s);
 
   // Normalize "Megaman" <-> "Mega Man"
+  // Safe regex boundary: normalizes spaced vs fused historical spelling "Megaman" -> "Mega Man".
   s = s.replace(/\bmegaman\b/gi, 'mega man');
 
   // Normalize regional tag variants: (USA, Canada), (Canada, USA), (US) -> (USA)
-  s = s.replace(/\(\s*usa\s*,\s*canada\s*\)/gi, '(usa)');
-  s = s.replace(/\(\s*canada\s*,\s*usa\s*\)/gi, '(usa)');
-  s = s.replace(/\(\s*us\s*\)/gi, '(usa)');
+  // Safe regex boundary: canonicalizes closed No-Intro/Redump US/Canada parenthetical regional tags to `(usa)`.
+  s = s
+    .replace(/\(\s*usa\s*,\s*canada\s*\)/gi, '(usa)')
+    .replace(/\(\s*canada\s*,\s*usa\s*\)/gi, '(usa)')
+    .replace(/\(\s*us\s*\)/gi, '(usa)');
 
   // Normalize multiple spaces
+  // Safe regex boundary: collapses whitespace runs after tag normalization.
   s = s.replace(/\s+/g, ' ').trim();
 
   return s;
@@ -782,6 +817,7 @@ export function extractDiscNumber(
   filename: string | null | undefined,
 ): string | null {
   if (!filename) return null;
+  // Safe regex boundary: extracts Redump/No-Intro parenthetical/suffix `Disc N` index token.
   const match = filename.match(
     /[-_\s]*\(?Disc\s+([a-zA-Z0-9]+)(?:\s+of\s+[0-9]+|\s*[/\\\\]\s*[0-9]+)?\)?/i,
   );
@@ -822,6 +858,7 @@ function preferOwnedRelease<
     if (regionMatch) return regionMatch;
   }
 
+  // Safe regex boundary: excludes retro Mini console / Virtual Console compilation reprints when selecting preferred release.
   const physicalCart = candidates.find(
     (r) => !r.variants?.match(/mini|virtual console/i),
   );
@@ -872,21 +909,20 @@ export function findBestReleaseMatchWithConfidence(
   // 1b. Title ID / Serial Code match (e.g. PCSE00120, PCSE-00120, PCSB00074, SLUS-20001, CUSA-11970)
   const fileBaseRaw = getBaseName(filename);
   if (
-    /^[A-Z]{3,4}-?\d{4,5}$/i.test(fileBaseRaw) ||
-    /^[A-Z]{3,4}-?\d{4,5}$/i.test(fileParts.base)
+    STANDARD_CATALOG_SERIAL_RE.test(fileBaseRaw) ||
+    STANDARD_CATALOG_SERIAL_RE.test(fileParts.base)
   ) {
-    const cleanFileCode = (fileBaseRaw || fileParts.base)
-      .replace(/[^a-z0-9]/gi, '')
-      .toUpperCase();
+    const cleanFileCode = normalizeCatalogSerialCode(
+      fileBaseRaw || fileParts.base,
+    );
     const serialCandidates = releases.filter((r) => {
       const codeSource =
         r.serial_code ||
-        (r.variants && /^[A-Z]{3,4}-?\d{4,5}$/i.test(r.variants.trim())
+        (r.variants && STANDARD_CATALOG_SERIAL_RE.test(r.variants.trim())
           ? r.variants.trim()
           : null);
       if (!codeSource) return false;
-      const cleanRelCode = codeSource.replace(/[^a-z0-9]/gi, '').toUpperCase();
-      return cleanRelCode === cleanFileCode;
+      return normalizeCatalogSerialCode(codeSource) === cleanFileCode;
     });
     if (serialCandidates.length > 0) {
       return {
@@ -1082,6 +1118,7 @@ export function isPackInDemoRelease(r: {
 }): boolean {
   if (r.is_pack_in) return true;
   if (!r.rom_name) return false;
+  // Safe regex boundary: the three known historical physical pack-in console demo ROM titles.
   return (
     (r.platform_id === 29 &&
       /^mega man legends 2.*\(demo\)/i.test(r.rom_name)) ||
@@ -1101,6 +1138,7 @@ export function isPackInDemoRelease(r: {
 function stripMultiGamePackaging(title: string): string {
   return stripEditionSuffix(
     title
+      // Safe regex boundary: closed set of multi-game cart retail packaging suffixes at end of title.
       .replace(
         /\s*(?:[-:]\s*)?\b(?:double pack|twin pack|triple pack|pawsome pack|bundle)\b$/i,
         '',
@@ -1115,11 +1153,13 @@ function stripMultiGamePackaging(title: string): string {
  */
 function splitCatalogMultiGameTitle(title: string): string[] {
   const cleaned = stripMultiGamePackaging(title);
+  // Safe regex boundary: structural `Title 1+2` / `Title 1 & 2` shorthand multi-game cart splitter.
   const shorthand12 = cleaned.match(/^(.+?)\s+1\s*(?:\+|&|\/)\s*2$/i);
   if (shorthand12) {
     const prefix = shorthand12[1].trim();
     return [prefix, `${prefix} 2`];
   }
+  // Safe regex boundary: splits explicit combo separators `+`, `/`, `&` when decomposing catalog multi-packs.
   const parts = cleaned
     .split(/\s*(?:\+|\/|&)\s*/)
     .map((p) => stripMultiGamePackaging(p.trim()))
@@ -1282,6 +1322,7 @@ export function matchSwitchNxdumptoolRelease(
       const segWordArrays = parsed.segments.map((s) =>
         stripMultiGamePackaging(s.cleanTitle)
           .toLowerCase()
+          // Safe regex boundary: strips non-alphanumerics and splits whitespace to compute common multi-game Switch segment prefix words.
           .replace(/[^a-z0-9\s]/g, ' ')
           .split(/\s+/)
           .filter(Boolean),
@@ -1305,6 +1346,7 @@ export function matchSwitchNxdumptoolRelease(
             const gNorm = normalizeTitleForMatching(g.base_title, true);
             return (
               gNorm.startsWith(sharedPrefixNorm) &&
+              // Safe regex boundary: closed packaging container nouns identifying Switch multi-game cart collection entries.
               /\b(collection|trilogy|pack|bundle|anniversary)\b/i.test(
                 g.base_title,
               )
@@ -1350,6 +1392,7 @@ export function matchSwitchNxdumptoolRelease(
 
   if (matchedGameId === null && parsed.segments.length > 0) {
     const segClean = parsed.segments[0].cleanTitle;
+    // Safe regex boundary: canonicalizes token bag (alphanumeric words sorted) for fallback title comparison.
     const toTokenStr = (s: string) =>
       s
         .toLowerCase()
@@ -1423,7 +1466,6 @@ export function matchSwitchNxdumptoolRelease(
       rom_crc: r.rom_crc ?? null,
       serial_code: r.serial_code ?? null,
       source: 'nintendo_revised',
-      is_verified_physical: 1,
     }));
 
   const bestRev = resolveBestSwitchRevisionMatch(
@@ -1568,22 +1610,20 @@ export function matchUnlinkedCatalogRelease(
 
   // 1. Check serial code / Title ID across all releases on the platform (including rom_name === null)
   if (
-    /^[A-Z]{3,4}-?\d{4,5}$/i.test(fileBaseRaw) ||
-    /^[A-Z]{3,4}-?\d{4,5}$/i.test(fileParts.base)
+    STANDARD_CATALOG_SERIAL_RE.test(fileBaseRaw) ||
+    STANDARD_CATALOG_SERIAL_RE.test(fileParts.base)
   ) {
-    const cleanFileCode = (fileBaseRaw || fileParts.base)
-      .replace(/[^a-z0-9]/gi, '')
-      .toUpperCase();
+    const cleanFileCode = normalizeCatalogSerialCode(
+      fileBaseRaw || fileParts.base,
+    );
     const serialCandidates = platReleases.filter((r) => {
       const codeSource =
         r.serial_code ||
-        (r.variants && /^[A-Z]{3,4}-?\d{4,5}$/i.test(r.variants.trim())
+        (r.variants && STANDARD_CATALOG_SERIAL_RE.test(r.variants.trim())
           ? r.variants.trim()
           : null);
       if (!codeSource) return false;
-      return (
-        codeSource.replace(/[^a-z0-9]/gi, '').toUpperCase() === cleanFileCode
-      );
+      return normalizeCatalogSerialCode(codeSource) === cleanFileCode;
     });
     if (serialCandidates.length > 0) {
       const chosen = preferOwnedRelease(serialCandidates, fileRegion);
@@ -1701,6 +1741,7 @@ export function formatSkuLabel(
   let variantPart = (primary.variants || '').trim();
 
   if (!variantPart && primary.rom_name) {
+    // Safe regex boundary: extracts Redump/No-Intro revision or retail imprint parenthetical (`(Rev A)`, `(v1.01)`, `(Greatest Hits)`).
     const revMatch = primary.rom_name.match(
       /\((rev\s*[a-z0-9.]+|v[0-9]+\.[0-9a-z.]+|greatest hits|player'?s choice|platinum|limited edition|collector'?s edition|goty|game of the year edition)\)/i,
     );
@@ -1750,6 +1791,7 @@ export function computeOwnershipSwitches(
     for (const r of gameReleases) {
       const romKey = r.rom_name ? getRomGroupingKey(r.rom_name) : '';
       const isMultiDisc = romKey.startsWith('multi:');
+      // Safe regex boundary: strips per-disc label (`Disc 1`, `Side A`) from variant tag when forming multi-disc SKU keys.
       const variantPart = (r.variants || '')
         .replace(/^(?:disc|disco|disque|disk|side)\s+[a-z0-9]+$/i, '')
         .trim()
@@ -2038,7 +2080,7 @@ export function scanMediaEntries(options: {
 
   // Extract first subfolder name under rootFolderName (if any) for each entry
   const stripRootPrefix = (relPath: string): string => {
-    const norm = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const norm = normalizeSlashPath(relPath);
     if (
       rootFolderName &&
       norm.toLowerCase().startsWith(rootFolderName.toLowerCase() + '/')

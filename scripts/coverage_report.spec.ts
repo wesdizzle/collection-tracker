@@ -21,15 +21,15 @@ describe('coverage_report', () => {
         INSERT INTO users (id, username, is_public, home_region)
         VALUES (1, 'tester', 0, 'USA');
 
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, source, is_verified_physical)
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, source)
         VALUES
-          (1, 34, 'Bloodborne', 'blodborne', 'USA', 'Bloodborne (USA).iso', 'dat', 1),
-          (2, 35, 'Astro Bot', 'astrobot', 'USA', NULL, 'serialstation', 1),
-          (3, 35, 'Returnal', 'returnal', 'USA', NULL, 'ps5db', 1),
-          (4, 35, 'Axiom Verge 2', 'axiomverge2', 'USA', NULL, 'retail_catalog', 1),
-          (5, 35, 'Unmaterialized PS5 Exclusive', 'unmaterializedps5exclusive', 'USA', NULL, 'ps5db', 1),
-          (6, 49, 'Halo Infinite', 'haloinfinite', 'USA', NULL, 'retail_catalog', 1),
-          (7, 50, 'Starfield - Nintendo Switch 2 Edition', 'starfield', 'USA', NULL, 'retail_catalog', 1);
+          (1, 34, 'Bloodborne', 'blodborne', 'USA', 'Bloodborne (USA).iso', 'dat'),
+          (2, 35, 'Astro Bot', 'astrobot', 'USA', NULL, 'serialstation'),
+          (3, 35, 'Returnal', 'returnal', 'USA', NULL, 'ps5db'),
+          (4, 35, 'Axiom Verge 2', 'axiomverge2', 'USA', NULL, 'retail_catalog'),
+          (5, 35, 'Unmaterialized PS5 Exclusive', 'unmaterializedps5exclusive', 'USA', NULL, 'ps5db'),
+          (6, 49, 'Halo Infinite', 'haloinfinite', 'USA', NULL, 'retail_catalog'),
+          (7, 50, 'Starfield - Nintendo Switch 2 Edition', 'starfield', 'USA', NULL, 'retail_catalog');
 
         INSERT INTO games (stable_id, id, title, platform_id, igdb_id, image_url)
         VALUES
@@ -150,14 +150,10 @@ describe('coverage_report', () => {
           (201, '201', 'Romancing SaGa 3: Destinies United', 26),
           (202, '202', 'Future Code In A Box', 26);
 
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, source, is_verified_physical)
-        VALUES
-          (10, 26, 'Future Code In A Box', 'futurecodeinabox', 'USA', NULL, 'nscollectors_ciab', 0);
-
         INSERT INTO game_releases (id, game_id, region, release_date, variants, canonical_release_id)
         VALUES
           ('201-1', 201, 'USA', '2099-12-31', NULL, NULL),
-          ('202-1', 202, 'USA', '2099-12-31', 'Code in a Box (Download Only)', 10);
+          ('202-1', 202, 'USA', '2099-12-31', 'Code in a Box (Download Only)', NULL);
       `);
 
       const report = generateCoverageReport(db);

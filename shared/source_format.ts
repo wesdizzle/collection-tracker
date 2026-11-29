@@ -33,6 +33,7 @@ export const NUMBERED_DISC_REGEX =
 /**
  * Matches Japanese counting disc indicators: Ichi, Ni, San, Yon, Shi, Go.
  */
+// Safe regex boundary: closed 6-word set of Japanese cardinal disc-numbering markers in Redump parentheticals.
 export const JP_DISC_REGEX = /^(?:ichi|ni|san|yon|shi|go)$/i;
 
 /**
@@ -307,6 +308,7 @@ export function isRegionOrLanguageOrDisc(
 
   // First split by comma, slash, or plus to keep multi-word regions (e.g., "United Kingdom", "Latin America")
   // and hyphenated language tags (e.g., "Zh-Hant", "Pt-BR") intact.
+  // Safe regex boundary: splits No-Intro/Redump comma/slash/plus tag delimiters inside closed parentheticals.
   const commaSegments = normalized.split(/[,/+\\]+/);
   const allCommaSegmentsMatch = commaSegments.every((seg) => {
     const s = seg.trim();
@@ -316,6 +318,7 @@ export function isRegionOrLanguageOrDisc(
   if (allCommaSegmentsMatch) return true;
 
   // Fallback token split for space/hyphen-separated language/region lists
+  // Safe regex boundary: splits space/hyphen/delimiter-separated DAT region and language codes for exact Set lookup.
   const parts = normalized.split(/[\s,/\-\\+]+/);
   return parts.every((part) => {
     const p = part.trim();
@@ -325,32 +328,71 @@ export function isRegionOrLanguageOrDisc(
 }
 
 /**
+ * Extracts all pure language parenthetical token lists (e.g. `['En', 'Fr', 'De']`)
+ * from a DAT release name while ignoring region/disc parentheticals.
+ */
+// Safe regex boundary: extracts closed DAT parenthetical tokens (delimited by `(...)`)
+// for recognized ISO language codes rather than matching game title prose.
+function extractPureLanguageTuples(releaseName: string): string[][] {
+  const matches = releaseName.match(/\(([^)]+)\)/g);
+  if (!matches) return [];
+  const tuples: string[][] = [];
+
+  for (const rawMatch of matches) {
+    const inner = rawMatch.slice(1, -1).trim();
+    const innerLower = inner.toLowerCase();
+    if (!innerLower || RECOGNIZED_REGIONS.has(innerLower)) continue;
+    // Safe regex boundary: splits delimited ISO language codes inside pure DAT language parentheticals.
+    const rawTokens = inner
+      .split(/[,/+\\]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (
+      rawTokens.length > 0 &&
+      rawTokens.every((t) => {
+        const lower = t.toLowerCase();
+        return (
+          RECOGNIZED_LANGUAGES.has(lower) && !RECOGNIZED_REGIONS.has(lower)
+        );
+      })
+    ) {
+      tuples.push(rawTokens);
+    }
+  }
+  return tuples;
+}
+
+/**
+ * Extracts a canonical comma-joined multi-language tuple (e.g. `"En,Fr,De"`, `"Es,It"`)
+ * from a DAT release filename or title when present.
+ */
+export function extractLanguageTuple(releaseName: string): string | null {
+  const tuples = extractPureLanguageTuples(releaseName);
+  if (tuples.length === 0) return null;
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const group of tuples) {
+    for (const token of group) {
+      const lower = token.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      deduped.push(token);
+    }
+  }
+  return deduped.length > 0 ? deduped.join(',') : null;
+}
+
+/**
  * Checks if a release name contains a language parenthetical that excludes English
  * (e.g. "(Fr,De)", "(Es,It)", "(De)", "(Ja)").
  * Used during DAT deduplication to prefer unrestricted or English-inclusive releases
  * over non-English-only regional sub-prints.
  */
 export function hasNonEnglishOnlyLanguageTag(releaseName: string): boolean {
-  const matches = releaseName.match(/\(([^)]+)\)/g);
-  if (!matches) return false;
   const englishTokens = new Set(['en', 'en-us', 'en-gb', 'english']);
-
-  for (const rawMatch of matches) {
-    const inner = rawMatch.slice(1, -1).toLowerCase().trim();
-    if (!inner || RECOGNIZED_REGIONS.has(inner)) continue;
-    const tokens = inner
-      .split(/[,/+\\]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (
-      tokens.length > 0 &&
-      tokens.every(
-        (t) => RECOGNIZED_LANGUAGES.has(t) && !RECOGNIZED_REGIONS.has(t),
-      )
-    ) {
-      if (!tokens.some((t) => englishTokens.has(t))) {
-        return true;
-      }
+  for (const tokens of extractPureLanguageTuples(releaseName)) {
+    if (!tokens.some((t) => englishTokens.has(t.toLowerCase()))) {
+      return true;
     }
   }
   return false;
@@ -367,6 +409,7 @@ export function isTrueEditionOrRevisionVariant(content: string): boolean {
   const lower = content.toLowerCase().trim();
 
   // 1. Revisions, versions, firmware, and Sony/Nintendo serial/build codes
+  // Safe regex boundary: matches closed DAT revision/firmware/serial tags (`Rev A`, `v1.01`, `CUSA-12345`).
   if (
     /^(?:rev\s*(?:[a-z]|\d+(?:\.\d+)*)\b|v\d+(?:\.\d+)*[a-z]?|alt(?:\s+\d+)?|fw\d+(?:\.\d+)*|cusa-\d+|second printing)$/i.test(
       lower,
@@ -376,6 +419,7 @@ export function isTrueEditionOrRevisionVariant(content: string): boolean {
   }
 
   // 2. Pre-release, demo, prototype, sample, kiosk
+  // Safe regex boundary: matches finite Redump/No-Intro pre-release stage qualifiers inside parentheticals.
   if (
     /\b(?:beta|proto|prototype|demo|kiosk|sample|promo|taikenban)\b/i.test(
       lower,
@@ -386,12 +430,15 @@ export function isTrueEditionOrRevisionVariant(content: string): boolean {
 
   // 3. Structural retail edition/exclusivity phrases, budget lines, hardware enhancements, and boutique reprint imprints
   if (
+    // Safe regex boundary: matches finite DAT parenthetical edition/budget imprint/hardware/boutique labels.
     /\b(?:edition|version|reprint|rerel|re-?release|exclusive|deluxe|goty|game of the year|greatest hits|platinum|playstation.*the best|rockstar classics|classics?|nintendo selects|player'?s choice|shindou|genteiban|shokai|tokubetsu|premium|bundle)\b/i.test(
       lower,
     ) ||
+    // Safe regex boundary: matches hardware feature / digital platform / boutique publisher DAT parentheticals.
     /\b(?:edc|sgb|gb compatible|ndsi|virtual console|switch online|lodgenet|sega channel|e-reader|retro-bit|iam8bit|limited run)\b/i.test(
       lower,
     ) ||
+    // Safe regex boundary: exact closed set of US big-box retailer exclusive DAT parenthetical tags.
     /^(?:walmart|gamestop|best buy|target|amazon)$/i.test(lower)
   ) {
     return true;
@@ -415,11 +462,13 @@ export function extractRegions(name: string): string | null {
   }
 
   const found: string[] = [];
+  // Safe regex boundary: non-nested `([^)]+)` scanner extracting DAT parenthetical region tags.
   const parentheticalMatches = name.match(/\(([^)]+)\)/g);
   if (parentheticalMatches) {
     for (const match of parentheticalMatches) {
       const content = match.slice(1, -1);
       // Split by comma or slash first to preserve multi-word regions like "United Kingdom", "Latin America", "Hong Kong"
+      // Safe regex boundary: splits comma/slash DAT region delimiters while preserving multi-word country names.
       const segments = content.split(/[,/]+/);
       for (const seg of segments) {
         const cleanSeg = seg.trim().toLowerCase();
@@ -431,6 +480,7 @@ export function extractRegions(name: string): string | null {
           continue;
         }
         // Fallback: split by whitespace if segment wasn't a multi-word region
+        // Safe regex boundary: splits space-delimited short region codes inside parenthetical tags.
         const parts = cleanSeg.split(/\s+/);
         for (const part of parts) {
           const cleanPart = part.trim().toLowerCase();
@@ -463,6 +513,7 @@ export function extractVariants(
   if (!name) return null;
 
   const found: string[] = [];
+  // Safe regex boundary: non-nested `([^)]+)` scanner extracting closed DAT parenthetical variant tags.
   const parentheticalMatches = name.match(/\(([^)]+)\)/g);
 
   // Check if this release is a numbered multi-disc entry (e.g. (Disc 1), (Disco 2), (Disque 1))
@@ -474,9 +525,12 @@ export function extractVariants(
   );
 
   const isDateToken = (token: string): boolean =>
+    // Safe regex boundary: strict ISO/dot/slash build-date/timestamp token inside DAT parenthetical (`1998-07-16`).
     /^(?:19|20)\d{2}(?:[-./]\d{1,2}(?:[-./]\d{1,2}(?:[T\s_-][0-9a-z:.]+)?)?)?$/i.test(
       token.trim(),
-    ) || /^\d{1,2}[-./]\d{1,2}[-./](?:19|20)\d{2}$/.test(token.trim());
+    ) ||
+    // Safe regex boundary: strict DD-MM-YYYY / MM-DD-YYYY build-date token inside DAT parenthetical.
+    /^\d{1,2}[-./]\d{1,2}[-./](?:19|20)\d{2}$/.test(token.trim());
 
   if (parentheticalMatches) {
     for (const match of parentheticalMatches) {
@@ -535,12 +589,14 @@ export function extractDiscLabel(
 ): string | null {
   if (!romName) return null;
   const baseLower = romName
+    // Safe regex boundary: strips fixed ROM extension (`.xiso.iso` or 2..4 char ext) prior to box-set lookup.
     .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
     .trim()
     .toLowerCase();
   if (Object.prototype.hasOwnProperty.call(BOX_SET_DISC_LABELS, baseLower)) {
     return BOX_SET_DISC_LABELS[baseLower];
   }
+  // Safe regex boundary: non-nested `([^)]+)` scanner extracting DAT disc number and subtitle tags.
   const parentheticalMatches = romName.match(/\(([^)]+)\)/g);
   if (!parentheticalMatches) return null;
 
@@ -591,15 +647,16 @@ const REDUMP_OPTICAL_PLATFORM_IDS = new Set<number>([
   1, 10, 20, 22, 24, 28, 29, 30, 31, 32, 34, 35, 39, 42, 43, 46, 47, 48, 49, 50,
 ]);
 
-// Safe regex boundary: matches the three curated boxed retail PS4 PSVR Demo Disc releases.
 export function isCuratedPsvrDemoDiscTitle(
   title: string | null | undefined,
 ): boolean {
   if (!title) return false;
+  // Safe regex boundary: strips container image extension before matching the three curated PSVR Demo Disc titles.
   const cleaned = title
     .trim()
     .replace(/\.(?:iso|cue|bin|chd|pkg|zip|7z)$/i, '')
     .trim();
+  // Safe regex boundary: matches the three curated boxed retail PS4 PSVR Demo Disc releases.
   return /^playstation\s+vr\s+demo\s+disc(?:\s+(?:2(?:\.0)?|3))?(?:\s*(?:\([^)]*\)|\[[^\]]*\]))*$/i.test(
     cleaned,
   );
@@ -673,6 +730,7 @@ export function isIgnoredFormatRelease(
   if (romLower.startsWith('tmd.')) return true;
   const nameWithoutExt =
     lastDot !== -1 ? romLower.substring(0, lastDot) : romLower;
+  // Safe regex boundary: rejects purely numeric internal Sony/PS3 disc/title IDs (`0001`, `1.00`).
   if (/^\d+(\.\d+)*$/.test(romLower) || /^\d+(\.\d+)*$/.test(nameWithoutExt)) {
     return true;
   }
@@ -681,7 +739,9 @@ export function isIgnoredFormatRelease(
   if (
     (platformId !== 33 && combined.includes('[b]')) ||
     combined.includes('[bios]') ||
+    // Safe regex boundary: matches hardware boot ROM and factory diagnostic/aging test cartridges in DAT filenames.
     /\bboot\s+rom\b/i.test(combined) ||
+    // Safe regex boundary: finite factory/kiosk/test hardware cartridge vocabulary defined in No-Intro/Redump naming conventions.
     /\b(?:test\s+cartridge|64dd\s+hardware\s+test|aging\s+(?:cassette|cartridge|program|ver\.?)|snsp\s+aging|atari\s+pam\b|development\s+card|lcd\s+tester|production\s+test\s+program|kid\s+vid\s+voice\s+module|nitro-eva|ntr\s+aging|monitor\s+test|controller\s+tester|demonstration\s+cartridge|arcade\s+peripheral)\b/i.test(
       combined,
     )
@@ -691,7 +751,9 @@ export function isIgnoredFormatRelease(
 
   // Virtual Genesis Lock-On combination ROMs (combining Sonic & Knuckles + Sonic 1/2/3)
   if (
+    // Safe regex boundary: rejects Redump/No-Intro virtual Genesis Sonic & Knuckles Lock-On composite images.
     /\bsonic\s*(?:&|and)\s*knuckles\s*\+/i.test(combined) ||
+    // Safe regex boundary: rejects `(Lock-On Combination)` composite dumps on Mega Drive / Genesis (`platformId === 37`).
     (/\+\s*.+\(lock-on(?:\s+combination)?\)/i.test(combined) &&
       (platformId === undefined || platformId === 37))
   ) {
@@ -699,32 +761,40 @@ export function isIgnoredFormatRelease(
   }
 
   // Explicit optical Video CD / CD-i Video parenthetical tags
+  // Safe regex boundary: rejects closed DAT parenthetical `(Video)` / `(CD-i Video)` non-game discs.
   if (/\((?:cd-i\s+|digital\s+)?video\)/i.test(combined)) {
     return true;
   }
 
   // Conservative multi-word non-parenthetical demos, magazine coverdiscs, and cheat utilities
+  // Safe regex boundary: matches non-game magazine coverdiscs, kiosk demos, and optical cheat/boot discs.
   const nonParenNoiseRegex =
     /\b(?:interactive\s+multi-?game\s+demo\s+disc|interactive\s+cd\s+sampler|playstation\s+underground|jampack|kiosk\s+demo|demo\s+disc|trial\s+disc|preview\s+disc|preview\s+trailer|official\s+(?:u\.?s\.?\s+)?playstation\s+magazine|playstation\s+official\s+magazine|official\s+xbox\s+magazine|famitsu\s+wave|dengeki\s+playstation|dreamcast\s+magazine|action\s+replay|gameshark|codebreaker|swap\s+magic|xploder|memory\s+card\s+manager)\b/i;
   if (
     nonParenNoiseRegex.test(relLower) ||
     nonParenNoiseRegex.test(romLower) ||
+    // Safe regex boundary: rejects bonus video promo discs prefixed with `Exclusive Movie:` / `Exclusive Movie -`.
     /^(?:exclusive\s+movie)\s*[-:]/i.test(relLower.trim()) ||
+    // Safe regex boundary: rejects non-game promotional pack-in `Gift Fossil`.
     /\bgift\s+fossil\b/i.test(relLower) ||
+    // Safe regex boundary: rejects DAT bonus content trailers suffixed `- Bonus Content`.
     /\s+-\s+bonus\s+content$/i.test(relLower.trim())
   ) {
     return true;
   }
 
+  // Safe regex boundary: non-nested `([^)]+)` scanner inspecting DAT parenthetical classification tags.
   const parentheticals = combined.match(/\(([^)]+)\)/g);
   if (parentheticals) {
     for (const rawParen of parentheticals) {
       const inner = rawParen.slice(1, -1).trim();
       // Ignore unreleased prototypes, development betas, kiosk demos, samples, and non-game utility/test programs
       if (
+        // Safe regex boundary: finite No-Intro/Redump non-retail prototype/demo/promo parenthetical tags.
         /\b(?:beta|proto|prototype|demo|kiosk|sample|taikenban|trial version|promo|test program|enhancement chip|interactive sampler cd|demonstration movie|sdk)\b/i.test(
           inner,
         ) ||
+        // Safe regex boundary: rejects DAT `(Program)` / `(Application)` non-game utility dumps.
         /^(?:program|application)$/i.test(inner)
       ) {
         return true;
@@ -738,6 +808,7 @@ export function isIgnoredFormatRelease(
         ) ||
         ((platformId === undefined ||
           !REDUMP_OPTICAL_PLATFORM_IDS.has(platformId)) &&
+          // Safe regex boundary: filters `(Collection)`/`(Anthology)` emulator extract tags on cartridge DATs.
           /\b(?:collection|anthology)\b/i.test(inner)) ||
         isRetailHostEmulatorExtractTag(inner, platformId)
       ) {
@@ -748,6 +819,7 @@ export function isIgnoredFormatRelease(
           .split(',')
           .map((t) => t.trim().toLowerCase())
           .filter(Boolean);
+        // Safe regex boundary: bounded parenthetical cross-platform host console extract tokens (`(Switch)`, `(PS4)`, etc.).
         const CROSS_PLATFORM_EXTRACT_NAMES: Array<{
           pattern: RegExp;
           nativeIds: number[];
@@ -790,10 +862,12 @@ export function isPlatformMatch(
   datPlatformName: string,
   targetPlatform: PlatformRecord,
 ): boolean {
+  // Safe regex boundary: matches DAT platform header normalization tokens across upstream Redump/No-Intro names.
   if (/\bcommodore\b/i.test(datPlatformName) && targetPlatform.id === 17) {
     return false;
   }
 
+  // Safe regex boundary: normalizes DAT header HTML entities, manufacturers, and dump format suffixes before exact comparison.
   const normalize = (s: string) =>
     s
       .replace(/&amp;/gi, ' and ')
@@ -890,6 +964,7 @@ export function isPlatformMatch(
     superentertainmentsystem: 15,
     supernintendoentertainmentsystem: 15,
     snes: 15,
+    sufamiturbo: 15,
     virtualboy: 16,
     '64': 17,
     nintendo64: 17,
@@ -900,6 +975,8 @@ export function isPlatformMatch(
     gba: 19,
     ds: 21,
     nintendods: 21,
+    dsi: 21,
+    nintendodsi: 21,
     '3ds': 23,
     nintendo3ds: 23,
     new3ds: 25,
@@ -917,10 +994,13 @@ export function isPlatformMatch(
     turbografx16: 45,
     pcengine: 45,
     pcengineturbografx16: 45,
-    famicom: 53,
-    familycomputer: 53,
+    supergrafx: 45,
+    pcenginesupergrafx: 45,
+    famicom: 13,
+    familycomputer: 13,
     famicomdisksystem: 54,
     familycomputerdisksystem: 54,
+    familycomputerdisksystemfds: 54,
     fds: 54,
     nintendo64dd: 55,
     '64dd': 55,

@@ -66,7 +66,9 @@ export interface ReconcileResult {
 }
 
 function estimateReconcileStatementWrites(stmt: string): number {
+  // Safe regex boundary: classifies SQL statement target table for deterministic D1 write-budget accounting.
   if (/\b(?:INTO|FROM|UPDATE)\s+user_game_releases\b/i.test(stmt)) return 2;
+  // Safe regex boundary: classifies `games` SQL mutations for deterministic 1+K write accounting.
   if (/\b(?:INTO|FROM|UPDATE)\s+games\b/i.test(stmt)) return 8;
   return 7;
 }
@@ -193,11 +195,13 @@ const ROM_EXTENSION_RE =
   /\.(?:iso|bin|cue|chd|rvz|gcz|wbfs|xci|nsp|nsz|cia|3ds|nds|dsi|gba|gbc|gb|n64|z64|v64|sfc|smc|fig|swc|nes|fds|unf|md|gen|smd|sms|gg|32x|pce|ngp|ngc|ws|wsc|zip|7z|rar|cso|pbp|pkg|vpk|wua|wux|wud|dol|gcm|cdi|gdi|mdf|mds|img|ccd|sub|nrg|lnx|a26|a52|a78|j64|jag|col|int|vec|vb)$/i;
 
 function escapeSqlValue(s: string | null | undefined): string {
+  // Safe regex boundary: standard SQL single-quote escaping for generated reconcile SQL statements.
   return s !== null && s !== undefined ? `'${s.replace(/'/g, "''")}'` : 'NULL';
 }
 
 function extractCleanRomTitle(rawTitleOrRomName: string): string {
   const withoutExt = rawTitleOrRomName.replace(ROM_EXTENSION_RE, '').trim();
+  // Safe regex boundary: strips DAT parenthetical/bracketed region/revision tags and normalizes whitespace.
   return withoutExt
     .replace(/\s*[[(][^\])\r\n]+[\])]\s*/g, ' ')
     .replace(/\s+/g, ' ')
@@ -261,6 +265,7 @@ function parseMetadataAlternatives(
     }
   }
   if (alsoReleasedAs) {
+    // Safe regex boundary: splits semicolon/comma/slash/pipe delimited regional alternative titles.
     for (const part of alsoReleasedAs.split(/[,;/|]+/)) {
       const trimmed = part.trim();
       if (trimmed) {
@@ -423,6 +428,7 @@ function isLegitimateSharedEditionDisc(
   isEditionOwnedByAnother?: (cleanTitle: string) => boolean,
 ): boolean {
   if (!romName) return false;
+  // Safe regex boundary: rejects explicit bonus/supplemental disc tags so they never fold as main shared editions.
   if (/\((?:Bonus Disc|Tokusei Disc|Kakuchou Disc)\)/i.test(romName)) {
     return false;
   }
@@ -483,7 +489,6 @@ export function auditAndRepairCorruptedRoms(
   const hasGameBundle = gamesCols.has('bundle_parent_id');
   const hasGrAlso = grCols.has('also_released_as');
   const hasGrDenormalized = grCols.has('verified_source');
-  const hasCrVerified = crCols.has('is_verified_physical');
   const hasCrAlso = crCols.has('also_released_as');
   const hasCrSource = crCols.has('source');
   const hasCrSerial = crCols.has('serial_code');
@@ -648,6 +653,7 @@ export function auditAndRepairCorruptedRoms(
           hasStandaloneGame: (cand) =>
             exclusivityGuard.hasEntity(row.platform_id, cand),
         }).length >= 2) ||
+      // Safe regex boundary: detects closed No-Intro/Redump `(Demo)` pack-in disc tag.
       (row.rom_name ? /\(Demo\)/i.test(row.rom_name) : false) ||
       isLegitimateSharedEditionDisc(
         row.game_title,
@@ -737,6 +743,7 @@ export function auditAndRepairCorruptedRoms(
     const romTitle = extractCleanRomTitle(row.rom_name);
     if (!romTitle) continue;
 
+    // Safe regex boundary: prevents non-LEGO vs LEGO brand collisions on ambiguous English subtitles.
     const gameHasLego = /\blego\b/i.test(row.game_title);
     const romHasLego = /\blego\b/i.test(romTitle);
     if (gameHasLego !== romHasLego) {
@@ -772,7 +779,6 @@ export function auditAndRepairCorruptedRoms(
      FROM canonical_releases
      WHERE platform_id = ?
        AND normalized_title IN (?, ?)
-       ${hasCrVerified ? 'AND is_verified_physical = 1' : ''}
        AND rom_name IS NOT NULL`,
   );
 
@@ -1021,8 +1027,7 @@ export function reconcileGameReleasesWithCanonical(
   fs.mkdirSync(path.dirname(sqlPath), { recursive: true });
 
   const relinkSqlStatements: string[] = [];
-  const escapeSqlGlobal = (s: string | null | undefined) =>
-    s !== null && s !== undefined ? `'${s.replace(/'/g, "''")}'` : 'NULL';
+  const escapeSqlGlobal = escapeSqlValue;
 
   // Map legacy child platform relationships (PSVR 51 -> 34, PSVR2 52 -> 35, Famicom 53 -> 13)
   const parentPlatformMap = new Map<number, number>(
@@ -1442,11 +1447,15 @@ export function reconcileGameReleasesWithCanonical(
       }
       canonSet.add(r.canonical_release_id);
     }
-    const match = r.id.match(new RegExp(`^${r.game_id}-(\\d+)$`));
-    if (match) {
-      const seq = Number(match[1]);
-      if (seq > (maxSeqByGameId.get(r.game_id) ?? 0)) {
-        maxSeqByGameId.set(r.game_id, seq);
+    const seqPrefix = `${r.game_id}-`;
+    if (r.id.startsWith(seqPrefix)) {
+      const seqTail = r.id.slice(seqPrefix.length);
+      // Safe regex boundary: parses integer sequence suffix of `<game_id>-<N>` synthetic release IDs.
+      if (/^\d+$/.test(seqTail)) {
+        const seq = Number(seqTail);
+        if (seq > (maxSeqByGameId.get(r.game_id) ?? 0)) {
+          maxSeqByGameId.set(r.game_id, seq);
+        }
       }
     }
   }
@@ -1852,8 +1861,7 @@ export function reconcileGameReleasesWithCanonical(
     updatesByPlatform[rel.platform_id] =
       (updatesByPlatform[rel.platform_id] || 0) + 1;
 
-    const escapeSql = (s: string | null) =>
-      s !== null ? `'${s.replace(/'/g, "''")}'` : 'NULL';
+    const escapeSql = escapeSqlValue;
     const bestSource = best.source || 'dat';
     const bestDenormSetSql = hasGrDenormMain
       ? `, verified_source = ${escapeSql(bestSource)}, serial_code = ${escapeSql(best.serial_code ?? null)}, canonical_title = ${escapeSql(best.raw_title)}, publisher = ${escapeSql(best.publisher ?? null)}`
@@ -2024,8 +2032,7 @@ export function reconcileGameReleasesWithCanonical(
   }
 
   if (options.insertMissingVariants) {
-    const escapeSql = (s: string | null) =>
-      s !== null ? `'${s.replace(/'/g, "''")}'` : 'NULL';
+    const escapeSql = escapeSqlValue;
     const catalogGames = db
       .prepare(
         `SELECT stable_id, id as slug, title, platform_id,
@@ -2071,6 +2078,7 @@ export function reconcileGameReleasesWithCanonical(
         }
 
         // Exclude re-homed box set constituent ROMs from being added onto standalone base games
+        // Safe regex boundary: strips file extension (`.iso`/`.xiso.iso`/etc.) before BOX_SET_ROM_GROUPING_MAP lookup.
         const baseNameWithoutExt = c.rom_name
           .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
           .trim()

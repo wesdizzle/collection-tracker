@@ -62,7 +62,6 @@ export function getCuratedNeoGeoXReleases(): CanonicalRelease[] {
     barcode: null,
     publisher: 'Tommo / SNK Playmore',
     source: 'neogeo_x',
-    is_verified_physical: 1,
   }));
 }
 

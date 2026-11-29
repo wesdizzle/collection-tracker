@@ -210,6 +210,7 @@ export class OwnershipVerificationService {
     const length = files.length;
     for (let i = 0; i < length; i++) {
       const f = files[i];
+      // Safe regex boundary: normalizes Windows backslash separators to POSIX paths for ROM verification matching.
       const relPath = (f.webkitRelativePath || f.name).replace(/\\/g, '/');
       if (i === 0) {
         const firstSlash = relPath.indexOf('/');

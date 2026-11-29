@@ -9,6 +9,7 @@ import {
   parseRetailToyTitle,
   isNonGameRetailTitle,
   isPositiveGameProductType,
+  isStorefrontNonGameOrMultiBoxBundle,
   parseRetailReleaseDate,
   fetchCadToUsdRate,
   fetchVgpDeals,
@@ -1237,6 +1238,37 @@ describe('Retail Deals & Stock Client (VGP, PNP Games)', () => {
       expect(isNonGameRetailTitle('Metaphor: ReFantazio', 'Video Game')).toBe(
         false,
       );
+    });
+
+    it('strips merch add-ons before accessory filtering and extracts amiibo series dynamically from knownSeries', () => {
+      // Single game paired with + merch add-on stays valid after stripping add-on suffix
+      expect(
+        isStorefrontNonGameOrMultiBoxBundle('Hollow Knight + Plushie'),
+      ).toBe(false);
+      // Narrowed card-game / plushie filters reject trading card packs & standalone plushies without breaking game titles
+      expect(
+        isStorefrontNonGameOrMultiBoxBundle(
+          'Hollow Knight Collectible Plushie',
+        ),
+      ).toBe(true);
+      expect(
+        isStorefrontNonGameOrMultiBoxBundle('Pokemon Trading Card Games Pack'),
+      ).toBe(true);
+      expect(isStorefrontNonGameOrMultiBoxBundle('Balatro Card Game')).toBe(
+        false,
+      );
+
+      // Dynamic amiibo series parsing using candidate toy series instead of hardcoded franchise regexes
+      expect(
+        parseRetailToyTitle('Mineru Construct - The Legend of Zelda - amiibo', [
+          'The Legend of Zelda',
+          'Splatoon',
+        ]),
+      ).toEqual({
+        cleanName: 'Mineru Construct',
+        seriesHint: 'The Legend of Zelda',
+        isCard: false,
+      });
     });
   });
 });

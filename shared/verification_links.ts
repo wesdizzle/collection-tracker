@@ -37,9 +37,11 @@ const PS5DB_SHEET_URL =
 const GENERAL_COMMUNITY_PRESERVATION_URL = 'https://www.serialstation.com/';
 const MAME_ARCADE_DB_SEARCH_BASE =
   'https://adb.arcadeitalia.net/lista_mame.php?ricerca=';
+// Safe regex boundary: validates HTTP/HTTPS scheme and no whitespace before rendering verification URLs.
 const SAFE_HTTP_URL_REGEX = /^https?:\/\/\S+$/i;
 
 function cleanQueryTerm(raw: string | null | undefined): string {
+  // Safe regex boundary: strips DAT parenthetical/bracket tags and collapses spaces for arcade/web search query terms.
   return (raw || '')
     .replace(/\s*\([^)]*\)/g, ' ')
     .replace(/\s*\[[^\]]*\]/g, ' ')
@@ -155,8 +157,7 @@ export function getVerificationSourceLink(
     }
 
     case 'nscollectors':
-    case 'nscollectors_upcoming':
-    case 'nscollectors_ciab': {
+    case 'nscollectors_upcoming': {
       const isSw2 = Number(input.platformId) === 27;
       const sheetId = isSw2 ? SW2_SHEET_ID : SW1_SHEET_ID;
       return {
@@ -166,9 +167,7 @@ export function getVerificationSourceLink(
         tooltip:
           rawSource === 'nscollectors_upcoming'
             ? 'Listed on r/NSCollectors Upcoming Switch physical releases sheet'
-            : rawSource === 'nscollectors_ciab'
-              ? 'Listed on r/NSCollectors Code-in-a-Box Switch sheet'
-              : 'Verified via r/NSCollectors Switch physical releases sheet',
+            : 'Verified via r/NSCollectors Switch physical releases sheet',
       };
     }
 

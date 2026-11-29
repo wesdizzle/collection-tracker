@@ -37,6 +37,7 @@ interface BackfillCandidateRow {
 
 function escapeSql(value: string | null | undefined): string {
   if (value === null || value === undefined) return 'NULL';
+  // Safe regex boundary: standard SQL single-quote escaping for generated seed SQL literals.
   return `'${String(value).replace(/'/g, "''")}'`;
 }
 

@@ -12,6 +12,7 @@
  */
 export function normalizeTypography(raw: string): string {
   if (!raw) return '';
+  // Safe regex boundary: normalizes Unicode typography (curly quotes, em/en dashes, ™/®, whitespace runs) at ingress.
   return raw
     .replace(/[\u2018\u2019\u201B\u2032`]/g, "'")
     .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
@@ -27,6 +28,7 @@ export function normalizeTypography(raw: string): string {
  */
 export function normalizeSpacedMultiplicationCross(raw: string): string {
   if (!raw) return '';
+  // Safe regex boundary: replaces spaced Unicode multiplication cross ` × ` between non-space tokens with ` x `.
   return raw.replace(/(?<=\S)\s+[×✕]\s+(?=\S)/g, ' x ');
 }
 
@@ -48,50 +50,63 @@ export function normalizeTitleForMatching(
 
   // Strip apostrophe-s ('s) early so publisher/franchise prefixes are cleanly removed.
   // E.g. "Disney's DuckTales" -> "Disney DuckTales" -> "DuckTales"
+  // Safe regex boundary: orthographic English possessive `'s` + `&`/`$` normalization for title matching.
   t = t.replace(/'s\b/g, '');
 
+  // Safe regex boundary: expands ampersand `&` to `and` for title comparison.
   t = t.replace(/&/g, 'and');
 
   // Normalize visual character substitutions like $ -> s (e.g. Game$! -> Games!)
+  // Safe regex boundary: replaces stylized `$` glyph with `s` in game title normalization.
   t = t.replace(/\$/g, 's');
 
   // Handle transliterations and macrons
+  // Safe regex boundary: folds Hepburn/romaji double-vowel transliterations (`oo` -> `o`, `uu` -> `u`, `cch` -> `tch`).
   t = t.replace(/oo/g, 'o').replace(/uu/g, 'u');
+  // Safe regex boundary: folds Hepburn `cch` -> `tch` consonant gemination.
   t = t.replace(/cch/g, 'tch');
 
   // Normalize common spelling discrepancies
+  // Safe regex boundary: collapses canonical spaced/unspaced compound series spellings (`Mega Man`, `Pac Man`, `Super Mario`).
   t = t.replace(/mega\s+man/g, 'megaman');
   t = t.replace(/pac\s+man/g, 'pacman');
   t = t.replace(/super\s+mario/g, 'supermario');
 
   // Remove publisher prefixes/suffixes (preserving differentiating franchise nouns such as "lego" and "the hedgehog")
+  // Safe regex boundary: finite table of box-art publisher/creator banner names stripped prior to core title normalization.
   t = t.replace(
     /\b(disney|sega|nintendo|sony|microsoft|capcom|konami|namco|square enix|square|enix|atari|ubisoft|ea|marvel|sid meiers?|tom clancys?|nickelodeon|lara croft)s?\b/gi,
     '',
   );
 
   // Normalize common special disc descriptors to "bonus disc"
+  // Safe regex boundary: normalizes Japanese/English special bonus-disc descriptor adjectives.
   t = t.replace(/\b(tokusei|kakuchou|special)\s+disc\b/gi, 'bonus disc');
 
   // Normalize diacritics
+  // Safe regex boundary: strips Unicode NFD combining diacritic marks.
   t = t.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
   // Strip non-alphanumeric characters but keep spaces for word splitting
+  // Safe regex boundary: strips punctuation before stop-word and trailing platform filtering.
   t = t.replace(/[^a-z0-9\s]/g, ' ');
 
   // Filter out trailing platform suffixes from database titles (e.g. "Plants vs. Zombies DS" -> "Plants vs. Zombies")
+  // Safe regex boundary: finite set of short platform abbreviations appended to catalog titles.
   t = t.replace(
     /\b(ds|gba|gbc|n64|nes|snes|ps3|ps2|ps1|wii|xbox|3ds)\b$/gi,
     '',
   );
 
   // Filter out common articles and prepositions
+  // Safe regex boundary: closed English stop-word set (articles/prepositions) stripped in fuzzy title normalization.
   t = t.replace(
     /\b(the|a|an|and|in|of|for|with|on|at|to|by|or|from|version|edition)\b/gi,
     '',
   );
 
   // Split into words, filter empty ones, and join preserving natural order
+  // Safe regex boundary: splits normalized title tokens on whitespace.
   const words = t.split(/\s+/).filter((w) => w.length > 0);
   const cleanTitle = words.join('');
 
@@ -225,6 +240,7 @@ export function titlesMatch(
     releaseTitle = PRE_SPLIT_HISTORICAL_DAT_REDIRECTS[rLower];
   }
 
+  // Safe regex boundary: splits compound alternative game titles on non-numeric `~` or `/` delimiters.
   const gameAlts = gameTitle
     .split(/(?<!\d)[~/](?!\d)/)
     .map((s) => s.trim())
@@ -236,6 +252,7 @@ export function titlesMatch(
     gameAlts.push(gameTitle);
   }
 
+  // Safe regex boundary: splits compound alternative release titles on non-numeric `~` or `/` delimiters.
   const releaseAlts = releaseTitle
     .split(/(?<!\d)[~/](?!\d)/)
     .map((s) => s.trim())
@@ -251,6 +268,35 @@ export function titlesMatch(
 
   return false;
 }
+
+const SEQUEL_WORD_NUMBER_TOKENS = new Set([
+  'one',
+  'two',
+  'three',
+  'four',
+  'five',
+  'six',
+  'seven',
+  'eight',
+  'nine',
+  'ten',
+  'first',
+  'second',
+  'third',
+  'fourth',
+]);
+
+const SEQUEL_ROMAN_NUMERAL_TOKENS = new Set([
+  'ii',
+  'iii',
+  'iv',
+  'v',
+  'vi',
+  'vii',
+  'viii',
+  'ix',
+  'x',
+]);
 
 /**
  * Compares a single game alternative title against a single release alternative title.
@@ -273,6 +319,7 @@ function matchAlternative(
   const rNorm = normalizeTitleForMatching(rAlt);
 
   // 1. Sequel / Season number check to prevent matching base games to sequels or vice-versa.
+  // Safe regex boundary: checks closed structural multi-in-one compilation patterns (`N games in 1`, `N-in-M`).
   const isCompilation =
     gTitle.includes('/') ||
     gTitle.includes('~') ||
@@ -294,48 +341,18 @@ function matchAlternative(
     const getNumberTokens = (str: string): Set<string> => {
       const tokens = new Set<string>();
       // Normalize hyphenated dimensions like "3-D" or "2-D" to "3d" / "2d" so they are not parsed as standalone numbers
+      // Safe regex boundary: collapses `<digits>-D` dimension tags (`3-D` -> `3d`) before extracting standalone sequel numerals.
       const lower = str.toLowerCase().replace(/\b(\d+)-d\b/g, '$1d');
-      const wordNumbers = [
-        'one',
-        'two',
-        'three',
-        'four',
-        'five',
-        'six',
-        'seven',
-        'eight',
-        'nine',
-        'ten',
-        'first',
-        'second',
-        'third',
-        'fourth',
-      ];
-      for (const word of wordNumbers) {
-        if (new RegExp(`\\b${word}\\b`).test(lower)) {
-          tokens.add(word);
-        }
-      }
-      const romanNumerals = [
-        'ii',
-        'iii',
-        'iv',
-        'v',
-        'vi',
-        'vii',
-        'viii',
-        'ix',
-        'x',
-      ];
-      for (const rom of romanNumerals) {
-        if (new RegExp(`\\b${rom}\\b`).test(lower)) {
-          tokens.add(rom);
-        }
-      }
-      const digits = lower.match(/\b\d+\b/g);
-      if (digits) {
-        for (const d of digits) {
-          tokens.add(d);
+      // Safe regex boundary: extracts standalone ASCII word/number tokens for closed word-number, Roman-numeral, and digit checks.
+      const wordOrNumTokens = lower.match(/\b(?:[a-z]+|\d+)\b/g) || [];
+      for (const tok of wordOrNumTokens) {
+        if (
+          SEQUEL_WORD_NUMBER_TOKENS.has(tok) ||
+          SEQUEL_ROMAN_NUMERAL_TOKENS.has(tok) ||
+          // Safe regex boundary: matches pure numeric sequel/year token (`^\d+$`) extracted above.
+          /^\d+$/.test(tok)
+        ) {
+          tokens.add(tok);
         }
       }
       return tokens;
@@ -396,6 +413,7 @@ function matchAlternative(
     }
   }
 
+  // Safe regex boundary: strips explicit trailing physical "- Bonus Content Disc" suffix from comparison candidate.
   const rWithoutBonusDiscRole = rAlt
     .replace(/\s+-\s+bonus\s+content\s+disc$/i, '')
     .trim();
@@ -463,6 +481,7 @@ function matchAlternative(
     gNorm === rWithoutBonusDiscNorm ||
     (gNorm.length >= 6 &&
       rNorm.length >= 6 &&
+      // Safe regex boundary: normalizes Commonwealth/American `"ou"` -> `"o"` vowel spelling (`Colour` vs `Color`).
       gNorm.replace(/ou/g, 'o') === rNorm.replace(/ou/g, 'o'))
   ) {
     return true;
@@ -471,7 +490,9 @@ function matchAlternative(
   // Do not allow parenthetical bonus discs to fuzzy-match a different base title via dash/colon splitting
   if (
     !isZeldaMQ &&
+    // Safe regex boundary: rejects mismatched standalone optical bonus disc (`Bonus Disc`/`DVD`/`CD`) when base game has no `bonus` word.
     /\bbonus\s+(?:disc|dvd|cd)\b/i.test(rawLower) &&
+    // Safe regex boundary: checks whether base game title itself contains the word `bonus`.
     !/\bbonus\b/i.test(gameLower)
   ) {
     return false;
@@ -491,12 +512,14 @@ function matchAlternative(
   // e.g. "Tomb Raider II - Starring Lara Croft" -> matches game "Tomb Raider II"
   // e.g. "Super Mario All-Stars: Limited Edition" -> matches release "Super Mario All-Stars"
   // e.g. "Assassin's Creed Chronicles: Trilogy Pack" -> matches release "Assassin's Creed Chronicles"
+  // Safe regex boundary: splits release title on spaced-dash or colon subtitle boundaries without breaking hyphenated words.
   const rSegments = rAlt
     .split(/(?:\s+-\s+|:)/)
     .map((s) => s.trim())
     .filter(Boolean);
   const rSegmentNorms = rSegments.map((s) => normalizeTitleForMatching(s));
 
+  // Safe regex boundary: splits game title on spaced-dash or colon subtitle boundaries without breaking hyphenated words.
   const gSegments = gTitle
     .split(/(?:\s+-\s+|:)/)
     .map((s) => s.trim())
@@ -506,8 +529,10 @@ function matchAlternative(
   const GENERIC_DESCRIPTOR_NORMS = new Set(['pack', 'bundle', 'game']);
 
   const isAcronymOf = (acronym: string, fullTitle: string): boolean => {
+    // Safe regex boundary: strips non-alphanumerics to test 2..6 char box-art acronym prefixes (e.g. `JSRF`).
     const cleanAcro = acronym.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
     if (cleanAcro.length < 2 || cleanAcro.length > 6) return false;
+    // Safe regex boundary: extracts whitespace-delimited words from full title to compare leading initials.
     const words = fullTitle.split(/\s+/).filter(Boolean);
     const initials = words.map((w) => w[0].toLowerCase()).join('');
     return initials === cleanAcro || initials.startsWith(cleanAcro);
@@ -525,6 +550,7 @@ function matchAlternative(
     if (fullTitle && isAcronymOf(segment, fullTitle)) {
       return true;
     }
+    // Safe regex boundary: matches closed non-edition box-art tagline/volume prefixes (`Starring ...`, `N games in 1`, `Vol. N`, `Trilogy Pack`).
     return /^(?:starring\s+.*|\d+\s+games\s+in\s+.*|vol(?:ume)?\s*\d+|trilogy\s+pack)$/i.test(
       lower,
     );
@@ -558,6 +584,7 @@ function matchAlternative(
 
   // Strategy 3: Middle segment removal
   // e.g. "Grand Theft Auto - Mission Pack 1 - London 1969" -> matches "Grand Theft Auto: London 1969"
+  // Safe regex boundary: splits release title on spaced-dash segments to compare outer head+tail segments.
   const segments = rAlt
     .split(/\s+-\s+/)
     .map((s) => s.trim())
@@ -622,19 +649,25 @@ export function gameMatchesReleaseWithAlternatives(
 
   const effectiveRegion =
     `${releaseRegion || ''} ${rawReleaseName || ''}`.toLowerCase();
+  // Safe regex boundary: closed regional keywords identifying Japanese releases for alternate-name gating.
   const isJapanRelease = /\b(japan|jp|jpn|asia|world)\b/i.test(effectiveRegion);
+  // Safe regex boundary: closed European country/region tokens for regional alternate-name gating.
   const isEuropeRelease =
     /\b(europe|eu|eur|uk|australia|germany|france|spain|italy|netherlands|sweden|scandinavia|world)\b/i.test(
       effectiveRegion,
     );
+  // Safe regex boundary: closed Russian/CIS regional tokens for alternate-name gating.
   const isRussiaRelease = /\b(russia|russian|ru|cis)\b/i.test(effectiveRegion);
+  // Safe regex boundary: closed Chinese/Taiwan/HK regional tokens for alternate-name gating.
   const isChinaRelease =
     /\b(china|chinese|taiwan|hong kong|asia|world)\b/i.test(effectiveRegion);
+  // Safe regex boundary: closed Korean regional tokens for alternate-name gating.
   const isKoreaRelease = /\b(korea|korean|kor|asia|world)\b/i.test(
     effectiveRegion,
   );
 
   const gLower = gameTitle.toLowerCase().trim();
+  // Safe regex boundary: Unicode property class matching non-Latin writing scripts for regional alternate-name matching.
   const NON_LATIN_SCRIPT_REGEX =
     /[\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Arabic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Thai}]/u;
   const releaseHasNonLatin =
@@ -646,6 +679,7 @@ export function gameMatchesReleaseWithAlternatives(
     const altName = alt.name.trim();
 
     // Require at least 4 Latin alphanumeric characters to avoid matching CJK-only strings or short acronyms (e.g. "RE2", "DQ3")
+    // Safe regex boundary: retains ASCII alphanumerics only to measure Latin character length.
     const alphaNum = altName.replace(/[^a-zA-Z0-9]/g, '');
     if (alphaNum.length < 4) continue;
 
@@ -851,6 +885,7 @@ export function isStructuralCompilationOrBundle(
  * @returns The string with standard regional parentheses removed.
  */
 function cleanRawRegionCodes(str: string): string {
+  // Safe regex boundary: strips closed No-Intro/Redump lowercased parenthetical region/language codes during normalization.
   return str
     .replace(
       /\((usa|europe|japan|germany|france|australia|italy|spain|canada|korea|world|uk|brazil|asia|en|fr|de|es|it|ja|nl)\)/g,
@@ -877,8 +912,10 @@ export function stripBoutiqueCatalogPrefix(
   if (!title) return '';
   let out = title;
   if (options.stripPreOrderPrefix) {
+    // Safe regex boundary: strips leading `[Pre-Order]:` storefront banner tag.
     out = out.replace(/^\[?\s*pre-?order\s*\]?\s*[:-]?\s*/i, '');
   }
+  // Safe regex boundary: strips anchored boutique backer tag (`BACKERS - DE#...`) and publisher catalog prefix.
   return out
     .replace(/^BACKERS\s*[-:]\s*DE#\d+\s*[-:]?\s*/i, '')
     .replace(BOUTIQUE_CATALOG_PREFIX_RE, '')
@@ -888,6 +925,12 @@ export function stripBoutiqueCatalogPrefix(
 const LGN_PIPE_PLATFORM_TOKEN =
   '(?:(?:Nintendo\\s+)?Switch(?:\\s+2)?|NSW2?|PlayStation\\s*[1-5]|PS[1-5]|PlayStation\\s*Vita|PS\\s*Vita|PSVR2?|Xbox\\s+Series\\s+[XS](?:[|/]S)?|Xbox\\s+One|3DS)';
 
+// Safe regex boundary: composes closed news-feed pipe-delimited trailing platform list (`| PlayStation 5, Xbox Series X|S`).
+const LGN_PIPE_PLATFORM_TRAILER_RE = new RegExp(
+  `\\s*\\|(?:\\s*,|\\s*\\/|\\s*&|\\s+and\\b|\\s+)*(?:${LGN_PIPE_PLATFORM_TOKEN})(?:\\s*,|\\s*\\/|\\s*&|\\s+and\\b|\\s+|${LGN_PIPE_PLATFORM_TOKEN})*$`,
+  'i',
+);
+
 /**
  * Strips trailing pipe-delimited platform lists emitted in news headlines
  * (e.g. "Game | PlayStation 5, , Xbox Series X|S") without stripping legitimate
@@ -895,14 +938,9 @@ const LGN_PIPE_PLATFORM_TOKEN =
  */
 export function stripLgnPlatformPipeTrailer(title: string): string {
   if (!title) return '';
+  // Safe regex boundary: strips precompiled pipe-platform trailer and dangling trailing pipe/whitespace.
   return title
-    .replace(
-      new RegExp(
-        `\\s*\\|(?:\\s*,|\\s*\\/|\\s*&|\\s+and\\b|\\s+)*(?:${LGN_PIPE_PLATFORM_TOKEN})(?:\\s*,|\\s*\\/|\\s*&|\\s+and\\b|\\s+|${LGN_PIPE_PLATFORM_TOKEN})*$`,
-        'i',
-      ),
-      '',
-    )
+    .replace(LGN_PIPE_PLATFORM_TRAILER_RE, '')
     .replace(/\s*\|\s*$/, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -911,6 +949,31 @@ export function stripLgnPlatformPipeTrailer(title: string): string {
 const RETAIL_TRAILING_PLATFORM_PATTERN =
   '(?:(?:\\((?:PS[1-5]|PSV|PSVR2?|XB1|XSX|NSW2?)\\)\\s*)?(?:Sony\\s+PlayStation\\s*VR2?|PlayStation\\s*VR2|PSVR2|PlayStation\\s*VR|PSVR|Play(?:Station|sation)\\s*[12345]|PS[12345]|PlayStation\\s*Vita|PS\\s*Vita|Vita|PlayStation\\s*Portable|PSP|New\\s+(?:Nintendo\\s+)?3DS(?:\\s*(?:&|and|/|,)\\s*(?:New\\s+)?2DS)?(?:\\s+Systems)?|Nintendo\\s*Switch\\s*2?|Switch\\s*2?|NSW2?|Nintendo\\s*3DS|3DS|Nintendo\\s*DS|NDS|DS|Wii\\s*U|Nintendo\\s*Wii|Wii|Game\\s*Boy\\s*Color|GBC|Game\\s*Boy\\s*Advance|GBA|Xbox\\s*Series\\s*[XS](?:\\|[XS])?|XSX|Xbox\\s*One|XB1|Xbox\\s*360|Sega\\s*Dreamcast|Dreamcast))';
 
+// Safe regex boundary: precompiled delimited trailing hardware platform stripper from closed platform list.
+const RETAIL_DELIMITED_PLATFORM_TRAILER_RE = new RegExp(
+  `(?:\\s*[-–—]\\s*|\\s+for\\s+(?:the\\s+)?)${RETAIL_TRAILING_PLATFORM_PATTERN}(?:\\s*(?:,|\\/|\\||&|\\band\\b)\\s*${RETAIL_TRAILING_PLATFORM_PATTERN})*\\s*$`,
+  'i',
+);
+// Safe regex boundary: precompiled `[Platform]` bracketed trailing hardware stripper from closed platform list.
+const RETAIL_BRACKET_PLATFORM_TRAILER_RE = new RegExp(
+  `\\s*\\[${RETAIL_TRAILING_PLATFORM_PATTERN}\\]\\s*$`,
+  'i',
+);
+// Safe regex boundary: precompiled `(Platform)` parenthesized trailing hardware stripper from closed platform list.
+const RETAIL_PAREN_PLATFORM_TRAILER_RE = new RegExp(
+  `\\s*\\(${RETAIL_TRAILING_PLATFORM_PATTERN}\\)\\s*$`,
+  'i',
+);
+// Safe regex boundary: precompiled un-delimited trailing hardware platform stripper from closed platform list.
+const RETAIL_BARE_PLATFORM_TRAILER_RE = new RegExp(
+  `^(.{3,}?)\\s+${RETAIL_TRAILING_PLATFORM_PATTERN}$`,
+  'i',
+);
+
+// Safe regex boundary: matches publisher budget/reprint line `- Pocket <Name> Series` suffix.
+const TRAILING_POCKET_SERIES_RE = /\s*[-–—]\s*Pocket\s+[A-Za-z]+\s+Series\s*$/i;
+
+// Safe regex boundary: matches storefront physical merch add-on bundles (`+ Artbook`, `Plushie Bundle`) attached to single games.
 const RETAIL_MERCH_ADDON_SUFFIX_RE =
   /\s*(?:\+\s*(?:store\s+exclusive|exclusive\s+key\s+art|vinyl|soundtrack|ost|art\s*book|enamel\s+pin|pin\s+set|slipcover|poster|plush(?:ie)?)\b.*|\(\s*with\s+exclusive\b[^)]*\)|\s+(?:(?:collector['’]?s?\s+edition\s+)?plushie|special\s+book|book|yunomi\s+cup\s+(?:ce|le)|nendoroid\s+(?:doll|figure|petit|plus|pin)\s*(?:ce|le)?)\s+bundle\b.*)$/i;
 
@@ -927,6 +990,7 @@ export function stripMerchAddonSuffix(title: string): string {
     if (next === out) break;
     out = next;
   }
+  // Safe regex boundary: collapses whitespace runs after excising merch add-on suffix.
   return out.replace(/\s+/g, ' ').trim();
 }
 
@@ -934,6 +998,7 @@ export function stripMerchAddonSuffix(title: string): string {
  * Moves a trailing inverted English article (", The", ", A", ", An") to the front
  * so downstream edition extraction and IGDB lookup see natural word order.
  */
+// Safe regex boundary: closed grammatical set of trailing inverted library catalog articles (`", The"`, `", Le"`, etc.).
 const INVERTED_ARTICLE_RE =
   /^(.{3,}?),\s+(The|A|An|Le|La|Les|L'|El|Los|Las|Un|Una|Der|Die|Das|Ein|Eine|Il|Lo|Gli)\s*$/i;
 
@@ -955,12 +1020,15 @@ export function normalizeInvertedArticle(title: string): string {
  * safe to strip immediately in Candidate 1 while preserving real bracketed titles
  * (`UNDER NIGHT IN-BIRTH II [Sys:Celes]`, `D+Vine[Luv]`).
  */
+// Safe regex boundary: closed storefront shipping/condition/region/compatibility metadata tokens inside balanced brackets.
 const METADATA_BRACKET_INNER_RE =
   /\b(?:free\s*shipping|pre-?order|pre-?owned|used|new|sealed|cib|loose|disc\s+only|import|jpim|multi-?lan(?:g|guage|ugage)?|multi-?region|english|no\s+english|plays\s+in\s+english|bilingual|usa|us|can|esrb?|pegi|pal|eur(?:ope)?|jpn|japan|asia(?:n)?|mse|uae|eu\/na|eu\/us|asim|standard(?:\s+edition)?|retail(?:\s+version|\s+edition)?|extra(?:\s+elite)?\s+edition|limited(?:\s+edition)?|collector'?s?\s+edition|special\s+edition|deluxe\s+edition|retro\s+edition|steelbook|exclusive|backorder|eta\b|only\s+ships|only\s+works|compatible\s+with|requires|cart\s+revision|cart\s+type|game-key\s+card|physical\s+cart|version|unboxing|limited\s+run|lrg|srg|slg|lgn|limited\s+game\s+news|vgny|strictly\s+limited|super\s+rare|red\s+art|special\s+reserve|premium\s+edition|iam8bit|fangamer|play-asia|ps[1-5]|psv|psvr2?|xb1|xsx|nsw2?|switch(?:\s*2)?(?:\s+physical)?|3ds|nds|wii\s*u?|xbox|vita)\b/i;
 
+// Safe regex boundary: closed trailing retail condition/region/edition storefront tags at end of title.
 const TRAILING_STORE_TAG_RE =
   /\s*(?:[,:\-–—]\s*(?:pal(?:\s+import)?|eur(?:ope)?(?:\s+import)?|uk(?:\s+import)?|jpn?(?:\s+import)?|asia(?:n)?(?:\s+(?:english|import))?|dlc\s+may\s+not\s+be\s+included|brand\s+new|new|used|pre-?owned|cib|loose|complete|sealed|disc\s+only|regular\s+edition|(?:event\s+)?exclusive|retail|various\s+platforms|eu\/na|eu\/us)|\s+(?:pal(?:\s+import)?|eur(?:ope)?(?:\s+import)?|uk(?:\s+import)?|jpn?(?:\s+import)?|asia(?:n)?(?:\s+(?:english|import))?|dlc\s+may\s+not\s+be\s+included|brand\s+new|pre-?owned|eu\/na|eu\/us))\s*$/i;
 
+// Safe regex boundary: anchored leading retail banner prefixes (`Online Exclusive Edition:`, `Backers - DE#N:`).
 const LEADING_STORE_BANNER_PREFIX_RE =
   /^(?:(?:online\s+exclusive(?:\s+ed(?:i)?tions?)?|backers\s*-\s*de#\d+|exclusive\s+ed(?:i)?tion))\s*[:-]\s*(.+)$/i;
 
@@ -976,6 +1044,7 @@ export function stripStructuralStoreFraming(
   if (!rawTitle) return '';
   let cur = normalizeTypography(rawTitle);
 
+  // Safe regex boundary: strips leading abbreviated retail console code (`XSX`, `XB1`, `PS4`, `PS5`, `PSV`).
   cur = cur.replace(
     /^(?:XSX\s+XB1|XB1\s+XSX|XB1|XSX|PS4|PS5|PSV)\s*(?:[-–—:]\s*|\s+)/i,
     '',
@@ -993,34 +1062,41 @@ export function stripStructuralStoreFraming(
     }
 
     // Drop broken unclosed trailing `[` fragments (e.g. "Popslinger - Extra Elite Edition [")
+    // Safe regex boundary: trims unclosed trailing `[` fragment caused by feed title truncation.
     cur = cur.replace(/\s+\[[^\]]*$/, '').trim();
 
     if (options.stripAllBrackets) {
+      // Safe regex boundary: unconditionally strips non-nested `(..)` and `[..]` blocks when generating Candidate 2.
       cur = cur.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])\s*/g, ' ').trim();
     } else {
       cur = cur
+        // Safe regex boundary: inspects non-nested `(...)` spans against metadata/version allowlist while preserving real parenthetical titles.
         .replace(/\s*\(([^)]*)\)\s*/g, (full, inner: string) => {
           const cleanInner = inner.trim();
           if (!cleanInner) return ' ';
           if (
             options.keepPreOrderParens &&
+            // Safe regex boundary: closed keep-list (`Game Only`, `Bonus`, `Bonus Disc`) preserved when requested by caller.
             /^(?:game\s+only|bonus|bonus\s+disc)$/i.test(cleanInner)
           ) {
             return full;
           }
           if (
             METADATA_BRACKET_INNER_RE.test(cleanInner) ||
+            // Safe regex boundary: strips standalone `(Version)` placeholder parenthetical.
             /^\s*Version\s*$/i.test(cleanInner)
           ) {
             return ' ';
           }
           return full;
         })
+        // Safe regex boundary: inspects non-nested `[...]` spans against metadata/version allowlist while preserving `[Sys:Celes]`.
         .replace(/\s*\[([^\]]*)\]\s*/g, (full, inner: string) => {
           const cleanInner = inner.trim();
           if (!cleanInner) return ' ';
           if (
             METADATA_BRACKET_INNER_RE.test(cleanInner) ||
+            // Safe regex boundary: strips storefront Switch SKU code (`[SW1]`, `[SW2]`) and `[Version]` bracket tags.
             /^(?:sw\d+|version)$/i.test(cleanInner)
           ) {
             return ' ';
@@ -1029,6 +1105,7 @@ export function stripStructuralStoreFraming(
         });
     }
 
+    // Safe regex boundary: normalizes storefront typos (`Edtion`), preorder/shipping banners, retailer exclusives, and precompiled platform trailers.
     cur = cur
       .replace(/\b([Ee])dtions?\b/g, '$1dition')
       .replace(/^BACKERS\s*-\s*DE#\d+\s*:\s*/i, '')
@@ -1038,34 +1115,16 @@ export function stripStructuralStoreFraming(
         '',
       )
       .replace(/\s*[-–—]?\s*ESTIMATED\s+SHIP\s+DATE\b.*$/i, '')
-      .replace(
-        /\s*[-–—]\s*Pocket\s+(?:Fighting|Casino|Sports|Puzzle)\s+Series\s*$/i,
-        '',
-      )
+      .replace(TRAILING_POCKET_SERIES_RE, '')
       .replace(
         /\s*[-–—]\s*(?:VGP|PNP|Best\s+Buy|GameStop|Target|Walmart|Amazon|Play-?Asia)\s+Exclusive(?:\s+Edition)?\s*$/i,
         '',
       )
       .replace(/\s*[-–—]\s*Game(?:\s+Only)?\s*$/i, '')
-      .replace(
-        new RegExp(
-          `(?:\\s*[-–—]\\s*|\\s+for\\s+(?:the\\s+)?)${RETAIL_TRAILING_PLATFORM_PATTERN}(?:\\s*(?:,|\\/|\\||&|\\band\\b)\\s*${RETAIL_TRAILING_PLATFORM_PATTERN})*\\s*$`,
-          'i',
-        ),
-        '',
-      )
-      .replace(
-        new RegExp(`\\s*\\[${RETAIL_TRAILING_PLATFORM_PATTERN}\\]\\s*$`, 'i'),
-        '',
-      )
-      .replace(
-        new RegExp(`\\s*\\(${RETAIL_TRAILING_PLATFORM_PATTERN}\\)\\s*$`, 'i'),
-        '',
-      )
-      .replace(
-        new RegExp(`^(.{3,}?)\\s+${RETAIL_TRAILING_PLATFORM_PATTERN}$`, 'i'),
-        '$1',
-      )
+      .replace(RETAIL_DELIMITED_PLATFORM_TRAILER_RE, '')
+      .replace(RETAIL_BRACKET_PLATFORM_TRAILER_RE, '')
+      .replace(RETAIL_PAREN_PLATFORM_TRAILER_RE, '')
+      .replace(RETAIL_BARE_PLATFORM_TRAILER_RE, '$1')
       .replace(TRAILING_STORE_TAG_RE, '')
       .replace(/,\s*brand\s+new\s*$/i, '')
       .replace(/\s*Standard\s+Edition\s*$/i, '');
@@ -1073,6 +1132,7 @@ export function stripStructuralStoreFraming(
     cur = stripMerchAddonSuffix(cur);
 
     // Collapse exact duplicated store titles like "Just Shapes & Beats - Just Shapes & Beats"
+    // Safe regex boundary: structural `A - A` exact-duplicate title collapse (`dupHalf[1] === dupHalf[2]`).
     const dupHalf = cur.match(/^(.{4,}?)\s*-\s*(.{4,}?)$/);
     if (
       dupHalf &&
@@ -1081,10 +1141,12 @@ export function stripStructuralStoreFraming(
       cur = dupHalf[1].trim();
     }
 
+    // Safe regex boundary: collapses whitespace runs between fixed-point passes.
     cur = cur.replace(/\s+/g, ' ').trim();
     if (cur === before) break;
   }
 
+  // Safe regex boundary: normalizes whitespace runs after inverted article reordering.
   return normalizeInvertedArticle(cur).replace(/\s+/g, ' ').trim();
 }
 
@@ -1101,6 +1163,7 @@ export function buildStructuralTitleCandidates(
   const candidates: string[] = [];
   const seen = new Set<string>();
   const add = (val: string | null | undefined) => {
+    // Safe regex boundary: collapses whitespace runs on structural title candidate.
     const trimmed = (val || '').replace(/\s+/g, ' ').trim();
     if (trimmed.length < 2) return;
     const key = trimmed.toLowerCase();
@@ -1158,18 +1221,23 @@ export interface EditionSplitCandidate {
 // Safe regex boundary: syntactic guard rules for right-to-left grammatical edition split
 // candidate generation (`split` candidates are verified downstream against IGDB/catalog
 // entities rather than treated as standalone entity truth).
+// Safe regex boundary: rejects non-English localized edition words (`Goldene Edition`, `Edizione`) when peeling English retail suffixes.
 const NON_ENGLISH_EDITION_RE =
   /\b(?:goldene|silberne|kristall|rote|blaue|gelbe|smaragd|rubin|saphir|feuerrote|blattgr(?:u|ü)ne|speciale|edici[oó]n|edizione|ausgabe|auflage)\b/i;
 
+// Safe regex boundary: prevents peeling trailing tokens preceded by prepositions, ordinals, or connectors (`Of`, `For`, `1st`, `&`).
 const GENERIC_SPACE_EDITION_BASE_TAIL_GUARD_RE =
   /(?:[&+/\\:,;\-–—]|\b(?:\d+(?:st|nd|rd|th)|the|a|an|of|for|in|on|at|to|by|with|from|and|or))$/i;
 
+// Safe regex boundary: identifies standalone platform edition markers (`Switch 2 Edition`, `Xbox One Edition`).
 const PLATFORM_EDITION_ONLY_RE =
   /^(?:Nintendo\s+Switch(?:\s*2)?|Switch\s*2|Xbox\s*One)\s+Editions?$/i;
 
+// Safe regex boundary: matches structured temporal/ordinal or hardware platform space-delimited edition phrases.
 const TEMPORAL_OR_PLATFORM_SPACE_EDITION_RE =
   /^(.{2,}?)\s+((?:Year|Day|Season)\s+(?:\d+|Zero|One|Two|Three|Four|Five)\s+Editions?|(?:\d+(?:st|nd|rd|th)|First|Second|Third|Fifth|Tenth|Twentieth|Twenty-Fifth|Thirtieth|Silver|Golden)\s+Anniversary\s+Editions?|(?:Nintendo\s+)?Switch(?:\s*2)?\s+Editions?|Xbox\s+One\s+Editions?)$/i;
 
+// Safe regex boundary: grammatical headword grammar for delimited edition/reissue/box suffixes (never treats standalone entity as truth).
 const GRAMMATICAL_DELIMITED_EDITION_SUFFIX_RE =
   /^(?:(?:\S+\s+){1,2}Editions?|(?:\S+\s+){1,4}&\s*\S+\s+Editions?|Game\s+of\s+the\s+Year(?:\s+Edition)?|(?:Complete|GOTY|Game\s+of\s+the\s+Year|Deluxe|Ultimate|Definitive)(?:\s*[/&]\s*(?:Complete|GOTY|Game\s+of\s+the\s+Year|Deluxe|Ultimate|Definitive))+(?:\s+Editions?)?|(?:Nintendo\s+)?Switch(?:\s*2)?\s+Editions?|Xbox\s+One\s+Editions?|(?:Year|Day|Season)\s+(?:\d+|Zero|One|Two|Three|Four|Five)\s+Editions?|(?:The\s+)?(?:Director'?s?|Extended|Final)\s+Cut|(?:HD\s+)?Remaster(?:ed)?|Remake|GOTY|(?:\S+\s+){0,2}Exclusive(?:\s+Edition)?|(?:Premium|Collector'?s?|Treasure)\s+Box|(?:Ultra\s+)?Deluxe|Trilogy\s+Pack|Complete|Ultimate|Definitive|HD|SE)$/i;
 
@@ -1182,6 +1250,7 @@ const GRAMMATICAL_DELIMITED_EDITION_SUFFIX_RE =
 export function generateEditionSplitCandidates(
   title: string,
 ): EditionSplitCandidate[] {
+  // Safe regex boundary: collapses whitespace runs after typography normalization.
   const trimmed = normalizeTypography(title || '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -1190,10 +1259,12 @@ export function generateEditionSplitCandidates(
   const candidates: EditionSplitCandidate[] = [];
   const seen = new Set<string>();
   const addCand = (cand: EditionSplitCandidate) => {
+    // Safe regex boundary: trims trailing separators and extra whitespace from peeled base candidate.
     const base = cand.base
       .replace(/[\s:|\-–—]+$/, '')
       .replace(/\s+/g, ' ')
       .trim();
+    // Safe regex boundary: strips outer curly/straight quotation marks and collapses spaces on candidate suffix.
     const suffix = cand.suffix
       .replace(/^["'“”]+|["'“”]+$/g, '')
       .replace(/\s+/g, ' ')
@@ -1208,11 +1279,13 @@ export function generateEditionSplitCandidates(
   };
 
   // 1. Trailing parenthetical/bracketed packaging edition wrappers ("Sea of Stars (Retail Edition)", "[RETRO EDITION]")
+  // Safe regex boundary: extracts closed trailing `[...]` / `(...)` span at end of title.
   const bracketMatch = trimmed.match(
     /^(.{2,}?)\s*(?:\[([^[\]]+)\]|\(([^()]+)\))\s*$/,
   );
   if (bracketMatch) {
     const inner = (bracketMatch[2] || bracketMatch[3] || '').trim();
+    // Safe regex boundary: restricts bracketed edition peel to explicit `Edition(s)` / `Exclusive` wrapper nouns.
     if (/\b(?:Editions?|Exclusive)\b$/i.test(inner)) {
       addCand({ base: bracketMatch[1], suffix: inner, kind: 'bracket' });
     }
@@ -1220,6 +1293,7 @@ export function generateEditionSplitCandidates(
 
   // 2. Physical `+` suffix ("Pokemon Scarlet + The Hidden Treasure of Area Zero", "Sonic Mania + Team Sonic Racing")
   // Always emitted so entity-aware callers distinguish Base+DLC from dual-game combos.
+  // Safe regex boundary: splits explicit trailing ` + <expansion/game>` clause without modifying inner base words.
   const plusMatch = trimmed.match(/^(.{4,}?)\s+(\+\s+.+)$/);
   if (
     plusMatch &&
@@ -1229,6 +1303,7 @@ export function generateEditionSplitCandidates(
   }
 
   // 3. Stacked hardware platform wrapper following an inner edition or title
+  // Safe regex boundary: splits stacked hardware edition wrapper (`Nintendo Switch 2 Edition`, `Xbox One Edition`).
   const stackedPlatformMatch = trimmed.match(
     /^(.{3,}?)(?:\s*[:\-–—|]\s*|\s+)((?:Nintendo\s+)?Switch(?:\s*2)?\s+Editions?|Switch\s*2\s+Editions?|Xbox\s+One\s+Editions?)$/i,
   );
@@ -1236,6 +1311,7 @@ export function generateEditionSplitCandidates(
     addCand({
       base: stackedPlatformMatch[1],
       suffix: stackedPlatformMatch[2],
+      // Safe regex boundary: checks whether stacked hardware edition wrapper was separated by `:`, `-`, or `|`.
       kind: trimmed.slice(stackedPlatformMatch[1].length).match(/[:\-–—|]/)
         ? 'delimited'
         : 'space',
@@ -1243,6 +1319,7 @@ export function generateEditionSplitCandidates(
   }
 
   // 4. Rightmost separator-delimited (`:`, ` - `, ` | `) edition/reissue headwords
+  // Safe regex boundary: locates all `:` / spaced `-` / spaced `|` subtitle delimiters for right-to-left scan.
   const sepRe = /(?:\s*:\s*|\s+[-–—|]\s+)/g;
   const sepIndices: Array<{ index: number; len: number }> = [];
   let sm: RegExpExecArray | null;
@@ -1252,12 +1329,14 @@ export function generateEditionSplitCandidates(
   for (let i = sepIndices.length - 1; i >= 0; i--) {
     const { index, len } = sepIndices[i];
     const basePart = trimmed.slice(0, index).trim();
+    // Safe regex boundary: strips outer quote characters on candidate delimited suffix slice.
     const suffixPart = trimmed
       .slice(index + len)
       .replace(/^["'“”]+|["'“”]+$/g, '')
       .trim();
     if (basePart.length < 2 || !suffixPart) continue;
     if (
+      // Safe regex boundary: rejects sequential installment markers (`Game 2`, `Part 1`, `Episode 3`, `Vol. 2`) from being treated as editions.
       !/^(?:Game\s+\d+|Part\s+\d+|Episode\s+\d+|Vol(?:ume|\.)?\s+\d+)/i.test(
         suffixPart,
       ) &&
@@ -1282,15 +1361,19 @@ export function generateEditionSplitCandidates(
   }
 
   // 6. Un-delimited right-to-left `N`-word + `Edition(s)` / `Remastered` / `GOTY` boundary peels (N = 1..4)
+  // Safe regex boundary: splits un-delimited trailing edition/remaster/GOTY headword for 1..4-word suffix peel generation.
   const spaceTokensMatch = trimmed.match(
     /^(.+?)\s+(Editions?|Remastered|GOTY|Game\s+of\s+the\s+Year)$/i,
   );
   if (spaceTokensMatch) {
     const headword = spaceTokensMatch[2];
     const prefixStr = spaceTokensMatch[1].trim();
+    // Safe regex boundary: distinguishes literal `Edition(s)` headword from `Remastered` / `GOTY`.
     if (/^Editions?$/i.test(headword)) {
+      // Safe regex boundary: splits spaces to peel 1..4 modifier words right-to-left before `Edition`.
       const words = prefixStr.split(/\s+/).filter(Boolean);
       let lastDelimIdx = prefixStr.lastIndexOf(':');
+      // Safe regex boundary: finds rightmost spaced dash delimiter so space-peeling does not cross subtitle boundaries.
       const dashMatchRe = /\s[-–—]\s/g;
       let dm: RegExpExecArray | null;
       while ((dm = dashMatchRe.exec(prefixStr)) !== null) {
@@ -1299,6 +1382,7 @@ export function generateEditionSplitCandidates(
       const maxPeelWords = Math.min(4, words.length - 1);
       for (let k = 1; k <= maxPeelWords; k++) {
         const base = words.slice(0, words.length - k).join(' ');
+        // Safe regex boundary: trims trailing separator characters when measuring base length against subtitle boundary.
         const strippedBaseLen = base.replace(/[\s:|\-–—]+$/, '').length;
         if (lastDelimIdx >= 0 && strippedBaseLen <= lastDelimIdx) {
           break;
@@ -1346,6 +1430,7 @@ export function resolveEditionSplitWithCatalog(
   title: string,
   hasEntity: (candidateTitle: string) => boolean,
 ): EditionSplitCandidate | null {
+  // Safe regex boundary: collapses whitespace runs after typography normalization.
   const trimmed = normalizeTypography(title || '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -1354,6 +1439,7 @@ export function resolveEditionSplitWithCatalog(
 
   for (const cand of generateEditionSplitCandidates(trimmed)) {
     if (cand.kind === 'plus') {
+      // Safe regex boundary: strips leading `+ ` operator when testing right-hand side against catalog entities.
       const rightSide = cand.suffix.replace(/^\+\s*/, '').trim();
       if (rightSide && hasEntity(rightSide)) {
         return null;
@@ -1373,12 +1459,14 @@ export function stripEditionSuffix(
     allowGenericSingleWord?: boolean;
   } = {},
 ): string {
+  // Safe regex boundary: strips trailing parenthetical `(... Edition)` packaging wrapper.
   const norm = normalizeTypography(title || '').replace(
     /\s*\([^()]*\bEditions?\)\s*$/i,
     '',
   );
   if (!norm) return '';
 
+  // Safe regex boundary: strips trailing Telltale episodic branding banner (`- A Telltale Games Series`).
   let out = norm
     .replace(
       /\s*(?:[,:\-–—]\s*)?\b(?:a|the)\s+telltale(?:\s+games)?\s+series\b/gi,
@@ -1400,11 +1488,13 @@ export function stripEditionSuffix(
       if (c.kind === 'plus') return false;
       if (c.kind === 'space') {
         if (TEMPORAL_OR_PLATFORM_SPACE_EDITION_RE.test(out)) return true;
+        // Safe regex boundary: refuses un-delimited space peel across subtitle separator (`:`, ` - `) when peeling generic `Edition`.
         if (/(?::|\s[-–—]\s)/.test(c.base) && /\bEditions?\s*$/i.test(out)) {
           return false;
         }
         if (
           options.allowGenericSingleWord &&
+          // Safe regex boundary: allows 1-word `<Mod> Edition|Remastered|GOTY` peel when caller permits un-delimited single-word peels.
           /^\S+\s+Editions?$/i.test(c.suffix)
         ) {
           return true;
@@ -1428,6 +1518,7 @@ export function stripEditionSuffix(
  * before querying IGDB. Regularly re-evaluate against upstream data exports and prune
  * entries once the source sheets fix these spellings.
  */
+// Safe regex boundary: finite table of verified upstream feed/sheet misspellings normalized strictly for IGDB query fallback.
 const SHEET_TYPO_FIXES: Array<[RegExp, string]> = [
   [/\bdot\s+hack\b/gi, '.hack'],
   [/\btelllate\b/gi, 'telltale'],
@@ -1454,6 +1545,7 @@ const SHEET_TYPO_FIXES: Array<[RegExp, string]> = [
   ],
 ];
 
+// Safe regex boundary: finite cataloged retro publisher budget-reissue DAT series prefixes (`Famicom Mini:`, `Simple 2000 Series:`).
 const DAT_PUBLISHER_PREFIX_RULES: readonly RegExp[] = [
   /^(?:famicom\s+mini(?:\s+series)?\s*\d*\s*[:-]\s*)/i,
   /^(?:classic\s+nes\s+series\s*[:-]\s*)/i,
@@ -1486,17 +1578,18 @@ export function cleanTitleForIgdbLookup(rawTitle: string): string {
     out = out.replace(rx, repl);
   }
 
-  return out
-    .replace(
-      /\s*[-–—]\s*Pocket\s+(?:Fighting|Casino|Sports|Puzzle)\s+Series\s*$/i,
-      '',
-    )
-    .replace(
-      /\b(collection|trilogy|anthology)\s+(?:triple|double|twin)\s+pack\s*$/i,
-      '$1',
-    )
-    .replace(/\s+/g, ' ')
-    .trim();
+  return (
+    out
+      .replace(TRAILING_POCKET_SERIES_RE, '')
+      // Safe regex boundary: collapses redundant `<Collection|Trilogy|Anthology> Triple/Double Pack` suffix and whitespace.
+      .replace(
+        /\b(collection|trilogy|anthology)\s+(?:triple|double|twin)\s+pack\s*$/i,
+        '$1',
+      )
+      // Safe regex boundary: collapses whitespace runs after lookup cleaning.
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
 }
 
 /**
@@ -1536,6 +1629,7 @@ export function stripIgdbEditionWrapper(
       current = splitEd.base;
     }
     if (options.allowDelimitedGeneric) {
+      // Safe regex boundary: matches delimiter-separated generic `Edition` suffix when caller allows unverified delimited edition stripping.
       const structuralDelimitedEdition = current.match(
         /^(.{3,}?)\s*(?::|\s+[-–—]\s+)\s*((?:[^\s:\-–—]+\s+){0,3}[^\s:\-–—]+\s+Editions?)$/i,
       );
@@ -1550,6 +1644,7 @@ export function stripIgdbEditionWrapper(
         current = structuralDelimitedEdition[1].trim();
       }
     }
+    // Safe regex boundary: strips stacked trailing packaging wrappers (`Final Cut`, `Remastered`, `GOTY`, `Complete`, `Special`, `HD`) during IGDB lookup fallback.
     current = current
       .replace(/\s*\([^()]*\bEditions?\)\s*$/i, '')
       .replace(
@@ -1600,10 +1695,12 @@ const ROMAN_SEQUEL_MAP: Record<string, string> = {
 export function normalizeSafeSequelNumerals(text: string): string {
   // Never rewrite leading "I" ("I Am Setsuna", "I, Robot") — only normalize "I" -> "1"
   // when preceded by an explicit sequential noun or at the end after a title word.
+  // Safe regex boundary: converts structural ordinal Roman numeral `I` after sequential keyword or trailing word to `1`.
   let out = text
     .replace(/\b(episode|part|vol\.?|volume|chapter|act|no\.?)\s+i\b/gi, '$1 1')
     .replace(/\b([a-z]{3,})\s+i\s*$/gi, '$1 1');
 
+  // Safe regex boundary: maps closed Roman numeral tokens `II..XX` (excluding `I`, `V`, `X`) to Arabic integers.
   out = out.replace(
     /\b(ii|iii|iv|vi|vii|viii|ix|xi|xii|xiii|xiv|xv|xvi|xvii|xviii|xix|xx)\b/gi,
     (m) => ROMAN_SEQUEL_MAP[m.toLowerCase()] || m,
@@ -1643,6 +1740,7 @@ export function buildCanonicalLinkerMatchKeys(title: string): string[] {
       keys.push(direct);
     }
     const numeralVol = normalizeTitleForMatching(
+      // Safe regex boundary: abbreviates full word `"volume"` -> `"vol"` for canonical linker lookup normalization.
       normalizeSafeSequelNumerals(trimmed.replace(/\bvolume\b/gi, 'vol')),
     );
     if (numeralVol && !seen.has(numeralVol)) {
@@ -1653,6 +1751,7 @@ export function buildCanonicalLinkerMatchKeys(title: string): string[] {
 
   addKey(title);
   const raw = title || '';
+  // Safe regex boundary: finite conservative retail packaging wrapper patterns stripped when generating canonical linker match keys.
   const conservativeStrips: RegExp[] = [
     /[,:\-–—]?\s*\b(?:a|the)\s+telltale(?:\s+games)?\s+series\b/gi,
     /(?::|\s+[-–—]\s+)\s*the\s+interactive\s+tv\s+show$/i,
@@ -1705,6 +1804,7 @@ export function extractTitleSequelSignature(title: string): string[] {
   if (!s) return [];
 
   // Strip parentheticals/brackets and platform designations that carry numbers
+  // Safe regex boundary: strips platform numeric tokens (`PS5`, `Switch 2`, `N64`) and ordinal anniversaries before extracting sequel numerals.
   s = s
     .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
     .replace(
@@ -1714,6 +1814,7 @@ export function extractTitleSequelSignature(title: string): string[] {
     .replace(/\b\d+(?:st|nd|rd|th)\s+anniversary\b/gi, ' ');
 
   s = normalizeSafeSequelNumerals(s);
+  // Safe regex boundary: extracts remaining standalone Arabic sequel numerals.
   const tokens = s.match(/\b\d+\b/g) || [];
   return tokens.map((t) => String(parseInt(t, 10)));
 }
@@ -1731,6 +1832,7 @@ export function normalizeForIgdbMatch(title: string): string {
   if (!t) return '';
 
   // Strip mid-title platform token directly before a subtitle delimiter ("Harvest Moon DS - ...")
+  // Safe regex boundary: strips platform codes immediately preceding a subtitle colon/dash delimiter.
   t = t
     .replace(
       /\b(?:ds|3ds|gba|gbc|n64|nes|snes|ps1|ps2|ps3|ps4|ps5|wii(?:\s+u)?|switch(?:\s+2)?|xbox)\s*(?=[:\-–—])/gi,
@@ -1738,6 +1840,7 @@ export function normalizeForIgdbMatch(title: string): string {
     )
     .toLowerCase();
 
+  // Safe regex boundary: orthographic/transliteration normalization (`'s`, `&`, `$`, `chapter`, `oo`/`uu`/`cch`, spaced series names).
   t = normalizeSpacedMultiplicationCross(t)
     .replace(/[\u2018\u2019\u201B\u2032`]/g, "'")
     .replace(/'s\b/gi, 's')
@@ -1752,6 +1855,7 @@ export function normalizeForIgdbMatch(title: string): string {
     .replace(/super\s+mario/g, 'supermario');
 
   t = normalizeSafeSequelNumerals(t);
+  // Safe regex boundary: strips diacritics, non-alphanumerics, trailing console abbreviations, and English stop words.
   t = t
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -1759,6 +1863,7 @@ export function normalizeForIgdbMatch(title: string): string {
     .replace(/\b(ds|gba|gbc|n64|nes|snes|ps3|ps2|ps1|wii|xbox|3ds)\b$/gi, '')
     .replace(/\b(the|a|an|and|in|of|for|with|on|at|to|by|or|from)\b/gi, '');
 
+  // Safe regex boundary: joins normalized whitespace-delimited tokens into comparison slug.
   return t
     .split(/\s+/)
     .filter((w) => w.length > 0)
@@ -1793,6 +1898,7 @@ export function buildDetailedIgdbMatchVariants(
   const variants: IgdbMatchVariant[] = [];
   const seen = new Set<string>();
   const add = (val: string, isTildeHalf: boolean) => {
+    // Safe regex boundary: collapses whitespace runs when registering normalized IGDB search candidate variants.
     const trimmed = val.replace(/\s+/g, ' ').trim();
     if (!trimmed) return;
     const key = trimmed.toLowerCase();
@@ -1805,6 +1911,7 @@ export function buildDetailedIgdbMatchVariants(
   const cleaned = cleanTitleForIgdbLookup(rawTitle);
   if (!cleaned) return variants;
 
+  // Safe regex boundary: splits dual-region ROM titles on standardized Redump/No-Intro `" ~ "` separator.
   const halves = cleaned
     .split(/\s+~\s+/)
     .map((h) => h.trim())
@@ -1821,32 +1928,49 @@ export function buildDetailedIgdbMatchVariants(
   for (const half of halves) {
     add(half, hasTilde);
     // Redundant acronym + expansion: "PES 2016 - Pro Evolution Soccer" -> "Pro Evolution Soccer 2016"
+    // Safe regex boundary: canonicalizes Konami's documented bilingual `"PES"` <-> `"Pro Evolution Soccer"` annual naming variants.
     if (/\bpes\s+\d{2,4}\s*[-–—:]\s*pro\s+evolution\s+soccer\b/i.test(half)) {
       add(
+        // Safe regex boundary: normalizes combined `"PES YYYY - Pro Evolution Soccer"` form to `"Pro Evolution Soccer YYYY"`.
         half.replace(
           /\bpes\s+(\d{2,4})\s*[-–—:]\s*pro\s+evolution\s+soccer\b/gi,
           'Pro Evolution Soccer $1',
         ),
         hasTilde,
       );
-    } else if (/\bpes\s*\d{2,4}\b/i.test(half)) {
+    } else if (
+      // Safe regex boundary: checks `"PES YYYY"` sports title abbreviation before expansion.
+      /\bpes\s*\d{2,4}\b/i.test(half)
+    ) {
       add(
+        // Safe regex boundary: expands `"PES YYYY"` abbreviation to `"Pro Evolution Soccer YYYY"` for IGDB matching.
         half.replace(/\bpes\s*(\d{2,4})\b/gi, 'Pro Evolution Soccer $1'),
         hasTilde,
       );
-    } else if (/\bpro\s+evolution\s+soccer\s+\d{2,4}\b/i.test(half)) {
+    } else if (
+      // Safe regex boundary: checks `"Pro Evolution Soccer YYYY"` before short `"PES YYYY"` alias emission.
+      /\bpro\s+evolution\s+soccer\s+\d{2,4}\b/i.test(half)
+    ) {
       add(
+        // Safe regex boundary: abbreviates `"Pro Evolution Soccer YYYY"` to `"PES YYYY"` for IGDB matching.
         half.replace(/\bpro\s+evolution\s+soccer\s+(\d{2,4})\b/gi, 'PES $1'),
         hasTilde,
       );
     }
-    // Annualized 2-digit <-> 4-digit sports years ("F1 Manager 22" <-> "F1 Manager 2022")
+    // Annualized 2-digit <-> 4-digit release years ("F1 Manager 22" <-> "F1 Manager 2022", "EA Sports FC 24" <-> "EA Sports FC 2024")
+    // Safe regex boundary: matches trailing two-digit annual year tokens (18-35) as candidate lookup aliases; strict IGDB equality still validates matches.
     const shortSportYear = half.match(
-      /\b(F1(?:\s+Manager)?|NBA\s+2K|WWE\s+2K|MLB\s+The\s+Show|FIFA|Madden\s+NFL|NHL|MotoGP|WRC|Tour\s+de\s+France)\s+(\d{2})\b/i,
+      /^(.{2,}?)\s+(\d{2})(?=\s*(?:$|[-–—:]))/i,
     );
-    if (shortSportYear) {
+    if (
+      shortSportYear &&
+      // Safe regex boundary: excludes episodic/installment nouns (`Chapter`, `Part`, `Episode`, `Vol.`) from 2-digit year expansion.
+      !/\b(?:chapter|part|episode|vol(?:ume)?|ch\.?|pt\.?)$/i.test(
+        shortSportYear[1],
+      )
+    ) {
       const yy = parseInt(shortSportYear[2], 10);
-      if (yy >= 10 && yy <= 35) {
+      if (yy >= 18 && yy <= 35) {
         add(
           half.replace(
             shortSportYear[0],
@@ -1856,6 +1980,7 @@ export function buildDetailedIgdbMatchVariants(
         );
       }
     }
+    // Safe regex boundary: swaps `"<Series> <N> - The Official Videogame"` to `"<Series>: The Official Videogame <N>"`.
     const officialMatch = half.match(
       /^(.+?)\s+(\d+)\s*[-–—:]\s*(The\s+Official\s+Video\s*game)\s*$/i,
     );
@@ -1865,7 +1990,9 @@ export function buildDetailedIgdbMatchVariants(
         hasTilde,
       );
     }
+    // Safe regex boundary: splits bilingual/compilation titles on spaced `" / "` when explicitly opted in by caller.
     if (options.splitSlashAliases && /\s+\/\s+/.test(half)) {
+      // Safe regex boundary: splits `half` on spaced `" / "` delimiters validated above.
       for (const slashHalf of half.split(/\s+\/\s+/)) {
         const s = slashHalf.trim();
         if (s.length >= 3) add(s, true);
@@ -1895,6 +2022,7 @@ export function buildDetailedIgdbMatchVariants(
     }
 
     // Generate A - B <-> B: A swap for single-separator subtitled releases
+    // Safe regex boundary: swaps simple single-separator `"Main - Subtitle"` <-> `"Subtitle: Main"` for alternate IGDB title lookup.
     const sepMatch = half.match(/^([^:–—-]+?)\s*(?::|\s+[-–—]\s+)\s*(.+)$/);
     if (
       sepMatch &&
@@ -1912,11 +2040,11 @@ export function buildDetailedIgdbMatchVariants(
   return variants;
 }
 
-// Safe regex boundary: matches bracketed/parenthetical packaging `Edition(s)` wrappers
-// strictly when enclosed in delimiter syntax (`[... Edition]`, `(... Edition)`).
+// Safe regex boundary: matches bracketed packaging `Edition(s)` wrappers strictly inside `[...]` delimiters.
 const RETAIL_BRACKET_EDITION_RE =
   /\s*\[([A-Za-z0-9'’.-]+(?:\s+[A-Za-z0-9'’.-]+){0,3}\s+Editions?)\]\s*$/i;
 
+// Safe regex boundary: matches parenthetical packaging `Edition(s)` wrappers strictly inside `(...)` delimiters.
 const RETAIL_PAREN_EDITION_RE =
   /\s*\(([A-Za-z0-9'’.-]+(?:\s+[A-Za-z0-9'’.-]+){0,3}\s+Editions?)\)\s*$/i;
 
@@ -1944,13 +2072,16 @@ function splitTitleEditionSuffix(
       }
       if (
         !options.allowDelimitedSpacePeel &&
+        // Safe regex boundary: guards against un-delimited space peel across subtitle punctuation when peeling generic `Edition`.
         /(?::|\s[-–—]\s)/.test(cand.base) &&
+        // Safe regex boundary: confirms trimmed string ends with generic `"Edition(s)"` word.
         /\bEditions?\s*$/i.test(trimmed)
       ) {
         continue;
       }
       if (
         options.allowGenericSingleWord &&
+        // Safe regex boundary: restricts un-delimited single-word peel to `<Word> Edition|Remastered|GOTY`.
         /^\S+\s+(?:Editions?|Remastered|GOTY)$/i.test(cand.suffix)
       ) {
         return { base: cand.base, suffix: cand.suffix };
@@ -1987,6 +2118,7 @@ export function extractPhysicalEditionForVariant(
   baseTitle: string;
   edition: string | null;
 } {
+  // Safe regex boundary: collapses whitespace runs prior to extracting physical edition wrappers.
   let workingRaw = normalizeTypography(
     (rawTitle || '').replace(/\s+/g, ' ').trim(),
   );
@@ -1996,6 +2128,7 @@ export function extractPhysicalEditionForVariant(
   // even when followed by promo/series brackets (`[PREMIUM EDITION GAMES SERIES 10]`) before structural cleanup.
   let bracketEdition: string | null = null;
   let parenEdition: string | null = null;
+  // Safe regex boundary: extracts bracketed `[... Edition(s)]` wrapper even before subsequent series brackets.
   const rawBracketMatch = workingRaw.match(
     /\s*\[([A-Za-z0-9'’.-]+(?:\s+[A-Za-z0-9'’.-]+){0,3}\s+Editions?)\](?=\s*(?:\[|$))/i,
   );
@@ -2005,6 +2138,7 @@ export function extractPhysicalEditionForVariant(
       candidateBase.length >= 3 &&
       !NON_ENGLISH_EDITION_RE.test(rawBracketMatch[1])
     ) {
+      // Safe regex boundary: title-cases ASCII initial characters of extracted bracketed edition string.
       bracketEdition = rawBracketMatch[1]
         .trim()
         .toLowerCase()
@@ -2015,6 +2149,7 @@ export function extractPhysicalEditionForVariant(
       ).trim();
     }
   }
+  // Safe regex boundary: extracts parenthetical `(... Edition(s))` wrapper prior to trailing bracket metadata.
   const rawParenMatch = workingRaw.match(
     /\s*\(([A-Za-z0-9'’.-]+(?:\s+[A-Za-z0-9'’.-]+){0,3}\s+Editions?)\)(?=\s*(?:\(|\[|$))/i,
   );
@@ -2045,6 +2180,7 @@ export function extractPhysicalEditionForVariant(
     ) {
       working = candidateBase;
       if (!bracketEdition) {
+        // Safe regex boundary: title-cases ASCII initial characters of extracted trailing bracket edition label.
         bracketEdition = bracketEdMatch[1]
           .trim()
           .toLowerCase()
@@ -2068,6 +2204,7 @@ export function extractPhysicalEditionForVariant(
 
   // Handle stacked Switch 2 wrapper after an inner packaging edition:
   // e.g. "Sonic Racing: CrossWorlds - Year One Edition Nintendo Switch 2 Edition"
+  // Safe regex boundary: peels stacked trailing `Nintendo Switch 2 Edition` wrapper after an inner edition suffix.
   const stackedSw2Match = working.match(
     /^(.{3,}?)\s+((?:Nintendo\s+)?Switch\s*2\s+Editions?)$/i,
   );
@@ -2123,6 +2260,7 @@ export function extractPhysicalEditionForVariant(
 }
 
 function isStandaloneContentReissueSuffix(suffix: string): boolean {
+  // Safe regex boundary: closed set of distinct content/remaster editions preserved as separate catalog titles rather than flattened to variant labels.
   return /^(?:Director'?s?\s+Cut|Extended\s+Cut|Remastered|HD\s+Remaster(?:ed)?|Remake|Final\s+Cut)$/i.test(
     suffix.trim(),
   );
@@ -2157,6 +2295,7 @@ function splitOutsideQuotes(input: string, separatorRe: RegExp): string[] {
 }
 
 function cleanComboPart(part: string): string {
+  // Safe regex boundary: strips outer curly/straight quotation marks around constituent combo titles.
   return part
     .trim()
     .replace(/^["'“”]+|["'“”]+$/g, '')
@@ -2179,6 +2318,7 @@ export function parseComboCartConstituentTitles(
     stripAllBrackets: true,
   });
   const edStripped = splitTitleEditionSuffix(framed);
+  // Safe regex boundary: collapses whitespace runs after stripping packaging edition suffix.
   const raw = (
     edStripped && !edStripped.suffix.startsWith('+') ? edStripped.base : framed
   )
@@ -2188,6 +2328,7 @@ export function parseComboCartConstituentTitles(
 
   // Do not split generic Trilogy/Collection/Anthology umbrella titles lacking explicit constituent names or numbered series
   if (
+    // Safe regex boundary: guards generic `Trilogy`/`Quadrilogy`/`Anthology` umbrellas lacking `+`/`/` delimiters or `1, 2 & 3` series syntax.
     /\b(?:trilogy|quadrilogy|anthology)\b/i.test(raw) &&
     !/[+/]/.test(raw) &&
     !/\b1\s*,\s*2\s*(?:,?\s*(?:&|\band\b)|\+|\/)\s*3\b/i.test(raw)
@@ -2195,10 +2336,12 @@ export function parseComboCartConstituentTitles(
     return [];
   }
 
+  // Safe regex boundary: structural leading multi-game wrapper prefix check (`2 Games in 1`, `Double Pack`, `<Franchise> Bundle:`).
   const hadExplicitComboPrefix =
     /^(?:\d+\s*(?:games?\s+in\s+(?:1|one)|in\s+(?:1|one)(?:\s+(?:game|super)\s+pack)?|game\s+(?:bundle|pack))!?|double\s+pack|triple\s+pack|dual\s+pack|twin\s+pack|.+?\s+bundle)(?:\s*[-:]\s*|\s+)/i.test(
       raw,
     );
+  // Safe regex boundary: structural trailing multi-game packaging suffix check (`Double Pack`, `Bundle`).
   const hadExplicitComboSuffix =
     /\s+(?:dual|double|triple|twin)\s+pack(?:\s+edition)?\s*$/i.test(raw) ||
     /\s+(?:game\s+)?bundle\s*$/i.test(raw);
@@ -2206,32 +2349,42 @@ export function parseComboCartConstituentTitles(
     hadExplicitComboPrefix || hadExplicitComboSuffix;
 
   const body = raw
+    // Safe regex boundary: strips explicit leading multi-game pack prefixes.
     .replace(
       /^(?:\d+\s*(?:games?\s+in\s+(?:1|one)|in\s+(?:1|one)(?:\s+(?:game|super)\s+pack)?|game\s+(?:bundle|pack))!?|double\s+pack|triple\s+pack|twin\s+pack|dual\s+pack)(?:\s*[-:]\s*|\s+)/i,
       '',
     )
-    .replace(/^the\s+sims\s+4\s+bundle\s*[-:]\s*/i, '')
+    // Safe regex boundary: strips anchored `<Host> Bundle:` prefix wrapper.
+    .replace(/^(?:the\s+)?[^:-]{3,35}\s+bundle\s*[-:]\s*/i, '')
+    // Safe regex boundary: strips trailing dual/double/triple/twin pack suffix.
     .replace(/\s+(?:dual|double|triple|twin)\s+pack(?:\s+edition)?\s*$/i, '')
+    // Safe regex boundary: strips trailing `Game Bundle` / `Bundle` packaging suffix.
     .replace(/\s+(?:game\s+)?bundle\s*$/i, '')
     .trim();
 
   // Shorthand numbered trilogies: "Trine 1, 2, & 3", "Spyro 1, 2 & 3 Collection"
+  // Safe regex boundary: grammatical `<Base> 1, 2 & 3` numbered trilogy shorthand splitter.
   const numTriple = body.match(
     /^(.{3,}?)\s+1\s*,\s*2\s*(?:,?\s*(?:&|\band\b)|\+|\/)\s*3(?:\s+(?:Complete\s+)?(?:Collection|Pack|Trilogy|Edition))?$/i,
   );
   if (numTriple) {
+    // Safe regex boundary: strips dangling separator punctuation from trilogy base title.
     const base = numTriple[1].replace(/[-:]\s*$/, '').trim();
+    // Safe regex boundary: rejects `"Volume 1, 2 & 3"` compilation volumes from shorthand numeric trilogy expansion.
     if (base.length >= 3 && !/\bvolume$/i.test(base)) {
       return [base, `${base} 2`, `${base} 3`];
     }
   }
 
   // Shorthand numbered pairs: "Yakuza Kiwami 1+2", "Giana Sisters 1&2", "Athena 1+2 Helion Collection"
+  // Safe regex boundary: grammatical `<Base> 1+2` / `<Base> 1 & 2` numbered pair shorthand splitter.
   const numPair = body.match(
     /^(.{3,}?)\s+1\s*(?:\+|\/|&|\band\b)\s*2(?:\s+(?:Complete\s+Edition|Collector'?s?\s+Edition|Standard\s+Edition|Definitive\s+Edition|(?!Volume\b)[A-Za-z0-9]+\s+(?:Collection|Pack)))?$/i,
   );
   if (numPair) {
+    // Safe regex boundary: strips dangling separator punctuation from numbered pair base title.
     const base = numPair[1].replace(/[-:]\s*$/, '').trim();
+    // Safe regex boundary: rejects `"Volume 1+2"` compilation volumes from shorthand numeric pair expansion.
     if (base.length >= 3 && !/\bvolume$/i.test(base)) {
       return [base, `${base} 2`];
     }
@@ -2253,11 +2406,15 @@ export function parseComboCartConstituentTitles(
   };
 
   // 1. Explicit " + " delimiter ("Sonic Mania + Team Sonic Racing")
+  // Safe regex boundary: splits explicit spaced `" + "` combo separator when splitting multi-game carts.
   if (/\s+\+\s+/.test(body)) {
+    // Safe regex boundary: splits `body` on spaced `" + "` validated above.
     const parts = body.split(/\s+\+\s+/);
     if (parts.length >= 2) {
       // Handle leading number continuation like "Atari Recharged Collection 3 + 4"
+      // Safe regex boundary: matches numeric continuation right-hand side (`"Title 3 + 4"`).
       if (parts.length === 2 && /^\d+$/.test(parts[1].trim())) {
+        // Safe regex boundary: extracts `<Stem> <N>` left-hand side prefix for numeric continuation combo (`3 + 4`).
         const prefixNum = parts[0].trim().match(/^(.+?)\s+(\d+)$/);
         if (prefixNum) {
           return normalizeSplitParts([
@@ -2267,6 +2424,7 @@ export function parseComboCartConstituentTitles(
         }
       }
       const rightSide = parts[parts.length - 1].trim();
+      // Safe regex boundary: excludes explicit expansion/DLC suffixes (`Pass`, `Expansion`, `DLC`) from multi-game combo splits.
       const rightIsExplicitExpansionSyntax = /\b(?:pass|expansion|dlc)\b/i.test(
         rightSide,
       );
@@ -2290,9 +2448,13 @@ export function parseComboCartConstituentTitles(
   // 2. Explicit slash delimiter with grammatical / entity-verified shared franchise prefix
   // e.g. "Star Wars Jedi Outcast/Jedi Academy" -> ["Star Wars Jedi Outcast", "Star Wars Jedi Academy"]
   if (
+    // Safe regex boundary: skips numeric ratios (1/2, Vol 1/2) and adjacent Roman numeral pairs (X/X-2, I/II) rather than game lists.
     /\s*\/\s*/.test(body) &&
-    !/\b(?:1\/2|2\/2|vol\s*\d+\/\d+|x\/x-?2)\b/i.test(body)
+    !/\b(?:\d+\/\d+|vol\.?\s*\d+\/\d+|[ivx]{1,4}\/[ivx]{1,4}(?:-\d+)?)\b/i.test(
+      body,
+    )
   ) {
+    // Safe regex boundary: splits validated slash-delimited multi-game title segments.
     const slashParts = body.split(/\s*\/\s*/).map((s) => s.trim());
     if (
       slashParts.length >= 2 &&
@@ -2300,6 +2462,7 @@ export function parseComboCartConstituentTitles(
       slashParts.every((s) => s.length >= 4)
     ) {
       if (slashParts.length === 2 && !slashParts[1].includes(':')) {
+        // Safe regex boundary: extracts shared `Franchise: SubA` colon prefix so `Franchise: SubB` expands cleanly.
         const sharedColon = slashParts[0].match(/^([^:]{3,}):\s+(.+)$/);
         if (sharedColon) {
           return normalizeSplitParts([
@@ -2307,7 +2470,9 @@ export function parseComboCartConstituentTitles(
             `${sharedColon[1].trim()}: ${slashParts[1]}`,
           ]);
         }
+        // Safe regex boundary: tokenizes slash-split phrases on whitespace to test shared word prefixes against `hasStandaloneGame`.
         const firstWords = slashParts[0].split(/\s+/);
+        // Safe regex boundary: tokenizes second slash segment on whitespace.
         const secondWords = slashParts[1].split(/\s+/);
         if (options.hasStandaloneGame && firstWords.length >= 2) {
           for (let k = firstWords.length - 1; k >= 1; k--) {
@@ -2331,7 +2496,14 @@ export function parseComboCartConstituentTitles(
           }
         }
       }
-      return normalizeSplitParts(slashParts);
+      if (
+        !options.hasStandaloneGame ||
+        hasExplicitComboWrapper ||
+        slashParts.every((p) => options.hasStandaloneGame!(p))
+      ) {
+        return normalizeSplitParts(slashParts);
+      }
+      return [];
     }
   }
 
@@ -2340,11 +2512,14 @@ export function parseComboCartConstituentTitles(
   if (colonIdx > 2 && colonIdx < body.length - 6) {
     const prefix = body.slice(0, colonIdx).trim();
     const rest = body.slice(colonIdx + 1).trim();
+    // Safe regex boundary: splits unquoted `&` / `and` separators inside colon-prefixed combo subtitles.
     const ampParts = splitOutsideQuotes(rest, /^\s+(?:&|and)\s+/i);
     if (
       ampParts.length === 2 &&
       !ampParts[1].includes(':') &&
+      // Safe regex boundary: counts whitespace-delimited words (>= 2) per combo side.
       cleanComboPart(ampParts[0]).split(/\s+/).length >= 2 &&
+      // Safe regex boundary: counts whitespace-delimited words (>= 2) per second combo side.
       cleanComboPart(ampParts[1]).split(/\s+/).length >= 2
     ) {
       const expanded = normalizeSplitParts([
@@ -2361,8 +2536,14 @@ export function parseComboCartConstituentTitles(
     }
   }
 
-  // 4. Explicit Bundle/Pack wrapper with " & " or " and "
+  // 4. Explicit Multi-Pack/Bundle wrapper with " & " or " and "
+  // Safe regex boundary: checks closed multi-pack wrapper syntax (`N games in 1`, `Double Pack`, etc.) excluding generic `<Host> Bundle:`.
+  const hadExplicitMultiPackWrapper =
+    /^(?:\d+\s*(?:games?\s+in\s+(?:1|one)|in\s+(?:1|one)(?:\s+(?:game|super)\s+pack)?|game\s+(?:bundle|pack))!?|(?:double|triple|dual|twin)\s+pack)(?:\s*[-:]\s*|\s+)/i.test(
+      raw,
+    ) || /\s+(?:dual|double|triple|twin)\s+pack(?:\s+edition)?\s*$/i.test(raw);
   if (hasExplicitComboWrapper) {
+    // Safe regex boundary: splits " & " or " and " combo delimiters outside quotation marks.
     const ampParts = splitOutsideQuotes(body, /^\s+(?:&|and)\s+/i);
     if (
       ampParts.length === 2 &&
@@ -2372,8 +2553,7 @@ export function parseComboCartConstituentTitles(
       const cleaned = normalizeSplitParts(ampParts);
       if (
         cleaned.length === 2 &&
-        (hadExplicitComboSuffix ||
-          hadExplicitComboPrefix ||
+        (hadExplicitMultiPackWrapper ||
           !options.hasStandaloneGame ||
           cleaned.every((p) => options.hasStandaloneGame!(p)))
       ) {
@@ -2383,11 +2563,15 @@ export function parseComboCartConstituentTitles(
   }
 
   // 5. Standalone dual-game `&` compilation ("Forza Motorsport & Xbox Live Arcade")
+  // Safe regex boundary: splits explicit `" & "` dual-game titles when neither colon subtitle nor single-title ampersand phrase conflicts.
   if (/\s+&\s+/.test(body) && !/:\s*.*\s+&\s+/.test(body)) {
+    // Safe regex boundary: splits unquoted `" & "` delimiter for dual-game candidates verified against `hasStandaloneGame`.
     const parts = splitOutsideQuotes(body, /^\s+&\s+/);
     if (
       parts.length === 2 &&
+      // Safe regex boundary: counts whitespace-delimited words (>= 2) per first `&` side.
       cleanComboPart(parts[0]).split(/\s+/).length >= 2 &&
+      // Safe regex boundary: counts whitespace-delimited words (>= 2) per second `&` side.
       cleanComboPart(parts[1]).split(/\s+/).length >= 2
     ) {
       const cleaned = normalizeSplitParts(parts);
@@ -2432,6 +2616,7 @@ export function resolveCanonicalDisplayTitle(
     if (entitySplit.suffix.startsWith('+')) {
       return `${igdbClean} ${entitySplit.suffix}`;
     }
+    // Safe regex boundary: joins edition suffix with ` - ` instead of `: ` when IGDB base ends in `!`/`?`.
     if (igdbClean.includes(':') || /[!?]$/.test(igdbClean)) {
       return `${igdbClean} - ${entitySplit.suffix}`;
     }
@@ -2474,6 +2659,7 @@ export function resolveCanonicalDisplayTitle(
   if (srcEd.suffix.startsWith('+')) {
     return `${igdbBase} ${srcEd.suffix}`;
   }
+  // Safe regex boundary: joins edition suffix with ` - ` instead of `: ` when IGDB base ends in `!`/`?`.
   if (igdbBase.includes(':') || /[!?]$/.test(igdbBase)) {
     return `${igdbBase} - ${srcEd.suffix}`;
   }

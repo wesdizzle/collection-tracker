@@ -583,6 +583,7 @@ export class CollectionListComponent
       });
   });
 
+  // Safe regex boundary: checks non-ASCII characters before invoking NFD Unicode diacritic stripping.
   private static readonly NON_ASCII_RE = /[\u0080-\uffff]/;
   private readonly searchFieldsCache = new WeakMap<
     Game,
@@ -790,6 +791,7 @@ export class CollectionListComponent
       }
 
       // Pre-release Guard: hide betas, protos, demos, and kiosk samplers unless it is an owned pack-in companion bonus disc
+      // Safe regex boundary: filters non-retail beta/proto/demo test releases while preserving standalone games titled "Demo Disc" or "Prototype".
       const isPreRelease =
         (/\b(beta|proto|taikenban|trial version|promo)\b/i.test(
           g.rom_name || '',
@@ -797,10 +799,13 @@ export class CollectionListComponent
           /\b(beta|proto|taikenban|trial version|promo)\b/i.test(
             g.variants || '',
           ) ||
+          // Safe regex boundary: matches bare "demo" ROM/variant tags when the game title isn't literally a "Demo Disc" release.
           (/\bdemo\b/i.test(g.rom_name || '') &&
             !/demo disc/i.test(g.title || '')) ||
+          // Safe regex boundary: matches bare "demo" variant tags while excluding titles named "Demo Disc".
           (/\bdemo\b/i.test(g.variants || '') &&
             !/demo disc/i.test(g.title || ''))) &&
+        // Safe regex boundary: preserves standalone "Prototype" franchise game titles.
         !/^prototype/i.test(g.title || '');
       if (
         isPreRelease &&
@@ -845,6 +850,7 @@ export class CollectionListComponent
       // Release Era / Decade Filter
       if (f.release_decade && f.release_decade !== 'all') {
         const dateStr = g.release_date;
+        // Safe regex boundary: extracts 4-digit release year (19xx/20xx) for UI decade filter bucketing.
         const match = dateStr ? dateStr.match(/\b(19\d\d|20\d\d)\b/) : null;
         if (!match) return false;
         const year = parseInt(match[1], 10);
@@ -888,8 +894,8 @@ export class CollectionListComponent
       // Name Filter (Case, Accent, Ampersand, and Cross-Language Insensitive)
       if (normalizedNameFilter) {
         const query = normalizedNameFilter;
-        const queryWithAnd = query.replace(/\s*&\s*/g, ' and ');
-        const queryWithAmp = query.replace(/\band\b/g, '&');
+        const { withAnd: queryWithAnd, withAmp: queryWithAmp } =
+          this.expandQueryAmpersandVariants(query);
 
         const matchesTerm = (term: string) => {
           if (f.nameExact) {
@@ -1168,10 +1174,22 @@ export class CollectionListComponent
     if (!CollectionListComponent.NON_ASCII_RE.test(str)) {
       return str.toLowerCase();
     }
+    // Safe regex boundary: strips combining Unicode diacritical marks after NFD decomposition.
     return str
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase();
+  }
+
+  private expandQueryAmpersandVariants(query: string): {
+    withAnd: string;
+    withAmp: string;
+  } {
+    // Safe regex boundary: swaps `&` <-> `and` delimiters symmetrically for client search filter matching.
+    return {
+      withAnd: query.replace(/\s*&\s*/g, ' and '),
+      withAmp: query.replace(/\band\b/g, '&'),
+    };
   }
 
   /**
@@ -1195,6 +1213,7 @@ export class CollectionListComponent
   private getVariantPriority(variants: string | null | undefined): number {
     if (!variants) return 0;
     const lower = variants.toLowerCase();
+    // Safe regex boundary: ranks closed beta/proto/demo/sample/promo release variants after retail prints in UI list sort.
     if (/\b(beta|proto|prototype|demo|kiosk|sample|promo)\b/i.test(lower)) {
       return 2;
     }
@@ -1437,8 +1456,8 @@ export class CollectionListComponent
       // Name Filter (Case, Accent, and Ampersand Insensitive)
       if (normalizedNameFilter) {
         const query = normalizedNameFilter;
-        const queryWithAnd = query.replace(/\s*&\s*/g, ' and ');
-        const queryWithAmp = query.replace(/\band\b/g, '&');
+        const { withAnd: queryWithAnd, withAmp: queryWithAmp } =
+          this.expandQueryAmpersandVariants(query);
         const normalizedName = this.normalizeString(toy.name || '');
         const normalizedSeries = this.normalizeString(toy.series_name || '');
 

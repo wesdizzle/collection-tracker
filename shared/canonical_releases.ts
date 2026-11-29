@@ -18,6 +18,7 @@ import {
 } from './title_matching.js';
 import {
   extractDiscLabel,
+  extractLanguageTuple,
   extractRegions,
   extractVariants,
   isCuratedPsvrDemoDiscTitle,
@@ -54,7 +55,6 @@ export interface CanonicalRelease {
     | 'nintendo_revised'
     | 'nscollectors'
     | 'nscollectors_upcoming'
-    | 'nscollectors_ciab'
     | 'serialstation'
     | 'ps5db'
     | 'mame'
@@ -65,7 +65,6 @@ export interface CanonicalRelease {
     | 'publisher_whitelist'
     | 'barcode'
     | 'custom';
-  is_verified_physical: number;
 }
 
 export type ReleaseMedium =
@@ -254,17 +253,11 @@ export const DIGITAL_TITLE_KEYWORDS = [
 export function extractSerialCode(name: string): string | null {
   if (!name) return null;
 
-  // Common serial formats:
-  // Sony: SLUS-12345, SCUS-12345, SLES-12345, BCUS-12345, CUSA-12345, PPSA-12345, etc.
-  // Nintendo: HAC-P-AAAAA, NUS-XXXX, NTR-XXXX, CTR-XXXX, RVL-XXXX, WUP-XXXX
-  // Sega: T-12345, MK-12345, HDR-12345
+  // Safe regex boundary: extracts fixed hardware serial formats (Sony SLUS/CUSA/PPSA-XXXXX,
+  // Nintendo HAC/CTR/NTR/RVL/WUP-[PA]-XXXXX, Sega T/MK/HDR-XXXXX).
   const patterns = [
     /\b([A-Z]{3,4}-\d{4,5})\b/i,
-    /\b(HAC-[P|A]-[A-Z0-9]{4,5})\b/i,
-    /\b(CTR-[P|A]-[A-Z0-9]{4,5})\b/i,
-    /\b(NTR-[P|A]-[A-Z0-9]{4,5})\b/i,
-    /\b(RVL-[P|A]-[A-Z0-9]{4,5})\b/i,
-    /\b(WUP-[P|A]-[A-Z0-9]{4,5})\b/i,
+    /\b((?:HAC|CTR|NTR|RVL|WUP)-[PA]-[A-Z0-9]{4,5})\b/i,
   ];
 
   for (const pattern of patterns) {
@@ -281,6 +274,7 @@ export function extractSerialCode(name: string): string | null {
  * Normalizes a title to a clean string stripped of parentheticals for canonical storage.
  */
 export function cleanTitleWithoutParentheticals(rawTitle: string): string {
+  // Safe regex boundary: strips DAT parenthetical/bracketed region & revision tags and normalizes whitespace.
   let title = rawTitle
     .replace(/\s*[([][^\])]*[)\]]/g, '')
     .replace(/\s+/g, ' ')
@@ -380,7 +374,6 @@ export const COMPLETE_SOURCE_PLATFORM_IDS = new Set<number>([
   46, // TurboGrafx CD
   47, // Xbox
   48, // Xbox 360
-  53, // Famicom
   54, // Famicom Disk System
   55, // Nintendo 64DD
 ]);
@@ -502,14 +495,10 @@ export function detectPhysicalReleaseStatus(options: {
       ? allMatchedReleases.filter((r) => regionsOverlap(r.region, targetRegion))
       : allMatchedReleases;
 
-  const matchedPhysicalReleases = matchedReleases.filter(
-    (r) => r.is_verified_physical !== 0,
-  );
-
-  if (matchedPhysicalReleases.length > 0) {
+  if (matchedReleases.length > 0) {
     const regions = Array.from(
       new Set(
-        matchedPhysicalReleases
+        matchedReleases
           .map((r) => r.region)
           .filter((reg): reg is string => Boolean(reg))
           .flatMap((reg) => reg.split(',').map((s) => s.trim())),
@@ -517,7 +506,7 @@ export function detectPhysicalReleaseStatus(options: {
     );
 
     reasons.push(
-      `Matched ${matchedPhysicalReleases.length} canonical physical release variant(s) in canonical source dataset`,
+      `Matched ${matchedReleases.length} canonical physical release variant(s) in canonical source dataset`,
     );
 
     return {
@@ -525,24 +514,8 @@ export function detectPhysicalReleaseStatus(options: {
       verification_tier: 1,
       is_physical: true,
       reasons,
-      matched_releases: matchedPhysicalReleases,
-      physical_regions: regions,
-    };
-  }
-
-  // If all matched canonical releases are explicitly digital-only (is_verified_physical === 0)
-  if (matchedReleases.length > 0 && matchedPhysicalReleases.length === 0) {
-    reasons.push(
-      `Matched ${matchedReleases.length} canonical release(s) identified as digital-only PSN release`,
-    );
-
-    return {
-      physical_status: 'digital_only',
-      verification_tier: 3,
-      is_physical: false,
-      reasons,
       matched_releases: matchedReleases,
-      physical_regions: [],
+      physical_regions: regions,
     };
   }
 
@@ -725,7 +698,10 @@ export function deduplicateDatReleases(
     serial?: string | null;
   }>,
 ): CanonicalRelease[] {
-  const releaseMap = new Map<string, CanonicalRelease>();
+  const baseGroupBuckets = new Map<
+    string,
+    Map<string, { rel: CanonicalRelease; langTuple: string }>
+  >();
 
   for (const rel of rawReleases) {
     if (!rel.roms || rel.roms.length === 0) continue;
@@ -752,46 +728,57 @@ export function deduplicateDatReleases(
 
     // Grouping key: platform + normalized title + primary region + variants + disc label
     const discLabel = extractDiscLabel(romName) || 'Single';
-    const groupKey = `${platformId}::${normalized}::${region || 'World'}::${variants || 'Standard'}::${discLabel}`;
+    const baseGroupKey = `${platformId}::${normalized}::${region || 'World'}::${variants || 'Standard'}::${discLabel}`;
+    const langTuple =
+      extractLanguageTuple(romName) || extractLanguageTuple(rel.name) || '';
 
-    let isVerifiedPhysical = 1;
+    // Skip digital-only / non-physical DAT entries before writing to canonical_releases.
+    let isPhysical = true;
     if (platformId === 33) {
       if (romName.toLowerCase().endsWith('.psv')) {
-        isVerifiedPhysical = 1;
+        isPhysical = true;
       } else {
         const isKnownPublisher = rel.publisher
           ? Array.from(PHYSICAL_PUBLISHERS_ALLOWLIST).some((p) =>
               rel.publisher!.toLowerCase().includes(p),
             )
           : false;
-        isVerifiedPhysical = isKnownPublisher ? 1 : 0;
+        isPhysical = isKnownPublisher;
       }
     } else if (platformId === 34 || platformId === 35) {
       // Redump optical Blu-ray dumps (.iso/.cue/.bin) represent pressed physical discs.
-      isVerifiedPhysical = /\.(?:iso|cue|bin)$/i.test(romName) ? 1 : 0;
+      // Safe regex boundary: checks standardized Redump optical image file extensions only.
+      isPhysical = /\.(?:iso|cue|bin)$/i.test(romName);
+    }
+    if (!isPhysical) continue;
+
+    let bucket = baseGroupBuckets.get(baseGroupKey);
+    if (!bucket) {
+      bucket = new Map();
+      baseGroupBuckets.set(baseGroupKey, bucket);
     }
 
-    if (!releaseMap.has(groupKey)) {
-      releaseMap.set(groupKey, {
-        platform_id: platformId,
-        raw_title: cleanBase,
-        normalized_title: normalized,
-        region: region || null,
-        variants: variants || null,
-        rom_name: romName,
-        rom_crc: primaryRom.crc || null,
-        serial_code: serial || null,
-        barcode: null,
-        publisher: rel.publisher || null,
-        source: 'dat',
-        is_verified_physical: isVerifiedPhysical,
+    const langKey = langTuple.toLowerCase();
+    const existingEntry = bucket.get(langKey);
+    if (!existingEntry) {
+      bucket.set(langKey, {
+        langTuple,
+        rel: {
+          platform_id: platformId,
+          raw_title: cleanBase,
+          normalized_title: normalized,
+          region: region || null,
+          variants: variants || null,
+          rom_name: romName,
+          rom_crc: primaryRom.crc || null,
+          serial_code: serial || null,
+          barcode: null,
+          publisher: rel.publisher || null,
+          source: 'dat',
+        },
       });
     } else {
-      // If entry exists, append secondary variant info or update CRC if missing
-      const existing = releaseMap.get(groupKey)!;
-      if (isVerifiedPhysical === 1) {
-        existing.is_verified_physical = 1;
-      }
+      const existing = existingEntry.rel;
       if (!existing.rom_crc && primaryRom.crc) {
         existing.rom_crc = primaryRom.crc;
       }
@@ -804,9 +791,38 @@ export function deduplicateDatReleases(
     }
   }
 
+  // Flatten language buckets: keep single-SKU entries clean (`variants` unchanged) while
+  // preserving every distinct-CRC regional/European language pressing (e.g. `(En,Fr,De)` vs `(Es,It)`).
+  const flattened: CanonicalRelease[] = [];
+  for (const bucket of baseGroupBuckets.values()) {
+    const entries = Array.from(bucket.values());
+    const distinctCrcs = new Set(
+      entries
+        .map((e) => (e.rel.rom_crc || '').trim().toUpperCase())
+        .filter(Boolean),
+    );
+    const hasDistinctLanguageSkus =
+      entries.length > 1 && (distinctCrcs.size > 1 || distinctCrcs.size === 0);
+
+    for (const item of entries) {
+      const entry = item.rel;
+      if (hasDistinctLanguageSkus && item.langTuple) {
+        const curVar = (entry.variants || '').trim();
+        if (!curVar) {
+          entry.variants = item.langTuple;
+        } else if (
+          !curVar.toLowerCase().includes(item.langTuple.toLowerCase())
+        ) {
+          entry.variants = `${curVar}, ${item.langTuple}`;
+        }
+      }
+      flattened.push(entry);
+    }
+  }
+
   const dedupedByCrc: CanonicalRelease[] = [];
   const byUpperCrc = new Map<string, CanonicalRelease>();
-  for (const entry of releaseMap.values()) {
+  for (const entry of flattened) {
     const crcUpper = (entry.rom_crc || '').trim().toUpperCase();
     if (!crcUpper) {
       dedupedByCrc.push(entry);
@@ -819,12 +835,6 @@ export function deduplicateDatReleases(
       continue;
     }
     prev.region = mergeCanonicalRegions(prev.region, entry.region);
-    if (entry.is_verified_physical === 1 && prev.is_verified_physical !== 1) {
-      prev.is_verified_physical = 1;
-      prev.rom_name = entry.rom_name;
-      prev.raw_title = entry.raw_title;
-      prev.normalized_title = entry.normalized_title;
-    }
     if (!prev.variants && entry.variants) prev.variants = entry.variants;
     if (!prev.serial_code && entry.serial_code) {
       prev.serial_code = entry.serial_code;
@@ -905,6 +915,7 @@ export function normalizeRegionTokens(
 ): Set<string> {
   const out = new Set<string>();
   if (!region) return out;
+  // Safe regex boundary: splits comma- or slash-delimited multi-region release strings into trimmed region tokens.
   for (const part of region.split(/[,/]+/)) {
     const cleaned = part.trim();
     if (!cleaned || cleaned === '-' || cleaned.toLowerCase() === 'n/a') {
@@ -971,6 +982,7 @@ export function mergeCanonicalRegions(
 
   const mergedParts: string[] = [];
   const seenNorm = new Set<string>();
+  // Safe regex boundary: splits comma- or slash-delimited multi-region tuples during canonical region merging.
   for (const raw of [...a.split(/[,/]+/), ...b.split(/[,/]+/)]) {
     const part = raw.trim();
     if (!part) continue;
@@ -996,6 +1008,7 @@ export function normalizeSerialTokens(
   const out: string[] = [];
   const seen = new Set<string>();
   const addTok = (raw: string) => {
+    // Safe regex boundary: removes fixed hyphen/whitespace punctuation within hardware serial numbers.
     const token = raw
       .trim()
       .toUpperCase()
@@ -1004,12 +1017,14 @@ export function normalizeSerialTokens(
     seen.add(token);
     out.push(token);
   };
+  // Safe regex boundary: splits multi-serial CSV/semicolon fields (e.g. `"CUSA-01022, CUSA-01022/RUS"`).
   for (const part of serial.split(/[,;]+/)) {
     const slashParts = part.split('/');
     if (slashParts.length === 1) {
       addTok(part);
       continue;
     }
+    // Safe regex boundary: removes hyphen/whitespace characters inside serial sub-suffixes before region suffix check.
     const suffixClean = slashParts[slashParts.length - 1]
       .trim()
       .replace(/[\s-]+/g, '');
@@ -1059,6 +1074,7 @@ export function isVariantRedundantWithTitleOrMedia(
   },
 ): boolean {
   const rawVar = (variants || '').trim();
+  // Safe regex boundary: treats explicit "Standard" / "Standard Edition" strings as base variant.
   if (!rawVar || /^standard(?:\s+edition)?$/i.test(rawVar)) {
     return true;
   }
@@ -1082,8 +1098,10 @@ export function isVariantRedundantWithTitleOrMedia(
     }
   }
 
+  // Safe regex boundary: normalizes non-alphanumeric chars when comparing variant labels against ROM filenames.
   const compactVar = rawVar.toLowerCase().replace(/[^a-z0-9]+/g, '');
   if (compactVar.length >= 4 && context.romName) {
+    // Safe regex boundary: normalizes non-alphanumeric chars on candidate ROM filename.
     const compactRom = context.romName.toLowerCase().replace(/[^a-z0-9]+/g, '');
     if (compactRom.includes(compactVar)) {
       return true;
@@ -1104,7 +1122,7 @@ export function isVariantRedundantWithTitleOrMedia(
  */
 export function isRedundantNullCrcReleaseForExisting(
   existingRel: {
-    region: string | null;
+    region?: string | null;
     variants?: string | null;
     rom_name?: string | null;
     serial_code?: string | null;
@@ -1139,17 +1157,15 @@ export const COARSE_EXISTENCE_SOURCES = new Set<string>([
   'lgn',
   'nscollectors',
   'nscollectors_upcoming',
-  'nscollectors_ciab',
 ]);
 
 const STOREFRONT_EXISTENCE_SOURCES = new Set<string>(['retail_catalog', 'lgn']);
 
-// Safe regex boundary: matches canonical "Standard" placeholder variant strings and
-// standardized Nintendo Switch cartridge product codes (`LA-H-XXXXX`, `LN-XXXXX`),
-// not title-based entity identity.
+// Safe regex boundary: matches canonical "Standard" placeholder variant strings.
 const STANDARD_PLACEHOLDER_VARIANT_RE =
   /^standard(?:\s+(?:edition|physical))?$/i;
 
+// Safe regex boundary: matches standardized Nintendo Switch cartridge product codes (`LA-H-XXXXX`, `LN-XXXXX`).
 const SWITCH_CART_PRODUCT_CODE_RE = /\bL[AN]-(?:[A-Z]-)?([A-Z0-9]{5})\b/i;
 
 /** Returns true for storefront listing sources that only attest regional existence. */
@@ -1274,7 +1290,68 @@ export function isIdenticalPhysicalMediaSignature(
 }
 
 /**
- * Composes a merged variant label when folding an edition game row whose media is
+ * Returns true when `existingRel` already covers `candidate` (identical physical media
+ * signature, redundant null-CRC duplicate, or overlapping region with identical variant
+ * when neither carries conflicting disc numbers, distinct ROM CRCs, or distinct serials).
+ */
+export function isExistingReleaseCoveringCandidate(
+  existingRel: PhysicalMediaSignatureLike,
+  candidate: PhysicalMediaSignatureLike,
+  gameTitle?: string | null,
+): boolean {
+  if (isIdenticalPhysicalMediaSignature(existingRel, candidate, gameTitle)) {
+    return true;
+  }
+  if (isRedundantNullCrcReleaseForExisting(existingRel, candidate, gameTitle)) {
+    return true;
+  }
+  if (!regionsOverlap(existingRel.region, candidate.region || 'USA')) {
+    return false;
+  }
+  const existingVar = (existingRel.variants || 'Standard').trim().toLowerCase();
+  const candVar = (candidate.variants || 'Standard').trim().toLowerCase();
+  if (existingVar !== candVar) {
+    return false;
+  }
+
+  const discA = existingRel.rom_name
+    ? extractDiscLabel(existingRel.rom_name)
+    : null;
+  const discB = candidate.rom_name
+    ? extractDiscLabel(candidate.rom_name)
+    : null;
+  if (discA && discB && discA.toLowerCase() !== discB.toLowerCase()) {
+    return false;
+  }
+  if ((discA && !discB) || (!discA && discB)) {
+    const otherDisc = (discA || discB)!.toLowerCase();
+    // Safe regex boundary: matches standardized Redump disc indicator labels ("Disc 1") only.
+    if (!/\bdisc\s*1\b/.test(otherDisc)) {
+      return false;
+    }
+  }
+
+  const crcA = (existingRel.rom_crc || '').trim().toUpperCase();
+  const crcB = (candidate.rom_crc || '').trim().toUpperCase();
+  if (crcA && crcB && crcA !== crcB) {
+    return false;
+  }
+
+  const hasSerialA = Boolean((existingRel.serial_code || '').trim());
+  const hasSerialB = Boolean((candidate.serial_code || '').trim());
+  if (
+    hasSerialA &&
+    hasSerialB &&
+    !serialCodesOverlap(existingRel.serial_code, candidate.serial_code)
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Merges an extracted retail edition label onto an existing variant string when both are
  * distinct (so both edition name and cart revision are preserved instead of overwritten).
  */
 export function composeMergedReleaseVariant(
@@ -1435,7 +1512,6 @@ export const CANONICAL_SOURCE_PRIORITY: Record<string, number> = {
   retail_catalog: 90,
   lgn: 100,
   nscollectors_upcoming: 110,
-  nscollectors_ciab: 210,
   igdb_physical: 220,
   publisher_whitelist: 230,
   barcode: 240,
@@ -1480,19 +1556,23 @@ export function getCanonicalSourceTier(
 // Safe regex boundary: pre-linking non-DAT feed filter that discards raw demo, kiosk,
 // budget-reprint, and code-in-a-box strings before IGDB/catalog entity resolution.
 const NOISE_EDITION_RE =
-  /\b(?:playstation\s+hits|greatest\s+hits|playstation\s+essentials|essentials|platinum(?:\s+hits)?|best\s+hits|the\s+best|bighit(?:\s+series)?|nintendo\s+selects|player'?s?\s+choice|value\s+selection|welcome\s+price|budget|demo|trial|kiosk|promo(?:tional)?|press\s*(?:kit|disc)|review\s*(?:copy|disc)|not\s+for\s+resale|nfr|beta|alpha|prototype|code[\s-]+in[\s-]+(?:a[\s-]+)?box|ciab)\b/i;
+  /^(?:(?:playstation\s+)?essentials|platinum|the\s+best|budget|demo|trial|beta|alpha)$|\b(?:playstation\s+hits|greatest\s+hits|playstation\s+essentials|platinum\s+hits|best\s+hits|bighit(?:\s+series)?|nintendo\s+selects|player'?s?\s+choice|value\s+selection|welcome\s+price|kiosk(?:\s+(?:demo|disc))?|demo\s*(?:disc|version|edition)|trial\s*(?:disc|version|edition)|beta\s*(?:test|version|build)|alpha\s*(?:test|version|build)|promo(?:tional)?(?:\s+(?:copy|disc))?|press\s*(?:kit|disc)|review\s*(?:copy|disc)|not\s+for\s+resale|nfr|prototype|code[\s-]+in[\s-]+(?:a[\s-]+)?box|ciab)\b/i;
 
+// Safe regex boundary: closed non-retail/reprint tag inside brackets `[...]` / `(...)` stripped during noise evaluation.
 const BRACKET_NOISE_TAG_RE =
   /[([][^)\]]*\b(?:beta|proto|prototype|demo|kiosk|sample|taikenban|trial(?:\s+(?:version|edition|disc))?|promo(?:tional)?|nfr|not\s+for\s+resale|press\s*(?:kit|disc)|review\s*(?:copy|disc)|playstation\s+hits|greatest\s+hits|playstation\s+essentials|essentials|platinum(?:\s+hits)?|the\s+best|best\s+hits|bighit(?:\s+series)?|nintendo\s+selects|player'?s?\s+choice|value\s+selection|welcome\s+price)\b[^)\]]*[)\]]/i;
 
+// Safe regex boundary: matches trailing delimited budget-reprint label suffixes when normalizing feed noise.
 const TRAILING_BUDGET_REPRINT_RE =
   /(?:\s*[:\-–—]\s*|\s+)(?:playstation\s+hits|greatest\s+hits|playstation\s+essentials|platinum\s+hits|best\s+hits|the\s+best|bighit\s+series|nintendo\s+selects|player'?s?\s+choice|value\s+selection|welcome\s+price)$/i;
 
 const PLAYSTATION_PLATFORMS = new Set([29, 30, 31, 32, 33, 34, 35]);
 
+// Safe regex boundary: matches trailing delimited PlayStation reprint/demo suffixes without matching genuine anthology titles such as "...: Classics".
 const TRAILING_PS_REPRINT_RE =
-  /\s*[:\-–—]\s*(?:platinum|essentials|classics|demo(?:\s+disc)?|trial(?:\s+disc)?|not\s+for\s+resale|nfr|promo(?:tional)?|press\s*kit|review\s*copy)$/i;
+  /\s*[:\-–—]\s*(?:platinum|(?:playstation\s+)?essentials|demo(?:\s+disc)?|trial(?:\s+disc)?|not\s+for\s+resale|nfr|promo(?:tional)?|press\s*kit|review\s*copy)$/i;
 
+// Safe regex boundary: matches explicit non-game voucher/merch/demo merchandise phrases in unstructured storefront titles.
 const EXPLICIT_NON_GAME_TITLE_RE =
   /\b(?:playable\s+demo|demo\s+disc|trial\s+(?:edition|version|disc)|kiosk\s+(?:demo|disc)|not\s+for\s+resale|digital\s+(?:download\s+)?code|voucher\s+only|download\s+only|code[\s-]+in[\s-]+(?:a[\s-]+)?box|season\s+pass\s+only|soundtrack\s+(?:cd|vinyl|lp|only)|art\s*book\s+only|strategy\s+guide)\b/i;
 
@@ -1658,6 +1738,7 @@ export class CanonicalLinkingExclusivityGuard {
       canonical.raw_title ||
       (canonical.rom_name
         ? cleanTitleWithoutParentheticals(
+            // Safe regex boundary: strips deterministic ROM extensions before cleaning DAT parentheticals.
             canonical.rom_name.replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, ''),
           )
         : '')
@@ -1742,13 +1823,16 @@ export class CanonicalLinkingExclusivityGuard {
       return true;
     }
     if (canonical.packin_host_normalized_title) return true;
+    // Safe regex boundary: recognizes explicit `(Demo)` / `(Beta)` / `(Proto)` compilation/bonus-disc markers.
     if (canonical.variants && /\bDemo\b/i.test(canonical.variants)) {
       return true;
     }
     const romName = canonical.rom_name || '';
     if (romName) {
+      // Safe regex boundary: identifies explicit `(Demo)`, `(Beta)`, `(Proto)` pack-in disc tags in DAT ROM names.
       if (/\((?:Demo|Beta|Proto)\)/i.test(romName)) return true;
       if (findRetailPackInDisc(romName) !== null) return true;
+      // Safe regex boundary: strips ROM extension before `BOX_SET_ROM_GROUPING_MAP` lookup.
       const baseNoExt = romName
         .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
         .trim()

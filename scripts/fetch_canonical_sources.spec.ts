@@ -7,7 +7,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
-  getNoIntroLibretroUrl,
   getNoIntroSlug,
   getNoIntroSpludlowUrl,
 } from '../shared/dat_targets.js';
@@ -54,16 +53,19 @@ describe('Canonical Sources Fetcher', () => {
     expect(redumpSlugs).toContain('wii');
     expect(redumpSlugs).toContain('xbox');
 
-    const noIntroFiles = NO_INTRO_TARGETS.map((t) => t.remoteFileName);
+    const noIntroFiles = NO_INTRO_TARGETS.map((t) => t.canonicalFileName);
     expect(noIntroFiles).toContain('Nintendo - Game Boy Advance.dat');
     expect(noIntroFiles).toContain('Nintendo - Nintendo 64.dat');
+    expect(noIntroFiles).toContain('Nintendo - Nintendo DSi.dat');
+    expect(noIntroFiles).toContain('Nintendo - Sufami Turbo.dat');
+    expect(noIntroFiles).toContain('NEC - PC Engine SuperGrafx.dat');
     expect(noIntroFiles).not.toContain('Nintendo - Nintendo Switch.dat');
     expect(noIntroFiles).toContain('Sega - Mega Drive - Genesis.dat');
   });
 
   it('should download and save a valid No-Intro XML DAT file', async () => {
     const mockXml = `<?xml version="1.0"?>
-<datafile>
+<datafile xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
     <header>
         <name>Nintendo - Game Boy Advance</name>
         <description>Nintendo - Game Boy Advance (Parent-Clone)</description>
@@ -82,7 +84,7 @@ describe('Canonical Sources Fetcher', () => {
     vi.stubGlobal('fetch', mockFetch);
 
     const target = NO_INTRO_TARGETS.find((t) =>
-      t.remoteFileName.includes('Game Boy Advance'),
+      t.canonicalFileName.includes('Game Boy Advance'),
     )!;
     const result = await downloadNoIntroDat(target, tempTestDir);
 
@@ -107,7 +109,7 @@ describe('Canonical Sources Fetcher', () => {
     const result = await downloadNoIntroDat(target, tempTestDir);
 
     expect(result.success).toBe(false);
-    expect(result.error).toContain('not a valid No-Intro datafile');
+    expect(result.error).toContain('not a valid No-Intro XML datafile');
   });
 
   it('should handle HTTP error responses gracefully without throwing', async () => {
@@ -572,18 +574,14 @@ describe('Canonical Sources Fetcher', () => {
       expect(getNoIntroSpludlowUrl(gba)).toBe(
         'https://data.spludlow.co.uk/no-intro/no-intro/Nintendo%20-%20Game%20Boy%20Advance.xml',
       );
-      expect(getNoIntroLibretroUrl(gba)).toBe(
-        'https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/no-intro/Nintendo%20-%20Game%20Boy%20Advance.dat',
-      );
 
       const vita = NO_INTRO_TARGETS.find((t) => t.name === 'PlayStation Vita')!;
       expect(getNoIntroSpludlowUrl(vita)).toBe(
         'https://data.spludlow.co.uk/no-intro/unofficial/Unofficial%20-%20Sony%20-%20PlayStation%20Vita%20(PSVgameSD).xml',
       );
-      expect(getNoIntroLibretroUrl(vita)).toBeNull();
 
       for (const target of NO_INTRO_TARGETS) {
-        const headerName = target.remoteFileName.replace(/\.(dat|xml)$/i, '');
+        const headerName = target.spludlowName.replace(/\.(dat|xml)$/i, '');
         expect(
           isPlatformMatch(headerName, {
             id: target.platformId,

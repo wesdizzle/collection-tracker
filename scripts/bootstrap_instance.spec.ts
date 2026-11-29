@@ -99,7 +99,6 @@ describe('bootstrapInstance & hydrateCanonicalReleasesFromSnapshotFile', () => {
             rom_name: 'Tetris (World).gb',
             rom_crc: '46df91ad',
             source: 'dat',
-            is_verified_physical: 1,
           },
           {
             id: 102,
@@ -112,7 +111,6 @@ describe('bootstrapInstance & hydrateCanonicalReleasesFromSnapshotFile', () => {
             rom_crc: null,
             serial_code: 'LA-H-AAACA',
             source: 'nintendo_revised',
-            is_verified_physical: 1,
           },
         ],
       },

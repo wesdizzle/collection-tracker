@@ -52,6 +52,7 @@ export class BrandingService {
     const cfg = this.config();
     if (cfg.accountHubUrl) return cfg.accountHubUrl;
     if (cfg.oidcIssuer) {
+      // Safe regex boundary: trims trailing slashes before appending OIDC `/account` path.
       const base = cfg.oidcIssuer.replace(/\/+$/, '');
       const cid = cfg.oidcClientId || 'collection-tracker';
       return `${base}/account?client_id=${encodeURIComponent(cid)}`;

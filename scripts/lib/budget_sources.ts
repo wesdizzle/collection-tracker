@@ -16,7 +16,10 @@
  *    Welcome amiibo CTR-P-EAAP in Europe launched 2016-11-25 vs. EU Selects 2018-06-29, or Greatest Hits).
  */
 
-import { normalizeTitleForMatching } from '../../shared/title_matching.js';
+import {
+  extractPhysicalEditionForVariant,
+  normalizeTitleForMatching,
+} from '../../shared/title_matching.js';
 
 export interface BudgetInductionRecord {
   title: string;
@@ -77,6 +80,7 @@ export function clearBudgetRecordsCache(): void {
  * Strips MediaWiki refs, comments, and footnotes from a cell string.
  */
 function stripWikiNoise(raw: string): string {
+  // Safe regex boundary: strips MediaWiki wikitext `<ref>`, HTML comment, and `{{efn}}/{{cn}}` annotation markup.
   return (raw || '')
     .replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, '')
     .replace(/<ref[^>]*\/>/gi, '')
@@ -96,14 +100,17 @@ export function parseWikiDate(cellText: string): string | null {
   const cleaned = stripWikiNoise(cellText);
   if (
     !cleaned ||
+    // Safe regex boundary: matches structured MediaWiki unreleased/TBA cell sentinels in release tables.
     /\{\{\s*Unreleased/i.test(cleaned) ||
     /\{\{\s*n\/a/i.test(cleaned) ||
     /unknown/i.test(cleaned) ||
+    // Safe regex boundary: matches standalone punctuation/TBA empty-cell sentinels.
     /^(?:—|–|-|TBA)$/i.test(cleaned)
   ) {
     return null;
   }
 
+  // Safe regex boundary: parses MediaWiki `{{dts|YYYY|MM|DD}}` date template format.
   const dtsFullMatch = cleaned.match(
     /\{\{dts\|(\d{4})\|(\d{1,2})\|(\d{1,2})[^}]*\}\}/i,
   );
@@ -111,6 +118,7 @@ export function parseWikiDate(cellText: string): string | null {
     return `${dtsFullMatch[1]}-${dtsFullMatch[2].padStart(2, '0')}-${dtsFullMatch[3].padStart(2, '0')}`;
   }
 
+  // Safe regex boundary: parses MediaWiki `{{dts|YYYY|MM}}` partial date template format.
   const dtsMonthMatch = cleaned.match(
     /\{\{dts\|(\d{4})\|(\d{1,2})(?:\|[^}]*)?\}\}/i,
   );
@@ -118,16 +126,19 @@ export function parseWikiDate(cellText: string): string | null {
     return `${dtsMonthMatch[1]}-${dtsMonthMatch[2].padStart(2, '0')}`;
   }
 
+  // Safe regex boundary: parses MediaWiki `{{dts|YYYY}}` year-only template format.
   const dtsYearMatch = cleaned.match(/\{\{dts\|(\d{4})(?:\|[^}]*)?\}\}/i);
   if (dtsYearMatch) {
     return dtsYearMatch[1];
   }
 
+  // Safe regex boundary: matches ISO-8601 calendar dates `YYYY-MM-DD` inside table cells.
   const isoMatch = cleaned.match(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/);
   if (isoMatch) {
     return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
   }
 
+  // Safe regex boundary: matches English prose dates (`Month D, YYYY`).
   const mdyMatch = cleaned.match(
     /\b([A-Za-z]+)\s+(\d{1,2}),?\s+((?:19|20)\d{2})\b/,
   );
@@ -138,6 +149,7 @@ export function parseWikiDate(cellText: string): string | null {
     }
   }
 
+  // Safe regex boundary: matches day-first prose dates (`D Month YYYY`).
   const dmyMatch = cleaned.match(
     /\b(\d{1,2})\s+([A-Za-z]+)\s+((?:19|20)\d{2})\b/,
   );
@@ -148,6 +160,7 @@ export function parseWikiDate(cellText: string): string | null {
     }
   }
 
+  // Safe regex boundary: matches `Month YYYY` prose dates.
   const myMatch = cleaned.match(/\b([A-Za-z]+)\s+((?:19|20)\d{2})\b/);
   if (myMatch) {
     const month = MONTH_MAP[myMatch[1].toLowerCase()];
@@ -156,6 +169,7 @@ export function parseWikiDate(cellText: string): string | null {
     }
   }
 
+  // Safe regex boundary: matches standalone 4-digit release years (1900-2099).
   const yearOnlyMatch = cleaned.match(/\b((?:19|20)\d{2})\b/);
   if (yearOnlyMatch) {
     return yearOnlyMatch[1];
@@ -168,8 +182,11 @@ export function parseWikiDate(cellText: string): string | null {
  * Cleans wiki game titles from [[Links|Display Text]], ''Italics'', trailing refs, and footnotes.
  */
 export function cleanWikiTitle(rawTitle: string): string {
+  // Safe regex boundary: strips MediaWiki italic quotes, wiki link syntax, and redundant spaces.
   let cleaned = stripWikiNoise(rawTitle).replace(/''+/g, '');
+  // Safe regex boundary: unwraps MediaWiki `[[Target|Display]]` links to visible link text.
   cleaned = cleaned.replace(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/g, '$1');
+  // Safe regex boundary: collapses whitespace runs after MediaWiki cleanup.
   return cleaned.replace(/\s+/g, ' ').trim();
 }
 
@@ -182,6 +199,7 @@ function splitRowCells(row: string): string[] {
     );
   const cells: string[] = [];
   for (const line of lines) {
+    // Safe regex boundary: strips MediaWiki table cell leading pipe delimiter.
     const body = line.replace(/^\|+/, '');
     if (body.includes('||')) {
       for (const part of body.split('||')) {
@@ -209,10 +227,15 @@ function mapRegionHeader(headerCell: string): string | null {
   return null;
 }
 
+// Safe regex boundary: MediaWiki section heading delimiters (`== H2 ==`, `=== H3 ===`) and line-ending splitter.
+const WIKI_H2_RE = /^==\s*([^=].*?)\s*==$/;
+const WIKI_H3_RE = /^===\s*([^=].*?)\s*===$/;
+
 function extractHeadingSlices(
   wikitext: string,
   levelRegex: RegExp,
 ): Array<{ heading: string; body: string }> {
+  // Safe regex boundary: splits cross-platform CRLF/LF MediaWiki text lines.
   const lines = wikitext.split(/\r?\n/);
   const slices: Array<{ heading: string; body: string }> = [];
   let currentHeading: string | null = null;
@@ -275,15 +298,18 @@ function parseBulletEntries(
     title: string;
     regionalDates: Record<string, string>;
   }> = [];
+  // Safe regex boundary: splits cross-platform CRLF/LF wikitext bullet lines.
   for (const rawLine of sectionBody.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line.startsWith('*') || line.startsWith('**')) continue;
+    // Safe regex boundary: strips MediaWiki leading bullet `*` markers and italic quotes.
     const content = stripWikiNoise(line.replace(/^\*+\s*/, ''))
       .replace(/''+/g, '')
       .trim();
     if (!content) continue;
 
     // Split "Game A / Game B" combos (e.g., Pac-Man World 2 / Pac-Man Vs.)
+    // Safe regex boundary: splits explicit spaced slash combos in MediaWiki bullet lists.
     const segments = content.includes(' / ')
       ? content.split(/\s+\/\s+/)
       : [content];
@@ -291,6 +317,7 @@ function parseBulletEntries(
     for (let seg of segments) {
       // Extract trailing date in parens if any, e.g. "(February 9, 1998)"
       let parsedDate = '';
+      // Safe regex boundary: matches trailing MediaWiki parenthetical release date or region qualifier.
       const trailingParenMatch = seg.match(/\(([^()]+)\)\s*$/);
       let regions = [...defaultRegions];
 
@@ -300,11 +327,13 @@ function parseBulletEntries(
         if (maybeDate) {
           parsedDate = maybeDate;
           seg = seg.slice(0, trailingParenMatch.index).trim();
+          // Safe regex boundary: checks closed MediaWiki "(NA/US/Europe only)" regional scoping phrase.
         } else if (/\bonly\b/i.test(inner)) {
           const lowerInner = inner.toLowerCase();
           const scoped: string[] = [];
           if (
             lowerInner.includes('north america') ||
+            // Safe regex boundary: matches explicit US region code inside "(US only)" MediaWiki qualifier.
             /\bus\b/.test(lowerInner)
           ) {
             scoped.push('USA');
@@ -326,10 +355,8 @@ function parseBulletEntries(
       }
 
       // Skip obvious cross-game slash bundles or prose annotations
-      const cleanedTitle = cleanWikiTitle(seg).replace(
-        /\s*\([^)]*edition[^)]*\)$/i,
-        (m) => m,
-      );
+      const cleanedTitle = cleanWikiTitle(seg);
+      // Safe regex boundary: rejects Wikipedia navigation prose headings starting with "List of ".
       if (!cleanedTitle || /^list of /i.test(cleanedTitle)) continue;
 
       const regionalDates: Record<string, string> = {};
@@ -358,8 +385,9 @@ export function parseNintendoSelectsWikitext(
   wikitext: string,
 ): BudgetInductionRecord[] {
   const out = new Map<string, BudgetInductionRecord>();
-  const sections = extractHeadingSlices(wikitext, /^===\s*([^=].*?)\s*===$/);
+  const sections = extractHeadingSlices(wikitext, WIKI_H3_RE);
 
+  // Safe regex boundary: closed Nintendo Selects / Player's Choice Wikipedia section heading lookup table.
   const headingToPlatform: Array<{
     match: RegExp;
     platformId: number;
@@ -384,12 +412,15 @@ export function parseNintendoSelectsWikitext(
     if (!cfg) continue;
 
     // 1. Parse wikitables if present in this platform section
+    // Safe regex boundary: matches MediaWiki `{| ... |}` wikitable block boundaries.
     const tableBlocks = sec.body.match(/\{\|[\s\S]*?\|\}/g) || [];
     for (const block of tableBlocks) {
+      // Safe regex boundary: splits MediaWiki wikitable rows at `|-` row separators.
       const rows = block.split(/\r?\n\|-/);
       let columnRegions: string[] | null = null;
 
       for (const row of rows) {
+        // Safe regex boundary: splits wikitable header lines before filtering `!` header syntax.
         const headerMatches = row
           .split(/\r?\n/)
           .map((l) => l.trim())
@@ -402,6 +433,7 @@ export function parseNintendoSelectsWikitext(
         ) {
           const parsedCols: string[] = [];
           for (const h of headerMatches) {
+            // Safe regex boundary: strips MediaWiki wikitable header leading `!` prefix.
             const cellBody = h.replace(/^!+\s*/, '');
             const labelPart = cellBody.includes('|')
               ? cellBody.split('|').slice(1).join('|')
@@ -463,6 +495,7 @@ export function parseNintendoSelectsWikitext(
       }
     } else if (cfg.platformId === 22) {
       // Wii includes a Japanese Minna no Osusume Selection bullet list outside the wikitable
+      // Safe regex boundary: strips already-parsed `{| ... |}` wikitable blocks before scanning trailing bullets.
       const bodyWithoutTables = sec.body.replace(/\{\|[\s\S]*?\|\}/g, '');
       for (const entry of parseBulletEntries(bodyWithoutTables, ['Japan'])) {
         addBudgetRecord(
@@ -486,7 +519,7 @@ export function parsePlayStationGreatestHitsWikitext(
   wikitext: string,
 ): BudgetInductionRecord[] {
   const out = new Map<string, BudgetInductionRecord>();
-  const sections = extractHeadingSlices(wikitext, /^===\s*([^=].*?)\s*===$/);
+  const sections = extractHeadingSlices(wikitext, WIKI_H3_RE);
 
   const mapHeading = (
     heading: string,
@@ -536,7 +569,7 @@ export function parsePlayStationEssentialsWikitext(
   wikitext: string,
 ): BudgetInductionRecord[] {
   const out = new Map<string, BudgetInductionRecord>();
-  const majorSections = extractHeadingSlices(wikitext, /^==\s*([^=].*?)\s*==$/);
+  const majorSections = extractHeadingSlices(wikitext, WIKI_H2_RE);
 
   for (const major of majorSections) {
     let defaultLabel: string | null = null;
@@ -547,10 +580,7 @@ export function parsePlayStationEssentialsWikitext(
     }
     if (!defaultLabel) continue;
 
-    const subSections = extractHeadingSlices(
-      major.body,
-      /^===\s*([^=].*?)\s*===$/,
-    );
+    const subSections = extractHeadingSlices(major.body, WIKI_H3_RE);
     for (const sub of subSections) {
       let platformId: number | null = null;
       if (sub.heading.includes('playstation 2')) platformId = 30;
@@ -585,7 +615,7 @@ export function parseXboxBudgetWikitext(
   wikitext: string,
 ): BudgetInductionRecord[] {
   const out = new Map<string, BudgetInductionRecord>();
-  const majorSections = extractHeadingSlices(wikitext, /^==\s*([^=].*?)\s*==$/);
+  const majorSections = extractHeadingSlices(wikitext, WIKI_H2_RE);
 
   for (const major of majorSections) {
     let platformId: number | null = null;
@@ -594,10 +624,7 @@ export function parseXboxBudgetWikitext(
     else if (major.heading.includes('xbox one')) platformId = 49;
     if (!platformId) continue;
 
-    const subSections = extractHeadingSlices(
-      major.body,
-      /^===\s*([^=].*?)\s*===$/,
-    );
+    const subSections = extractHeadingSlices(major.body, WIKI_H3_RE);
     for (const sub of subSections) {
       let label = 'Platinum Hits';
       let regions: string[] = ['USA'];
@@ -777,13 +804,10 @@ export function resolveBudgetRegionsForRelease(
 }
 
 function stripUpdatedEditionForBudgetMatch(rawTitle: string): string {
-  return rawTitle
-    .replace(/\s*[-:]\s*welcome\s*amiibo\b/gi, '')
-    .replace(
-      /\s*[-:]\s*(?:deluxe|complete\s+edition|game\s+of\s+the\s+year(?:\s+edition)?|goty|director'?s\s+cut)\b/gi,
-      '',
-    )
-    .trim();
+  // Reuse shared edition wrapper extraction and handle Wii U / 3DS "Welcome amiibo" revision labels.
+  const base = extractPhysicalEditionForVariant(rawTitle).baseTitle || rawTitle;
+  // Safe regex boundary: strips explicit "Welcome amiibo" 3DS Animal Crossing reissue suffix.
+  return base.replace(/\s*[-:]\s*welcome\s*amiibo\b/gi, '').trim();
 }
 
 function isStrictlyAfterOrOnInduction(
@@ -792,15 +816,19 @@ function isStrictlyAfterOrOnInduction(
 ): boolean {
   if (!inductionDate || !physicalReleaseDate) return false;
   const relDate = physicalReleaseDate.trim().slice(0, 10);
+  // Safe regex boundary: validates ISO YYYY-MM-DD / YYYY-MM / YYYY precision strings before lexicographic comparison.
   if (!/^\d{4}-\d{2}-\d{2}$/.test(relDate)) {
     return false;
   }
+  // Safe regex boundary: matches exact ISO day-precision date `YYYY-MM-DD`.
   if (/^\d{4}-\d{2}-\d{2}$/.test(inductionDate)) {
     return relDate >= inductionDate;
   }
+  // Safe regex boundary: matches exact ISO month-precision date `YYYY-MM`.
   if (/^\d{4}-\d{2}$/.test(inductionDate)) {
     return relDate.slice(0, 7) > inductionDate;
   }
+  // Safe regex boundary: matches exact 4-digit year-only precision date `YYYY`.
   if (/^\d{4}$/.test(inductionDate)) {
     // Only mark budget_only when release year is strictly later than a year-only induction
     return relDate.slice(0, 4) > inductionDate;

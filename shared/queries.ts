@@ -381,6 +381,7 @@ export function getGameDetailQueryParams(
   releaseId?: string | null,
 ): unknown[] {
   const trimmed = (id || '').trim();
+  // Safe regex boundary: checks numeric `games.stable_id` parameter vs slug ID strings.
   const numericStableId = /^\d+$/.test(trimmed) ? Number(trimmed) : -1;
   const effectiveReleaseId = (releaseId || '').trim() || trimmed;
   if (userId) {
@@ -650,12 +651,15 @@ export function hasDiscIndicator(filename: string | null | undefined): boolean {
   if (!filename) {
     return false;
   }
+  // Safe regex boundary: matches structured No-Intro/Redump disc tokens `(Disc N)` or delimited `Side A` markers without matching plain spaces before `Side` in game titles.
   const discRegex =
-    /[-_\s]*\(?((?:disc|disco|disque|disk|side)\s+[a-zA-Z0-9]+(?:\s+of\s+[0-9]+|\s*[/\\\\]\s*[0-9]+)?)\)?/i;
+    /(?:[-_\s]*\(?((?:disc|disco|disque|disk)\s+[a-zA-Z0-9]+(?:\s+of\s+[0-9]+|\s*[/\\\\]\s*[0-9]+)?)\)?|(?:\(|[-_]\s*)(side\s+[a-zA-Z0-9]+(?:\s+of\s+[0-9]+|\s*[/\\\\]\s*[0-9]+)?)\)?)/i;
   if (discRegex.test(filename)) return true;
 
+  // Safe regex boundary: matches bounded Japanese parenthetical disc-counting tokens `(Ichi)`..`(Go)` in DAT filenames.
   if (/[-_\s]*\((?:ichi|ni|san|yon|shi|go)\)/i.test(filename)) return true;
 
+  // Safe regex boundary: non-nested `([^)]+)` scanner extracting DAT parenthetical tags for exact Set/helper lookup.
   const parentheticals = filename.match(/\(([^)]+)\)/g);
   if (parentheticals) {
     for (const m of parentheticals) {
@@ -687,6 +691,7 @@ export function stripDiscIndicator(
   const lastDot = filename.lastIndexOf('.');
   if (lastDot !== -1) {
     const extCandidate = filename.slice(lastDot);
+    // Safe regex boundary: fixed 1..5 alphanumeric ROM extension suffix after final dot.
     if (/^\.[a-zA-Z0-9]{1,5}$/.test(extCandidate)) {
       base = filename.slice(0, lastDot);
     }
@@ -694,23 +699,29 @@ export function stripDiscIndicator(
 
   const baseLower = base.toLowerCase();
   const hasNumberedDisc =
-    /[-_\s]*\(?((?:disc|disco|disque|disk|side)\s+[a-zA-Z0-9]+(?:\s+of\s+[0-9]+|\s*[/\\\\]\s*[0-9]+)?)\)?/i.test(
+    // Safe regex boundary: matches structured No-Intro/Redump numbered disc or delimited side markers on bounded ROM basenames.
+    /(?:[-_\s]*\(?((?:disc|disco|disque|disk)\s+[a-zA-Z0-9]+(?:\s+of\s+[0-9]+|\s*[/\\\\]\s*[0-9]+)?)\)?|(?:\(|[-_]\s*)(side\s+[a-zA-Z0-9]+(?:\s+of\s+[0-9]+|\s*[/\\\\]\s*[0-9]+)?)\)?)/i.test(
       base,
-    ) || /[-_\s]*\((?:ichi|ni|san|yon|shi|go)\)/i.test(base);
+    ) ||
+    // Safe regex boundary: matches bounded Japanese parenthetical disc-counting tokens `(Ichi)`..`(Go)`.
+    /[-_\s]*\((?:ichi|ni|san|yon|shi|go)\)/i.test(base);
 
   // Normalize cross-region companion Disc 2s via the centralized Redump multi-disc quirk registry
   base = rewriteRedumpDiscLabelQuirk(base);
 
   // Regex to match and strip typical disc indicators (e.g. "Disc 1", "Disco 2", "Disque 1", "(Disc A)")
+  // Safe regex boundary: strips bounded Redump/No-Intro disc or delimited side numbering tokens prior to grouping.
   base = base.replace(
-    /[-_\s]*\(?((?:disc|disco|disque|disk|side)\s+[a-zA-Z0-9]+(?:\s+of\s+[0-9]+|\s*[/\\\\]\s*[0-9]+)?)\)?/gi,
+    /(?:[-_\s]*\(?((?:disc|disco|disque|disk)\s+[a-zA-Z0-9]+(?:\s+of\s+[0-9]+|\s*[/\\\\]\s*[0-9]+)?)\)?|(?:\(|[-_]\s*)(side\s+[a-zA-Z0-9]+(?:\s+of\s+[0-9]+|\s*[/\\\\]\s*[0-9]+)?)\)?)/gi,
     '',
   );
 
   // Strip Japanese parenthetical counting indicators (e.g. "Ichi", "Ni" etc.)
+  // Safe regex boundary: strips bounded Japanese parenthetical disc-counting tokens `(Ichi)`..`(Go)`.
   base = base.replace(/[-_\s]*\((?:ichi|ni|san|yon|shi|go)\)/gi, '');
 
   // Strip disc-role indicators and per-disc subtitles while preserving regions and true editions/revisions
+  // Safe regex boundary: non-nested `([^)]+)` parenthetical walker delegating content classification to Set/helper checks.
   base = base.replace(/\s*\(([^)]+)\)/g, (match, innerRaw: string) => {
     const inner = innerRaw.trim();
     const innerLower = inner.toLowerCase();
@@ -732,21 +743,13 @@ export function stripDiscIndicator(
     ) {
       return '';
     }
-    // Also strip pure language lists (e.g. "(En,Ja)") so companion discs with/without language tags match
-    if (
-      hasNumberedDisc &&
-      isRegionOrLanguageOrDisc(inner, filename) &&
-      !/\b(usa|europe|japan|world|asia|france|germany|australia|uk|united kingdom|canada|korea|brazil|spain|italy|netherlands|sweden|russia|china|taiwan|portugal|denmark|norway|finland|hong kong|hongkong|latam|latin america|nz|new zealand|scandinavia|poland|austria|switzerland|ireland|turkey|united arab emirates|uae|greece|south africa|india)\b/i.test(
-        innerLower,
-      )
-    ) {
-      return '';
-    }
     return match;
   });
 
   // Normalize extra spaces and trim any trailing separator characters
+  // Safe regex boundary: collapses whitespaceRuns after stripping parenthetical DAT tags.
   base = base.replace(/\s+/g, ' ').trim();
+  // Safe regex boundary: strips single trailing separator character left after stripping disc markers.
   base = base.replace(/[-_]$/, '').trim();
 
   return base.toLowerCase();
@@ -1242,6 +1245,7 @@ export function enrichGameDetailWithCompanionsAndVouchers(
   // 1. Attach human-readable disc_label and companion links to each release row
   for (const rel of game.releases) {
     const rName = (rel['rom_name'] as string | null) || null;
+    // Safe regex boundary: strips deterministic ROM file extension before `BOX_SET_DISC_LABELS` lookup.
     const rNameWithoutExt = (rName || '')
       .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
       .trim()
@@ -1312,6 +1316,7 @@ export function enrichGameDetailWithCompanionsAndVouchers(
     }
 
     // Only prepend companion Disc 1 if this release group doesn't already contain a Disc 1
+    // Safe regex boundary: checks closed parenthetical Disc-1 / Disco-1 / Disque-1 / Disk-1 ROM label.
     const alreadyHasDisc1 = game.releases.some((r) =>
       /\((?:disc|disco|disque|disk)\s+1\b/i.test(String(r['rom_name'] || '')),
     );
@@ -1320,6 +1325,7 @@ export function enrichGameDetailWithCompanionsAndVouchers(
     // Find candidate original base game releases on the same platform
     const candidates = platformReleases.filter((cand) => {
       const candRomLower = (cand.rom_name || '').toLowerCase();
+      // Safe regex boundary: skips closed non-retail beta/proto/demo/bonus ROM candidates when pairing companion Disc 1.
       if (
         /\b(beta|proto|prototype|demo|kiosk|sample|promo|taikenban|title update|bonus)\b/i.test(
           candRomLower,
@@ -1416,6 +1422,7 @@ export function enrichGameDetailWithCompanionsAndVouchers(
       const candidates = platformReleases.filter((cand) => {
         if (cand.game_id === game.stable_id) return false;
         const candRomLower = (cand.rom_name || '').toLowerCase();
+        // Safe regex boundary: excludes closed beta/proto/demo/bonus ROM files when resolving box-set standalone discs.
         if (
           /\b(beta|proto|prototype|demo|kiosk|sample|promo|taikenban|title update|bonus)\b/i.test(
             candRomLower,
@@ -1499,9 +1506,11 @@ export function enrichGameDetailWithCompanionsAndVouchers(
   if (game.releases && game.releases.length > 1) {
     const extractDiscOrder = (rel: Record<string, unknown>): number => {
       const label = String(rel['disc_label'] || '');
+      // Safe regex boundary: extracts numeric disc index from standardized `Disc N` / `Disco N` / `Disk N` UI labels.
       let m = label.match(/^(?:disc|disco|disque|disk)\s+(\d+)/i);
       if (m) return parseInt(m[1], 10);
       const rom = String(rel['rom_name'] || '');
+      // Safe regex boundary: fallback disc number extraction from standardized Redump ROM `(Disc N)` tag.
       m = rom.match(/\b(?:disc|disco|disque|disk)\s*(\d+)/i);
       if (m) return parseInt(m[1], 10);
       return 99;
@@ -1792,6 +1801,7 @@ export function enrichGameDetailWithCompanionsAndVouchers(
   //    then fall back to VOUCHER_BUNDLES_MISSING_IN_SOURCES for the 4 upstream-omitted boxes.
   const normBaseTitle = normalizeForLabelMatch(game.base_title || '');
   const voucherNotes: string[] = [];
+  // Safe regex boundary: detects Nintendo Revised spreadsheet download-code / voucher comments for Switch carts.
   const NINTENDO_REVISED_VOUCHER_RE =
     /\b(?:download\s+code|download\s+only|download\s+is\s+required|free\s+downloads?\s+from\s+e?shop|full\s+game\s+download|only\s+on\s+cart|voucher|patch\s+is\s+required|none\s+of\s+the\s+(?:two|three)\s+games)\b/i;
 
@@ -2185,6 +2195,7 @@ export function getResolveCanonicalGameIdParams(
   rawId: string,
 ): [number, string, string] {
   const trimmed = (rawId || '').trim();
+  // Safe regex boundary: checks numeric `games.stable_id` parameter vs slug ID strings.
   const numericId = /^\d+$/.test(trimmed) ? Number(trimmed) : -1;
   return [numericId, trimmed, trimmed];
 }
@@ -2252,12 +2263,14 @@ export function normalizeJournalDatePayload(
   let cleaned = rawDate.trim();
   let autoApprox = Boolean(explicitIsApprox);
 
+  // Safe regex boundary: strips optional approximation prefix ("~", "around", "circa") in journal date strings.
   if (/^(?:~|around\b|circa\b)/i.test(cleaned)) {
     autoApprox = true;
     cleaned = cleaned.replace(/^(?:~|around\b|circa\b)\s*/i, '').trim();
   }
 
   // Match YYYY, YYYY-MM, or YYYY-MM-DD
+  // Safe regex boundary: parses strict YYYY or YYYY-MM partial ISO dates as approximate.
   if (/^\d{4}$/.test(cleaned) || /^\d{4}-\d{2}$/.test(cleaned)) {
     return {
       purchaseDate: cleaned,
@@ -2265,6 +2278,7 @@ export function normalizeJournalDatePayload(
     };
   }
 
+  // Safe regex boundary: validates strict YYYY-MM-DD ISO calendar date format.
   if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
     return {
       purchaseDate: cleaned,
@@ -2286,6 +2300,7 @@ export function normalizeMerchantName(
 ): string | null {
   if (!merchant || !merchant.trim()) return null;
   const trimmed = merchant.trim();
+  // Safe regex boundary: collapses `eBay (<seller>)` merchant provenance strings to canonical `eBay`.
   if (/^ebay\s*\(/i.test(trimmed) || /^ebay$/i.test(trimmed)) {
     return 'eBay';
   }
@@ -2302,15 +2317,18 @@ export function normalizeReceiptUrl(
 ): string | null {
   if (!urlOrId || !urlOrId.trim()) return null;
   const trimmed = urlOrId.trim();
+  // Safe regex boundary: validates HTTP/HTTPS scheme and no whitespace before storing receipt URLs.
   if (/^https?:\/\/\S+$/i.test(trimmed)) {
     return trimmed;
   }
+  // Safe regex boundary: validates 15-16-hex Gmail message ID tokens for deep-link expansion.
   if (/^[0-9a-f]{15,16}$/i.test(trimmed)) {
     return `https://mail.google.com/mail/u/0/#all/${trimmed}`;
   }
   return null;
 }
 
+// Safe regex boundary: matches Unicode CJK, Kana, and Hangul ranges to identify native East Asian alternate titles.
 const NATIVE_ASIAN_SCRIPT_REGEX =
   /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
 
@@ -2372,6 +2390,7 @@ export function resolveLocalizedReleaseTitle(
       if (Array.isArray(parsed.alternative_names)) {
         const usAlt = parsed.alternative_names.find(
           (a) =>
+            // Safe regex boundary: matches structured IGDB `alternative_names.comment` North America/USA qualifiers.
             /north america|united states|\busa\b|\bus title\b/i.test(
               a.comment || '',
             ) &&
@@ -2404,6 +2423,7 @@ export function resolveLocalizedReleaseTitle(
     if (regLower.includes('japan') || regLower.includes('jp')) {
       // 1. Check alternative_names for native Japanese script first
       if (Array.isArray(parsed.alternative_names)) {
+        // Safe regex boundary: matches IGDB `alternative_names.comment` Japanese localization notes with native script.
         const jpNative = parsed.alternative_names.find(
           (a) =>
             /japanese|japan/i.test(a.comment || '') &&
@@ -2423,6 +2443,7 @@ export function resolveLocalizedReleaseTitle(
 
       // 3. Fallback to any Japanese alternative name
       if (Array.isArray(parsed.alternative_names)) {
+        // Safe regex boundary: matches IGDB `alternative_names.comment` Japanese localization notes without script filter.
         const jpAlt = parsed.alternative_names.find(
           (a) => /japanese|japan/i.test(a.comment || '') && a.name,
         );
@@ -2432,8 +2453,10 @@ export function resolveLocalizedReleaseTitle(
       if (Array.isArray(parsed.alternative_names)) {
         const koNative = parsed.alternative_names.find(
           (a) =>
+            // Safe regex boundary: matches IGDB Korean localization notes paired with Unicode Hangul syllables (`U+AC00-D7AF`).
             /korean|korea/i.test(a.comment || '') &&
             a.name &&
+            // Safe regex boundary: Unicode Hangul syllable block range (`U+AC00-D7AF`).
             /[\uac00-\ud7af]/.test(a.name),
         );
         if (koNative?.name) return koNative.name;
@@ -2445,6 +2468,7 @@ export function resolveLocalizedReleaseTitle(
         if (loc?.name) return loc.name;
       }
       if (Array.isArray(parsed.alternative_names)) {
+        // Safe regex boundary: matches IGDB `alternative_names.comment` Korean localization notes.
         const koAlt = parsed.alternative_names.find(
           (a) => /korean|korea/i.test(a.comment || '') && a.name,
         );
@@ -2458,14 +2482,17 @@ export function resolveLocalizedReleaseTitle(
       if (Array.isArray(parsed.alternative_names)) {
         const zhNative = parsed.alternative_names.find(
           (a) =>
+            // Safe regex boundary: matches IGDB Chinese/Taiwan/HK localization notes.
             /chinese|taiwan|hong kong/i.test(a.comment || '') &&
             a.name &&
+            // Safe regex boundary: Unicode CJK Han ideograph blocks (`U+3400-4DBF`, `U+4E00-9FFF`).
             /[\u3400-\u4dbf\u4e00-\u9fff]/.test(a.name),
         );
         if (zhNative?.name) return zhNative.name;
       }
     } else if (regLower.includes('spain') || regLower.includes('spanish')) {
       if (Array.isArray(parsed.alternative_names)) {
+        // Safe regex boundary: matches IGDB Spanish localization comment tag.
         const esAlt = parsed.alternative_names.find(
           (a) => /spanish|spain/i.test(a.comment || '') && a.name,
         );
@@ -2473,6 +2500,7 @@ export function resolveLocalizedReleaseTitle(
       }
     } else if (regLower.includes('germany') || regLower.includes('german')) {
       if (Array.isArray(parsed.alternative_names)) {
+        // Safe regex boundary: matches IGDB German localization comment tag.
         const deAlt = parsed.alternative_names.find(
           (a) => /german/i.test(a.comment || '') && a.name,
         );
@@ -2480,6 +2508,7 @@ export function resolveLocalizedReleaseTitle(
       }
     } else if (regLower.includes('france') || regLower.includes('french')) {
       if (Array.isArray(parsed.alternative_names)) {
+        // Safe regex boundary: matches IGDB French localization comment tag.
         const frAlt = parsed.alternative_names.find(
           (a) => /french|france/i.test(a.comment || '') && a.name,
         );
@@ -2487,6 +2516,7 @@ export function resolveLocalizedReleaseTitle(
       }
     } else if (regLower.includes('italy') || regLower.includes('italian')) {
       if (Array.isArray(parsed.alternative_names)) {
+        // Safe regex boundary: matches IGDB Italian localization comment tag.
         const itAlt = parsed.alternative_names.find(
           (a) => /italian|italy/i.test(a.comment || '') && a.name,
         );
@@ -2500,6 +2530,7 @@ export function resolveLocalizedReleaseTitle(
         if (loc?.name) return loc.name;
       }
       if (Array.isArray(parsed.alternative_names)) {
+        // Safe regex boundary: matches IGDB European/PAL localization comment tag.
         const euAlt = parsed.alternative_names.find(
           (a) => /europe|pal/i.test(a.comment || '') && a.name,
         );

@@ -84,7 +84,6 @@ describe('Offline Canonical Source Adapters', () => {
         serial_code: 'NGH-001',
         publisher: 'SNK',
         source: 'mame',
-        is_verified_physical: 1,
       });
 
       const allNeoGeo = loadNeoGeoReleases(tmpDir);
@@ -100,19 +99,13 @@ describe('Offline Canonical Source Adapters', () => {
     });
   });
 
-  describe('nscollectors_sync (5-tab r/NSCollectors sheets)', () => {
-    it('fetches and loads all 5 CSV tabs distinguishing master, upcoming, CIAB, and Game-Key Cards', async () => {
+  describe('nscollectors_sync (4 physical r/NSCollectors sheets)', () => {
+    it('fetches and loads all 4 physical CSV tabs distinguishing master, upcoming, and Game-Key Cards while excluding CIAB', async () => {
       const mockFetch = async (input: string | URL | Request) => {
         const url = String(input);
         if (url.includes('gid=2004832329')) {
           return new Response(
             'Title,Publisher,Region,Release Date\nMetroid Dread,Nintendo,NA,Oct 8 2021\n',
-            { status: 200 },
-          );
-        }
-        if (url.includes('gid=1406641930')) {
-          return new Response(
-            'Title,Publisher,Region\nOverwatch,Blizzard,NA\n',
             { status: 200 },
           );
         }
@@ -132,22 +125,17 @@ describe('Offline Canonical Source Adapters', () => {
         tmpDir,
         mockFetch as typeof fetch,
       );
-      expect(res.tabsFetched).toBe(5);
-      expect(res.totalEntries).toBeGreaterThanOrEqual(4);
+      expect(res.tabsFetched).toBe(4);
+      expect(res.totalEntries).toBeGreaterThanOrEqual(3);
 
       const loaded = loadNsCollectorsReleases(tmpDir);
       const sw1Master = loaded.releases.find(
         (r) => r.platform_id === 26 && r.source === 'nscollectors',
       );
-      const ciab = loaded.releases.find(
-        (r) => r.source === 'nscollectors_ciab',
-      );
       const sw2KeyCard = loaded.releases.find(
         (r) => r.platform_id === 27 && r.source === 'nscollectors',
       );
-      expect(sw1Master?.is_verified_physical).toBe(1);
-      expect(ciab?.is_verified_physical).toBe(0);
-      expect(ciab?.variants).toBe('Code in a Box (Download Only)');
+      expect(sw1Master).toBeDefined();
       expect(sw2KeyCard?.variants).toBe('Game-Key Card');
     });
   });
@@ -173,7 +161,6 @@ describe('Offline Canonical Source Adapters', () => {
         publisher: 'Aerosoft Move',
         serial_code: 'PPSA-12345',
         source: 'ps5db',
-        is_verified_physical: 1,
       });
       expect(direct[1]).toMatchObject({
         platform_id: 35,

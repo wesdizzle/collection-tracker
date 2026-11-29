@@ -27,7 +27,6 @@ import { fetchSerialStationSources } from './lib/sources/serialstation.js';
 import { fetchRetailBackCatalogSources } from './lib/sources/retail_backcatalog.js';
 
 import {
-  getNoIntroLibretroUrl,
   getNoIntroSpludlowUrl,
   getRedumpInfoDatUrl,
   NO_INTRO_TARGETS,
@@ -189,8 +188,7 @@ export function importLocalDatomaticArchives(
           }
 
           const raw = fs.readFileSync(path.join(extractDir, file), 'utf8');
-          const canonicalName =
-            target.canonicalFileName || target.remoteFileName;
+          const canonicalName = target.canonicalFileName;
 
           // Clean up any older/competing versions in destinationDir
           if (fs.existsSync(destinationDir)) {
@@ -223,8 +221,8 @@ export function importLocalDatomaticArchives(
 }
 
 /**
- * Downloads a No-Intro DAT file from canonical mirror.
- * Preserves high-fidelity official Datomatic XML files if already present locally.
+ * Downloads a No-Intro XML DAT file from Spludlow's Datomatic mirror.
+ * Preserves existing official Datomatic XML files when present unless `forceOverwriteXml` is set.
  */
 export async function downloadNoIntroDat(
   target: NoIntroPlatformTarget,
@@ -236,11 +234,13 @@ export async function downloadNoIntroDat(
   sizeBytes?: number;
   error?: string;
 }> {
-  const canonicalName = target.canonicalFileName || target.remoteFileName;
+  const canonicalName = target.canonicalFileName;
   const finalDestination = path.join(destinationDir, canonicalName);
+  fs.mkdirSync(destinationDir, { recursive: true });
 
   if (target.name === 'PlayStation Vita') {
-    const rawBaseName = target.remoteFileName.replace(/\.(?:xml|dat)$/i, '');
+    // Safe regex boundary: strips optional `.xml`/`.dat` filename extension from Spludlow target name.
+    const rawBaseName = target.spludlowName.replace(/\.(?:xml|dat)$/i, '');
     const spludlowUrl = getNoIntroSpludlowUrl(target);
 
     let xmlContent = '';
@@ -263,6 +263,7 @@ export async function downloadNoIntroDat(
           headers: {
             'User-Agent': 'CollectionTracker/2.0 (DAT Synchronizer)',
           },
+          signal: AbortSignal.timeout(15000),
         });
         if (response.ok) {
           xmlContent = await response.text();
@@ -320,7 +321,7 @@ export async function downloadNoIntroDat(
             .readFileSync(existingPath, { encoding: 'utf8', flag: 'r' })
             .substring(0, 500);
           if (
-            head.includes('<datafile>') ||
+            head.includes('<datafile') ||
             head.includes('clrmamepro') ||
             head.includes('game (')
           ) {
@@ -355,8 +356,7 @@ export async function downloadNoIntroDat(
   }
 
   // If an official Datomatic XML datafile already exists locally for this target,
-  // preserve it instead of replacing it with a lower-fidelity clrmamepro mirror from libretro
-  // unless forceOverwriteXml is true.
+  // preserve it unless forceOverwriteXml is true.
   if (!options.forceOverwriteXml && fs.existsSync(destinationDir)) {
     const existingFiles = fs.readdirSync(destinationDir);
     const existingFile = existingFiles.find((f) => target.pattern.test(f));
@@ -367,7 +367,7 @@ export async function downloadNoIntroDat(
           .readFileSync(existingPath, { encoding: 'utf8', flag: 'r' })
           .substring(0, 500);
         if (
-          head.includes('<datafile>') &&
+          head.includes('<datafile') &&
           (head.includes('datomatic.no-intro.org') ||
             head.includes('schema_nointro_datfile'))
         ) {
@@ -375,7 +375,6 @@ export async function downloadNoIntroDat(
           if (existingFile !== canonicalName) {
             fs.renameSync(existingPath, finalDestination);
           }
-          // Remove any other duplicate files matching target.pattern
           for (const other of existingFiles) {
             if (
               other !== existingFile &&
@@ -399,69 +398,24 @@ export async function downloadNoIntroDat(
   }
 
   try {
-    // 1. Try official Datomatic XML from Spludlow mirror
+    // Download official Datomatic XML directly from Spludlow mirror
     const spludlowUrl = getNoIntroSpludlowUrl(target);
-    let text = '';
-
-    try {
-      const spludlowRes = await fetch(spludlowUrl, {
-        headers: { 'User-Agent': 'CollectionTracker/2.0 (DAT Synchronizer)' },
-        signal: AbortSignal.timeout(10000),
-      });
-      if (spludlowRes.ok) {
-        const candidateText = await spludlowRes.text();
-        if (
-          candidateText.includes('<datafile>') ||
-          candidateText.includes('<header>')
-        ) {
-          text = candidateText;
-        }
-      }
-    } catch {
-      // Fall through to libretro fallback
-    }
-
-    // 2. Fallback to libretro-database mirror if Spludlow is unreachable or missing
-    if (!text) {
-      const url = getNoIntroLibretroUrl(target);
-      if (!url) {
-        return {
-          success: false,
-          error: `No fallback URL available for ${target.name}`,
-        };
-      }
-
-      try {
-        const response = await fetch(url, {
-          headers: {
-            'User-Agent': 'CollectionTracker/2.0 (DAT Synchronizer)',
-          },
-          signal: AbortSignal.timeout(10000),
-        });
-
-        if (!response.ok) {
-          return {
-            success: false,
-            error: `HTTP ${response.status} ${response.statusText}`,
-          };
-        }
-
-        text = await response.text();
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        return { success: false, error: msg };
-      }
-    }
-    if (
-      !text ||
-      text.length < 200 ||
-      (!text.includes('<datafile>') &&
-        !text.includes('clrmamepro') &&
-        !text.includes('game ('))
-    ) {
+    const response = await fetch(spludlowUrl, {
+      headers: { 'User-Agent': 'CollectionTracker/2.0 (DAT Synchronizer)' },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) {
       return {
         success: false,
-        error: 'Downloaded content is not a valid No-Intro datafile.',
+        error: `HTTP ${response.status} ${response.statusText}`,
+      };
+    }
+
+    const text = await response.text();
+    if (!text || text.length < 200 || !text.includes('<datafile')) {
+      return {
+        success: false,
+        error: 'Downloaded content is not a valid No-Intro XML datafile.',
       };
     }
 
@@ -554,7 +508,7 @@ export function pruneAndDeduplicateDats(targetDatsDir: string = datsDir): {
 
     // Deduplicate tracked files
     for (const target of NO_INTRO_TARGETS) {
-      const canonicalName = target.canonicalFileName || target.remoteFileName;
+      const canonicalName = target.canonicalFileName;
       const matchingFiles = fs
         .readdirSync(targetNoIntroDir)
         .filter((f) => target.pattern.test(f));
@@ -574,7 +528,7 @@ export function pruneAndDeduplicateDats(targetDatsDir: string = datsDir): {
         const filePath = path.join(targetNoIntroDir, file);
         try {
           const content = fs.readFileSync(filePath, 'utf8').substring(0, 500);
-          if (content.includes('<datafile>')) score += 100;
+          if (content.includes('<datafile')) score += 100;
           if (
             content.includes('datomatic.no-intro.org') ||
             content.includes('schema_nointro_datfile')
@@ -618,6 +572,7 @@ export function pruneAndDeduplicateDats(targetDatsDir: string = datsDir): {
     // Clean up legacy Switch DAT files since Switch physical releases are cataloged via Nintendo Revised spreadsheet
     const allNoIntroFiles = fs.readdirSync(targetNoIntroDir);
     for (const file of allNoIntroFiles) {
+      // Safe regex boundary: prunes retired legacy Switch DAT filenames (superseded by Nintendo Revised spreadsheet).
       if (/Nintendo\s*-\s*Nintendo\s*Switch/i.test(file)) {
         try {
           fs.unlinkSync(path.join(targetNoIntroDir, file));
@@ -742,7 +697,12 @@ export function syncCleanDatsToDirectory(
 /**
  * Main execution routine.
  */
-export async function runDatDownloads() {
+export async function runDatDownloads(
+  options: {
+    forceOverwriteXml?: boolean;
+    noIntroOnly?: boolean;
+  } = {},
+) {
   console.log(
     '===============================================================',
   );
@@ -775,47 +735,49 @@ export async function runDatDownloads() {
   let totalBytes = 0;
   const errors: Array<{ platform: string; source: string; error: string }> = [];
 
-  console.log(
-    `\n📦 [1/3] Fetching Redump Optical Disc DATs (${REDUMP_TARGETS.length} targets)...`,
-  );
-  for (const target of REDUMP_TARGETS) {
-    process.stdout.write(`  - ${target.name.padEnd(35)} `);
-    const result = await downloadRedumpDat(target);
-    if (result.success && result.fileName && result.sizeBytes) {
-      successCount++;
-      totalBytes += result.sizeBytes;
-      console.log(
-        `✅ OK (${(result.sizeBytes / 1024).toFixed(0)} KB) -> ${result.fileName}`,
-      );
-    } else {
-      console.log(`⚠️ FAILED: ${result.error}`);
-      errors.push({
-        platform: target.name,
-        source: 'Redump',
-        error: result.error || 'Unknown',
-      });
+  if (!options.noIntroOnly) {
+    console.log(
+      `\n📦 [1/3] Fetching Redump Optical Disc DATs (${REDUMP_TARGETS.length} targets)...`,
+    );
+    for (const target of REDUMP_TARGETS) {
+      process.stdout.write(`  - ${target.name.padEnd(35)} `);
+      const result = await downloadRedumpDat(target);
+      if (result.success && result.fileName && result.sizeBytes) {
+        successCount++;
+        totalBytes += result.sizeBytes;
+        console.log(
+          `✅ OK (${(result.sizeBytes / 1024).toFixed(0)} KB) -> ${result.fileName}`,
+        );
+      } else {
+        console.log(`⚠️ FAILED: ${result.error}`);
+        errors.push({
+          platform: target.name,
+          source: 'Redump',
+          error: result.error || 'Unknown',
+        });
+      }
     }
-  }
 
-  console.log(
-    `\n💿 [2/3] Fetching Modern & WIP Optical Disc DATs (${REDUMP_WIP_TARGETS.length} targets)...`,
-  );
-  for (const target of REDUMP_WIP_TARGETS) {
-    process.stdout.write(`  - ${target.name.padEnd(35)} `);
-    const result = await downloadRedumpDat(target);
-    if (result.success && result.fileName && result.sizeBytes) {
-      successCount++;
-      totalBytes += result.sizeBytes;
-      console.log(
-        `✅ OK (${(result.sizeBytes / 1024).toFixed(0)} KB) -> ${result.fileName}`,
-      );
-    } else {
-      console.log(`⚠️ FAILED: ${result.error}`);
-      errors.push({
-        platform: target.name,
-        source: 'Redump WIP',
-        error: result.error || 'Unknown',
-      });
+    console.log(
+      `\n💿 [2/3] Fetching Modern & WIP Optical Disc DATs (${REDUMP_WIP_TARGETS.length} targets)...`,
+    );
+    for (const target of REDUMP_WIP_TARGETS) {
+      process.stdout.write(`  - ${target.name.padEnd(35)} `);
+      const result = await downloadRedumpDat(target);
+      if (result.success && result.fileName && result.sizeBytes) {
+        successCount++;
+        totalBytes += result.sizeBytes;
+        console.log(
+          `✅ OK (${(result.sizeBytes / 1024).toFixed(0)} KB) -> ${result.fileName}`,
+        );
+      } else {
+        console.log(`⚠️ FAILED: ${result.error}`);
+        errors.push({
+          platform: target.name,
+          source: 'Redump WIP',
+          error: result.error || 'Unknown',
+        });
+      }
     }
   }
 
@@ -824,7 +786,9 @@ export async function runDatDownloads() {
   );
   for (const target of NO_INTRO_TARGETS) {
     process.stdout.write(`  - ${target.name.padEnd(35)} `);
-    const result = await downloadNoIntroDat(target);
+    const result = await downloadNoIntroDat(target, noIntroDir, {
+      forceOverwriteXml: options.forceOverwriteXml,
+    });
     if (result.success && result.fileName && result.sizeBytes) {
       successCount++;
       totalBytes += result.sizeBytes;
@@ -935,6 +899,8 @@ export interface FetchCanonicalSourcesOptions {
   sources?: CanonicalSourceFilter[];
   sourcesDir?: string;
   maxPages?: number;
+  forceOverwriteXml?: boolean;
+  noIntroOnly?: boolean;
   fetchFn?: typeof fetch;
 }
 
@@ -955,7 +921,10 @@ export async function fetchCanonicalSources(
   const fetchedSources: string[] = [];
 
   if (runAll || selected.has('dats')) {
-    await runDatDownloads();
+    await runDatDownloads({
+      forceOverwriteXml: options.forceOverwriteXml,
+      noIntroOnly: options.noIntroOnly,
+    });
     fetchedSources.push('dats');
   }
 
@@ -1034,11 +1003,15 @@ Options:
     .find((a) => a.startsWith('--max-pages='))
     ?.split('=')[1];
   const maxPages = maxPagesArg ? parseInt(maxPagesArg, 10) : undefined;
+  const forceOverwriteXml = args.includes('--force-xml');
+  const noIntroOnly = args.includes('--nointro-only');
 
   fetchCanonicalSources({
     sources: parseSourceFilterArg(sourceArg),
     sourcesDir: sourcesDirArg ? path.resolve(sourcesDirArg) : undefined,
     maxPages: maxPages && Number.isFinite(maxPages) ? maxPages : undefined,
+    forceOverwriteXml,
+    noIntroOnly,
   }).catch((err) => {
     console.error('[SourceFetcher] Fatal execution error:', err);
     process.exit(1);

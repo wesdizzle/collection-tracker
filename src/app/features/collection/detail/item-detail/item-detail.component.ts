@@ -368,6 +368,7 @@ export class ItemDetailComponent {
         ? this.routeId() || g?.id || g?.stable_id
         : this.routeId() || t?.id || t?.stable_id;
     if (!rawId) return null;
+    // Safe regex boundary: sanitizes CSS View-Transition name characters (`[a-zA-Z0-9_-]`).
     const safeId = String(rawId).replace(/[^a-zA-Z0-9_-]/g, '-');
     return `catalog-media-${itemType}-${safeId}`;
   });
@@ -424,6 +425,7 @@ export class ItemDetailComponent {
   isApproximateEntry(entry: JournalEntry): boolean {
     if (entry.is_approximate_date) return true;
     const d = (entry.purchase_date || '').trim();
+    // Safe regex boundary: treats YYYY / YYYY-MM partial ISO dates as approximate in the journal editor.
     return /^\d{4}(-\d{2})?$/.test(d);
   }
 
@@ -436,8 +438,10 @@ export class ItemDetailComponent {
       let precision: 'exact' | 'month' | 'year' | 'unknown';
       if (!rawDate) {
         precision = 'unknown';
+        // Safe regex boundary: detects YYYY year-precision purchase date input.
       } else if (/^\d{4}$/.test(rawDate)) {
         precision = 'year';
+        // Safe regex boundary: detects YYYY-MM month-precision purchase date input.
       } else if (/^\d{4}-\d{2}$/.test(rawDate)) {
         precision = 'month';
       } else {
@@ -480,10 +484,12 @@ export class ItemDetailComponent {
       this.journalForm.purchaseDate = '';
       this.journalForm.isApproximateDate = false;
     } else if (precision === 'year') {
+      // Safe regex boundary: extracts leading YYYY year prefix when switching journal date precision.
       const match = String(this.journalForm.purchaseDate || '').match(/^\d{4}/);
       this.journalForm.purchaseDate = match ? match[0] : '';
       this.journalForm.isApproximateDate = true;
     } else if (precision === 'month') {
+      // Safe regex boundary: extracts leading YYYY-MM month prefix when switching journal date precision.
       const match = String(this.journalForm.purchaseDate || '').match(
         /^\d{4}-\d{2}/,
       );
@@ -1144,6 +1150,7 @@ export class ItemDetailComponent {
     // 3. Remove non-alphanumeric/non-space characters.
     // 4. Replace spaces/consecutive spaces with a single hyphen.
     // 5. Trim leading/trailing hyphens.
+    // Safe regex boundary: builds lowercase URL-safe IGDB slug (diacritic strip, ASCII punctuation strip, hyphen normalization).
     const slug = game.title
       .toLowerCase()
       .normalize('NFD')
@@ -1191,7 +1198,9 @@ export class ItemDetailComponent {
    * @returns The fully-qualified Fandom Wiki page URL.
    */
   getStarlinkWikiUrl(toyName: string): string {
+    // Safe regex boundary: replaces Starlink ship name `/` delimiter with space for Fandom wiki page lookup.
     const name = toyName.trim().replace(/\//g, ' ');
+    // Safe regex boundary: splits whitespace tokens for Title_Case Wiki slug construction.
     const words = name.split(/\s+/).map((w) => {
       const lw = w.toLowerCase();
       if (lw === 'da' || lw === 'de') return lw;
@@ -1205,6 +1214,7 @@ export class ItemDetailComponent {
       formatted = 'Kharl_Zeon';
     } else if (formatted.toLowerCase().includes('chase_da_silva')) {
       formatted = 'Calisto_Chase_Da_Silva';
+      // Safe regex boundary: normalizes Starlink ship `Mk II / Mk 2` designation to wiki `_Mk._2` suffix.
     } else if (name.match(/\bMk\.?\s*2\b/i)) {
       const cleanBase = formatted.replace(/_Mk\.?\s*2\b/i, '');
       formatted = cleanBase + '_Mk._2';

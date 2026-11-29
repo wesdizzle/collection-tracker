@@ -13,9 +13,6 @@ import {
 } from './title-mappings';
 import { isPackInCompanionDemoRom } from '../../../../shared/source_format';
 
-const COMPANION_CANDIDATE_TITLE_RE =
-  /(?:oblivion|skyrim|fallout|dishonored|dragon\s*age|borderlands|killzone|saints\s*row|mafia|outlast|modern\s*warfare|double\s*dash|metroid\s*prime|resident\s*evil|persona|gran\s*turismo|fable|splinter\s*cell|alan\s*wake|bioshock|dead\s*rising|gears\s*of\s*war|mass\s*effect|perfect\s*dark|quake|viva\s*pi)/i;
-
 const companionPairsByPlatform = (() => {
   const map = new Map<number, CompanionDiscPair[]>();
   for (const pair of COMPANION_DISC1_PAIRS) {
@@ -29,12 +26,6 @@ const companionPairsByPlatform = (() => {
   return map;
 })();
 
-const companionSupersetIds = new Set<number>(
-  COMPANION_DISC1_PAIRS.map((p) => p.supersetStableId).filter(
-    (id): id is number => id !== undefined,
-  ),
-);
-
 /**
  * Extracts a human-readable disc/cart label (e.g. `Disc 1`, `Install Disc`, `Bonus Disc`)
  * from a catalog release filename or variant string.
@@ -45,6 +36,7 @@ export function extractMediaLabel(
   fallbackVariants?: string | null,
 ): string {
   const matches: string[] = [];
+  // Safe regex boundary: matches Redump/No-Intro parenthetical multi-disc markers (`(Disc 1)`, `(Install Disc)`, etc.) inside bounded ROM names.
   const regex =
     /\(((?:disc|disco|disque|disk)\s+[0-9a-z]+|install\s+disc|play\s+disc|data\s+disc|bonus\s+disc|game\s+disc|add-on[^)]*)\)/gi;
   let m: RegExpExecArray | null;
@@ -56,6 +48,7 @@ export function extractMediaLabel(
   if (matches.length > 0) {
     return matches.join(' · ');
   }
+  // Safe regex boundary: finite Redump/No-Intro disc-variant keyword check when ROM filename has no parenthetical disc marker.
   if (
     fallbackVariants &&
     /disc|disk|install|play|bonus/i.test(fallbackVariants)
@@ -200,14 +193,10 @@ export function groupCatalogMediaIntoReleases(
         ? companionPairsByPlatform.get(g.platform_id)
         : undefined;
 
-    if (
-      platPairs &&
-      (companionSupersetIds.has(g.stable_id) ||
-        COMPANION_CANDIDATE_TITLE_RE.test(g.title || '') ||
-        COMPANION_CANDIDATE_TITLE_RE.test(g.rom_name || ''))
-    ) {
+    if (platPairs) {
       // If a 2-disc GOTY/expanded SKU only catalogs Disc 2 (reusing the standalone release as Disc 1),
       // prepend the companion Base Release Disc 1 item so every field stays 1-to-1 aligned.
+      // Safe regex boundary: checks closed parenthetical disc-1 media tokens (disc/disco/disque/disk 1).
       const hasDisc1InGroup = mediaItems.some((m) =>
         /\((?:disc|disco|disque|disk)\s+1\b/i.test(m.romName || ''),
       );

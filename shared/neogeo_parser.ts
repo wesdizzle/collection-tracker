@@ -18,6 +18,7 @@ const EXCLUDED_SOFTWARE_REGEX =
   /\b(bootleg|prototype|proto|hack|homebrew|demo|unlicensed|sample|kiosk|test)\b/i;
 
 function decodeXmlEntities(text: string): string {
+  // Safe regex boundary: decodes standard XML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&#39;`) from MAME hash XML.
   return text
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
@@ -60,10 +61,12 @@ export function parseMameNeoGeoXml(xml: string): CanonicalRelease[] {
     const attrs = match[1] || '';
     const body = match[2] || '';
 
+    // Safe regex boundary: rejects MAME clone entries (`cloneof=`) and unsupported software (`supported="no"`).
     if (/\bcloneof\s*=/i.test(attrs) || /\bsupported\s*=\s*"no"/i.test(attrs)) {
       continue;
     }
 
+    // Safe regex boundary: extracts `<description>` element inside MAME `<software>` XML node.
     const descMatch = body.match(/<description>([\s\S]*?)<\/description>/i);
     if (!descMatch) continue;
     const rawDesc = decodeXmlEntities(descMatch[1]).trim();
@@ -71,9 +74,11 @@ export function parseMameNeoGeoXml(xml: string): CanonicalRelease[] {
       continue;
     }
 
+    // Safe regex boundary: extracts MAME `<sharedfeat name="release">` attribute value.
     const releaseFeatMatch = body.match(
       /<sharedfeat\s+name="release"\s+value="([^"]*)"/i,
     );
+    // Safe regex boundary: extracts MAME `<info name="serial">` NGH hardware serial attribute.
     const serialInfoMatch = body.match(
       /<info\s+name="serial"\s+value="([^"]*)"/i,
     );
@@ -82,6 +87,7 @@ export function parseMameNeoGeoXml(xml: string): CanonicalRelease[] {
       ? decodeXmlEntities(serialInfoMatch[1]).trim()
       : '';
 
+    // Safe regex boundary: verifies Neo Geo AES home console hardware via `AES` flag or `NGH-` serial prefix.
     const hasAesRelease =
       /\bAES\b/i.test(releaseFeat) ||
       /\bNGH-/i.test(serialVal) ||
@@ -91,6 +97,7 @@ export function parseMameNeoGeoXml(xml: string): CanonicalRelease[] {
       continue;
     }
 
+    // Safe regex boundary: parses fixed SNK Neo Geo hardware serial format `NGH-###[A]` from MAME info/description.
     const nghMatch =
       serialVal.match(/\b(NGH-\d+[A-Z]?)\b/i) ||
       rawDesc.match(/\b(NGH-\d+[A-Z]?)\b/i);
@@ -105,6 +112,7 @@ export function parseMameNeoGeoXml(xml: string): CanonicalRelease[] {
     if (seenKeys.has(dedupKey)) continue;
     seenKeys.add(dedupKey);
 
+    // Safe regex boundary: extracts `<publisher>` XML element inside MAME `<software>` node.
     const pubMatch = body.match(/<publisher>([\s\S]*?)<\/publisher>/i);
     const publisher = pubMatch
       ? decodeXmlEntities(pubMatch[1]).trim() || null
@@ -122,7 +130,6 @@ export function parseMameNeoGeoXml(xml: string): CanonicalRelease[] {
       barcode: null,
       publisher,
       source: 'mame',
-      is_verified_physical: 1,
     });
   }
 
