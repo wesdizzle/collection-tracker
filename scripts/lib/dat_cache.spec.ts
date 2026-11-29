@@ -318,5 +318,52 @@ describe('DAT Cache', () => {
         if (fs.existsSync(jagCache)) fs.unlinkSync(jagCache);
       }
     });
+
+    it('should combine sibling No-Intro DAT sets for multi-DAT cartridge platforms (SNES 15 + Sufami Turbo)', () => {
+      mockDb
+        .prepare(
+          'INSERT INTO platforms (id, name, display_name) VALUES (?, ?, ?)',
+        )
+        .run(
+          15,
+          'Super Nintendo Entertainment System',
+          'Super Nintendo Entertainment System / Super Famicom',
+        );
+
+      const noIntroDir = path.join(datsDir, 'No-Intro');
+      fs.mkdirSync(noIntroDir, { recursive: true });
+      const stDat = path.join(noIntroDir, 'Nintendo - Sufami Turbo - Test.dat');
+      const snesDat = path.join(
+        noIntroDir,
+        'Nintendo - Super Nintendo Entertainment System - Test.dat',
+      );
+      const snesCache = path.join(tempDir, 'dat_cache_15.json');
+
+      try {
+        fs.writeFileSync(
+          stDat,
+          `<datafile><header><name>Nintendo - Sufami Turbo</name></header><game name="Bishoujo Senshi Sailor Moon Sailor Stars - Fuwafuwa Panic 2 (Japan)"><rom name="Bishoujo Senshi Sailor Moon Sailor Stars - Fuwafuwa Panic 2 (Japan).st" size="100" crc="aaaabbbb"/></game></datafile>`,
+          'utf8',
+        );
+        fs.writeFileSync(
+          snesDat,
+          `<datafile><header><name>Nintendo - Super Nintendo Entertainment System</name></header><game name="Chrono Trigger (USA)"><rom name="Chrono Trigger (USA).sfc" size="200" crc="ccccdddd"/></game></datafile>`,
+          'utf8',
+        );
+
+        const matches = findDatFilesForPlatform(mockDb, 15);
+        expect(matches.length).toBeGreaterThanOrEqual(2);
+        const releases = getPlatformDatReleases(mockDb, 15);
+        const romNames = releases.map((r) => r.romName);
+        expect(romNames).toContain('Chrono Trigger (USA).sfc');
+        expect(romNames).toContain(
+          'Bishoujo Senshi Sailor Moon Sailor Stars - Fuwafuwa Panic 2 (Japan).st',
+        );
+      } finally {
+        if (fs.existsSync(stDat)) fs.unlinkSync(stDat);
+        if (fs.existsSync(snesDat)) fs.unlinkSync(snesDat);
+        if (fs.existsSync(snesCache)) fs.unlinkSync(snesCache);
+      }
+    });
   });
 });
