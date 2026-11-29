@@ -348,21 +348,21 @@ describe('reconcile_releases', () => {
       );
       db.exec(schemaSql);
       db.exec(`
-        INSERT INTO games (stable_id, id, title, platform_id, igdb_id)
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id, metadata_json)
         VALUES
-          (3002, 'marvels-avengers-ps4', 'Marvel''s Avengers', 34, 111001),
-          (4169, 'lego-marvels-avengers-ps4', 'LEGO Marvel''s Avengers', 34, 111002),
-          (2471, 'lego-batman-ps3', 'LEGO Batman: The Videogame', 32, 222001),
-          (3846, 'batman-arkham-city-ps3', 'Batman: Arkham City', 32, 222002),
-          (5001, 'gta-trilogy-ps2', 'Grand Theft Auto: The Trilogy', 30, 333001),
-          (5002, 'gta-iii-ps2', 'Grand Theft Auto III', 30, 333002),
-          (509, 'fire-emblem-gba', 'Fire Emblem', 19, 444001),
-          (510, 'pokemon-gold-gbc', 'Pokémon Gold Version', 18, 555001),
-          (6001, 'crash-action-pack-ps2', 'Crash Bandicoot Action Pack', 30, 666001),
-          (6002, 'crash-twinsanity-ps2', 'Crash Twinsanity', 30, 666002),
-          (6003, 'dq8-ps2', 'Dragon Quest VIII: Journey of the Cursed King', 30, 666003),
-          (6004, 'ff12-ps2', 'Final Fantasy XII', 30, 666004),
-          (6005, 'batman-arkham-goty-ps3', 'Batman: Arkham City', 32, 666005);
+          (3002, 'marvels-avengers-ps4', 'Marvel''s Avengers', 34, 111001, NULL),
+          (4169, 'lego-marvels-avengers-ps4', 'LEGO Marvel''s Avengers', 34, 111002, NULL),
+          (2471, 'lego-batman-ps3', 'LEGO Batman: The Videogame', 32, 222001, NULL),
+          (3846, 'batman-arkham-city-ps3', 'Batman: Arkham City', 32, 222002, NULL),
+          (5001, 'gta-trilogy-ps2', 'Grand Theft Auto: The Trilogy', 30, 333001, '{"game_type":3}'),
+          (5002, 'gta-iii-ps2', 'Grand Theft Auto III', 30, 333002, NULL),
+          (509, 'fire-emblem-gba', 'Fire Emblem', 19, 444001, NULL),
+          (510, 'pokemon-gold-gbc', 'Pokémon Gold Version', 18, 555001, NULL),
+          (6001, 'crash-action-pack-ps2', 'Crash Bandicoot Action Pack', 30, 666001, '{"game_type":3}'),
+          (6002, 'crash-twinsanity-ps2', 'Crash Twinsanity', 30, 666002, NULL),
+          (6003, 'dq8-ps2', 'Dragon Quest VIII: Journey of the Cursed King', 30, 666003, NULL),
+          (6004, 'ff12-ps2', 'Final Fantasy XII', 30, 666004, NULL),
+          (6005, 'batman-arkham-goty-ps3', 'Batman: Arkham City', 32, 666005, NULL);
 
         INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, is_verified_physical, source)
         VALUES

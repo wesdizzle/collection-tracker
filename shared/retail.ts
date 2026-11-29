@@ -144,6 +144,8 @@ export function decodeHtmlEntities(text: string): string {
     });
 }
 
+// Safe regex boundary: detects explicit hardware-compatibility callouts printed on unstructured
+// retail product titles/platform strings before catalog entity matching.
 const NEW_3DS_EXCLUSIVE_RE =
   /\b(?:ONLY\s+WORKS\s+ON\s+NEW\s+(?:NINTENDO\s+)?3DS(?:\s*(?:&|AND)\s*2DS(?:\s+SYSTEMS)?)?|New\s+(?:Nintendo\s+)?3DS(?:\s+XL|\s+LL)?|N3DS)\b/i;
 
@@ -345,6 +347,9 @@ export async function fetchCadToUsdRate(
   return DEFAULT_CAD_TO_USD_RATE;
 }
 
+// Safe regex boundary: pre-entity retailer product filter classifying unstructured Shopify/retail
+// product titles, `product_type`, and `tags` to reject hardware, accessories, merch, and multi-box
+// storefront mega-bundles before any catalog or IGDB entity lookup occurs.
 const RETAIL_HARDWARE_AND_ACCESSORY_RE =
   /(?:(?:^|\s)[-–—]\s*hw(?:\s*[-–—]|\s|$)|\bsystem\s*(?:[-–—]\s*)?hw\b|(?:\(|[-–—]\s*|\b(?:contains|with)\s+)\bno\s+game\b|\b(?:8bitdo|retron|dobe|retrotap|armor3|gamepad|(?<!air\s+traffic\s+|traffic\s+)controller|joy-con|joycon|headset|charging\s+(?:station|dock|grip)|charge\s+dock|carrying\s+case|travel\s+(?:case|kit|bag)|storage\s+bag|folding\s+stand|protective\s+case|replacement\s+case|screen\s+protector|thumb\s+grip|memory\s+card|microsd|express\s+card|storage\s+expansion\s+card|(?:hdmi|scart|hdtv|av|component|composite|power|extension|usb(?:-c)?)\s+cable|(?:cartridge|controller|hdmi|ac|av|power|lan|ethernet|bluetooth|wireless)\s+adapter|ac\s+adapter|power\s+supply|strategy\s+guide|official\s+guide|artbook|art\s+book|art\s+print|comic\s+book|(?<!comic\s+)coloring\s+book|sticker\s+(?:book|set)|seal\s+set|music\s+collection\s+box\s+set|vinyl|2xlp|3xlp|180g(?:\s+audiophile)?|lp\s+vinyl|audio\s+cd|audio\s+cassette|cassette\s+(?:tape|soundtrack|ost)|slipmat|turntable|soundtrack|original\s+score|ost|original\s+soundtrack|plush|plushie(?!\s+bundle\b)|nendoroid\s+(?:doll|figure|petit|plus|pin)|(?:action|collectible|scale|vinyl|amiibo|pop!)\s+figure|figure\s+only|figurine|statue|acrylic\s+stand|standee|keychain|lanyard|t-?shirt|graphic\s+tee|tee\s+shirt|hoodie|apparel|(?:bomber|varsity|denim|fleece|hooded|zip)\s+jacket|tote\s+bag|(?:coffee|ceramic|travel)\s+mug|collectible\s+medallion|desk\s+mat|wall\s+scroll|poster|pin\s+set|(?:enamel|lapel)\s+pin|slipcover|blind\s+box|booster\s+box|booster\s+pack|card\s+(?:pack|sleeve)|card\s+games|trading\s+cards(?:\s+(?:pack|box|set|binder|sleeves?|collection|game))?|trading\s+card\s+(?:pack|packs|box|boxes|set|sets|binder|binders|sleeves?|booster|single|singles|lot|lots)|tcg|gift\s+card|eshop\s+card|digital\s+code\s+only|playstation\s+store|xbox\s+live(?!\s+arcade\b)|console\s+bundle|(?:console|system|replacement|official|retro)\s+hardware|hardware\s+(?:bundle|kit|pack|unit|console|accessory|accessories|controller)|console\s+(?:bundle|system|hardware|unit|skin|stand|case|bag|cover|only)|(?:retro|mini|classic|plug\s*(?:&|and)\s*play|handheld)\s+console|dualSense|pro\s+controller|wireless\s+controller|media\s+remote|chatpad|kinect\s+sensor|hori\b.*\bcamera|\bpiranha\s+plant\s+camera\b|\busb[- ]?c\s+camera\b|playstation\s+(?:eye|hd\s+camera)|steering\s+wheel|arcade\s+stick|flight\s+stick|guitar\s+controller|console\s+skin|controller\s+skin|faceplate|manual\s+only|case\s+only|box\s+only|empty\s+steelbook|insert\s+only|cover\s+art\s+only|(?:box\s*(?:&|and)\s*contents|contents\s+only|art\s+contents)|no\s+game\s+(?:included|cart(?:ridge)?|disc|card|inside)|game\s+not\s+included|arcade\s+peripheral|monitor\s+test|controller\s+tester|test\s+equipment|demonstration\s+cartridge)\b|\((?:hardcover|softcover|paperback|book)\))/i;
 

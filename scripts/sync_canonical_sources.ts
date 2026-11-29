@@ -1479,12 +1479,14 @@ export async function syncCanonicalSources(
           );
           const hasSyncIgdb = gamesColsSync.has('igdb_id');
           const hasSyncBundle = gamesColsSync.has('bundle_parent_id');
+          const hasSyncMeta = gamesColsSync.has('metadata_json');
 
           const syncPlatformGames = db
             .prepare(
               `SELECT stable_id, platform_id, title,
                       ${hasSyncIgdb ? 'igdb_id' : 'NULL AS igdb_id'},
-                      ${hasSyncBundle ? 'bundle_parent_id' : 'NULL AS bundle_parent_id'}
+                      ${hasSyncBundle ? 'bundle_parent_id' : 'NULL AS bundle_parent_id'},
+                      ${hasSyncMeta ? 'metadata_json' : 'NULL AS metadata_json'}
                FROM games
                WHERE platform_id IN (${ph})`,
             )
@@ -1494,6 +1496,7 @@ export async function syncCanonicalSources(
             title: string;
             igdb_id: number | null;
             bundle_parent_id: number | null;
+            metadata_json: string | null;
           }>;
           const exclusivityGuard = new CanonicalLinkingExclusivityGuard(
             syncPlatformGames,
@@ -1539,6 +1542,7 @@ export async function syncCanonicalSources(
                       g.platform_id, g.title,
                       ${hasSyncIgdb ? 'g.igdb_id' : 'NULL AS igdb_id'},
                       ${hasSyncBundle ? 'g.bundle_parent_id' : 'NULL AS bundle_parent_id'},
+                      ${hasSyncMeta ? 'g.metadata_json' : 'NULL AS metadata_json'},
                       cr.raw_title AS cr_raw_title, cr.rom_name AS cr_rom_name,
                       cr.source AS cr_source, cr.serial_code AS cr_serial_code, cr.rom_crc AS cr_rom_crc
                FROM game_releases gr
@@ -1559,6 +1563,7 @@ export async function syncCanonicalSources(
             title: string;
             igdb_id: number | null;
             bundle_parent_id: number | null;
+            metadata_json: string | null;
             cr_raw_title: string | null;
             cr_rom_name: string | null;
             cr_source: string | null;
@@ -1597,6 +1602,7 @@ export async function syncCanonicalSources(
                 title: existingLink.title,
                 igdb_id: existingLink.igdb_id,
                 bundle_parent_id: existingLink.bundle_parent_id,
+                metadata_json: existingLink.metadata_json,
               },
               {
                 id: existingLink.canonical_release_id,

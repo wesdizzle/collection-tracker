@@ -1770,7 +1770,7 @@ describe('Canonical Releases & Physical Verification Engine', () => {
       ).toBe("Prisoner's Edition — Rev 000 (v1.8.0)");
     });
 
-    it('blocks base Switch games from claiming + Expansion Pass carts owned by standalone entries while keeping compilations exempt', () => {
+    it('blocks base Switch games from claiming + Expansion Pass carts owned by standalone entries while keeping structural compilations exempt without stealing distinct editions', () => {
       const guard = new CanonicalLinkingExclusivityGuard([
         { stable_id: 1655, platform_id: 26, title: 'Mario Kart 8 Deluxe' },
         {
@@ -1779,7 +1779,29 @@ describe('Canonical Releases & Physical Verification Engine', () => {
           title: 'Mario Kart 8 Deluxe + Booster Course Pass',
         },
         { stable_id: 2516, platform_id: 32, title: 'Mass Effect 2' },
-        { stable_id: 2518, platform_id: 32, title: 'Mass Effect Trilogy' },
+        {
+          stable_id: 2518,
+          platform_id: 32,
+          title: 'Mass Effect Trilogy',
+          metadata_json: JSON.stringify({ game_type: 3 }),
+        },
+        {
+          stable_id: 3001,
+          platform_id: 26,
+          title: 'Grand Theft Auto: The Trilogy',
+          metadata_json: JSON.stringify({ game_type: 3 }),
+        },
+        {
+          stable_id: 3002,
+          platform_id: 26,
+          title: 'Grand Theft Auto: The Trilogy - The Definitive Edition',
+        },
+        {
+          stable_id: 3003,
+          platform_id: 26,
+          title: 'Super Game Essentials',
+          metadata_json: JSON.stringify({ game_type: 0 }),
+        },
       ]);
       const expansionCart = {
         id: 1187900,
@@ -1814,10 +1836,54 @@ describe('Canonical Releases & Physical Verification Engine', () => {
       );
       expect(
         guard.canClaim(
-          { stable_id: 2518, platform_id: 32, title: 'Mass Effect Trilogy' },
+          {
+            stable_id: 2518,
+            platform_id: 32,
+            title: 'Mass Effect Trilogy',
+            metadata_json: JSON.stringify({ game_type: 3 }),
+          },
           me2Disc,
         ),
       ).toBe(true);
+
+      // Even a compilation container cannot steal a distinct edition release owned verbatim by another entry
+      expect(
+        guard.canClaim(
+          {
+            stable_id: 3001,
+            platform_id: 26,
+            title: 'Grand Theft Auto: The Trilogy',
+            metadata_json: JSON.stringify({ game_type: 3 }),
+          },
+          {
+            id: 1190001,
+            platform_id: 26,
+            raw_title: 'Grand Theft Auto: The Trilogy - The Definitive Edition',
+          },
+        ),
+      ).toBe(false);
+
+      // Non-bundle standalone titles (e.g. "Essentials") do not become shared-disc exempt without structural signals
+      const essentialsDisc = {
+        id: 1190002,
+        platform_id: 26,
+        raw_title: 'Super Game',
+      };
+      guard.recordExistingLink(
+        { stable_id: 3004, platform_id: 26, title: 'Super Game' },
+        essentialsDisc,
+      );
+      expect(
+        guard.canClaim(
+          {
+            stable_id: 3003,
+            platform_id: 26,
+            title: 'Super Game Essentials',
+            metadata_json: JSON.stringify({ game_type: 0 }),
+          },
+          essentialsDisc,
+        ),
+      ).toBe(false);
     });
   });
 

@@ -251,6 +251,9 @@ const ROMAN_NUMERAL_TO_ARABIC: Record<string, string> = {
   xvi: '16',
 };
 
+// Safe regex boundary: classifies free-form user-authored eBay marketplace listing titles
+// (condition, multi-variation lots, manuals/cases/boxes only, import region cues), where no
+// structured IGDB or canonical entity schema exists on the external listing payload.
 const MULTI_VARIATION_TITLE_RE =
   /\b(pick your|choose your|you pick|u pick|complete your collection|buy \d+ get \d+|lot of|bundle of|collection of|set of \d+|wholesale lot)\b/i;
 

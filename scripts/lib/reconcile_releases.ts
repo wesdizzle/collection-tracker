@@ -17,11 +17,12 @@ import {
   areCanonicalTitlesSequelCompatible,
   buildCanonicalLinkerMatchKeys,
   generateEditionSplitCandidates,
+  isStructuralCompilationOrBundle,
   normalizeTitleForMatching,
+  parseComboCartConstituentTitles,
   stripEditionSuffix,
   titlesMatch,
   gameMatchesReleaseWithAlternatives,
-  isCompilationOrBundleTitle,
 } from '../../shared/title_matching.js';
 export { stripEditionSuffix };
 import {
@@ -187,6 +188,7 @@ export function selectBestRegionalCandidate<
   return null;
 }
 
+// Safe regex boundary: strips deterministic ROM file extensions (not entity classification).
 const ROM_EXTENSION_RE =
   /\.(?:iso|bin|cue|chd|rvz|gcz|wbfs|xci|nsp|nsz|cia|3ds|nds|dsi|gba|gbc|gb|n64|z64|v64|sfc|smc|fig|swc|nes|fds|unf|md|gen|smd|sms|gg|32x|pce|ngp|ngc|ws|wsc|zip|7z|rar|cso|pbp|pkg|vpk|wua|wux|wud|dol|gcm|cdi|gdi|mdf|mds|img|ccd|sub|nrg|lnx|a26|a52|a78|j64|jag|col|int|vec|vb)$/i;
 
@@ -205,6 +207,7 @@ function extractCleanRomTitle(rawTitleOrRomName: string): string {
 export interface GameRomValidationTarget {
   title: string;
   platform_id: number;
+  igdb_id?: number | null;
   metadata_json?: string | null;
   bundle_parent_id?: number | null;
 }
@@ -281,9 +284,14 @@ export function isRomValidForGame(
   if (!rawInput) return false;
 
   if (
-    game.bundle_parent_id != null ||
-    isCompilationOrBundleTitle(game.title) ||
-    isCompilationOrBundleTitle(rawInput)
+    isStructuralCompilationOrBundle({
+      title: game.title,
+      platform_id: game.platform_id,
+      igdb_id: game.igdb_id,
+      metadata_json: game.metadata_json,
+      bundle_parent_id: game.bundle_parent_id,
+    }) ||
+    parseComboCartConstituentTitles(rawInput).length >= 2
   ) {
     return true;
   }
@@ -404,10 +412,10 @@ function isEnglishRegionValue(region: string | null | undefined): boolean {
   return tokens.length > 0 && tokens.every((t) => ENGLISH_REGION_TOKENS.has(t));
 }
 
+// Safe regex boundary: matches standardized No-Intro/Redump parenthetical region tags on DAT
+// filenames, not game entity identity.
 const NON_ENGLISH_ROM_TAG_RE =
   /\((?:Japan|Germany|France|Spain|Italy|Korea|China|Asia|Russia)\)/i;
-
-const AUDIT_EXTRA_BUNDLE_TITLE_RE = /\b(?:action\s+pack|bundle|saga)\b/i;
 
 function isLegitimateSharedEditionDisc(
   gameTitle: string,
@@ -531,7 +539,8 @@ export function auditAndRepairCorruptedRoms(
     .prepare(
       `SELECT stable_id, title, platform_id,
               ${hasGameIgdbId ? 'igdb_id' : 'NULL AS igdb_id'},
-              ${hasGameBundle ? 'bundle_parent_id' : 'NULL AS bundle_parent_id'}
+              ${hasGameBundle ? 'bundle_parent_id' : 'NULL AS bundle_parent_id'},
+              ${hasGameMeta ? 'metadata_json' : 'NULL AS metadata_json'}
        FROM games
        ${options.platformId !== undefined ? 'WHERE platform_id = ' + Number(options.platformId) : ''}`,
     )
@@ -541,6 +550,7 @@ export function auditAndRepairCorruptedRoms(
     platform_id: number;
     igdb_id: number | null;
     bundle_parent_id: number | null;
+    metadata_json: string | null;
   }>;
 
   const gamesByPlatform = new Map<number, typeof allGames>();
@@ -559,6 +569,7 @@ export function auditAndRepairCorruptedRoms(
       `SELECT gr.game_id, gr.canonical_release_id, g.platform_id, g.title,
               ${hasGameIgdbId ? 'g.igdb_id' : 'NULL AS igdb_id'},
               ${hasGameBundle ? 'g.bundle_parent_id' : 'NULL AS bundle_parent_id'},
+              ${hasGameMeta ? 'g.metadata_json' : 'NULL AS metadata_json'},
               cr.raw_title AS cr_raw_title, cr.rom_name AS cr_rom_name, gr.variants
        FROM game_releases gr
        JOIN games g ON g.stable_id = gr.game_id
@@ -573,6 +584,7 @@ export function auditAndRepairCorruptedRoms(
     title: string;
     igdb_id: number | null;
     bundle_parent_id: number | null;
+    metadata_json: string | null;
     cr_raw_title: string | null;
     cr_rom_name: string | null;
     variants: string | null;
@@ -585,6 +597,7 @@ export function auditAndRepairCorruptedRoms(
         title: lr.title,
         igdb_id: lr.igdb_id,
         bundle_parent_id: lr.bundle_parent_id,
+        metadata_json: lr.metadata_json,
       },
       {
         id: lr.canonical_release_id,
@@ -621,10 +634,20 @@ export function auditAndRepairCorruptedRoms(
   const isRowCompilation = (row: (typeof populatedRows)[number]): boolean => {
     const rawRom = (row.cr_raw_title || row.rom_name || '').trim();
     return (
-      row.bundle_parent_id != null ||
-      isCompilationOrBundleTitle(row.game_title) ||
-      AUDIT_EXTRA_BUNDLE_TITLE_RE.test(row.game_title) ||
-      (rawRom !== '' && isCompilationOrBundleTitle(rawRom)) ||
+      isStructuralCompilationOrBundle({
+        title: row.game_title,
+        platform_id: row.platform_id,
+        igdb_id: row.igdb_id,
+        metadata_json: row.metadata_json,
+        bundle_parent_id: row.bundle_parent_id,
+        hasStandaloneGame: (cand) =>
+          exclusivityGuard.hasEntity(row.platform_id, cand),
+      }) ||
+      (rawRom !== '' &&
+        parseComboCartConstituentTitles(rawRom, {
+          hasStandaloneGame: (cand) =>
+            exclusivityGuard.hasEntity(row.platform_id, cand),
+        }).length >= 2) ||
       (row.rom_name ? /\(Demo\)/i.test(row.rom_name) : false) ||
       isLegitimateSharedEditionDisc(
         row.game_title,
@@ -657,6 +680,7 @@ export function auditAndRepairCorruptedRoms(
   ): GameRomValidationTarget => ({
     title: row.game_title,
     platform_id: row.platform_id,
+    igdb_id: row.igdb_id,
     metadata_json: row.metadata_json,
     bundle_parent_id: row.bundle_parent_id,
   });
@@ -1022,6 +1046,7 @@ export function reconcileGameReleasesWithCanonical(
 
   let hasReconcileGameIgdb = false;
   let hasReconcileGameBundle = false;
+  let hasReconcileGameMeta = false;
   try {
     const gCols = new Set(
       (db.pragma('table_info(games)') as Array<{ name: string }>).map(
@@ -1030,6 +1055,7 @@ export function reconcileGameReleasesWithCanonical(
     );
     hasReconcileGameIgdb = gCols.has('igdb_id');
     hasReconcileGameBundle = gCols.has('bundle_parent_id');
+    hasReconcileGameMeta = gCols.has('metadata_json');
   } catch {
     // Minimal test mocks
   }
@@ -1038,7 +1064,8 @@ export function reconcileGameReleasesWithCanonical(
     .prepare(
       `SELECT stable_id, platform_id, title,
               ${hasReconcileGameIgdb ? 'igdb_id' : 'NULL AS igdb_id'},
-              ${hasReconcileGameBundle ? 'bundle_parent_id' : 'NULL AS bundle_parent_id'}
+              ${hasReconcileGameBundle ? 'bundle_parent_id' : 'NULL AS bundle_parent_id'},
+              ${hasReconcileGameMeta ? 'metadata_json' : 'NULL AS metadata_json'}
        FROM games
        ${options.platformId ? 'WHERE platform_id IN (' + [Number(options.platformId), parentPlatformMap.get(Number(options.platformId))].filter((x): x is number => x !== undefined).join(', ') + ')' : ''}`,
     )
@@ -1048,6 +1075,7 @@ export function reconcileGameReleasesWithCanonical(
     title: string;
     igdb_id: number | null;
     bundle_parent_id: number | null;
+    metadata_json: string | null;
   }>;
   const reconcileGameById = new Map(
     reconcileGames.map((g) => [g.stable_id, g]),
@@ -1063,6 +1091,7 @@ export function reconcileGameReleasesWithCanonical(
                 g.platform_id, g.title,
                 ${hasReconcileGameIgdb ? 'g.igdb_id' : 'NULL AS igdb_id'},
                 ${hasReconcileGameBundle ? 'g.bundle_parent_id' : 'NULL AS bundle_parent_id'},
+                ${hasReconcileGameMeta ? 'g.metadata_json' : 'NULL AS metadata_json'},
                 cr.raw_title AS cr_raw_title, cr.rom_name AS cr_rom_name
          FROM game_releases gr
          JOIN games g ON g.stable_id = gr.game_id
@@ -1077,6 +1106,7 @@ export function reconcileGameReleasesWithCanonical(
       title: string;
       igdb_id: number | null;
       bundle_parent_id: number | null;
+      metadata_json: string | null;
       cr_raw_title: string | null;
       cr_rom_name: string | null;
     }>;
@@ -1088,6 +1118,7 @@ export function reconcileGameReleasesWithCanonical(
           title: lr.title,
           igdb_id: lr.igdb_id,
           bundle_parent_id: lr.bundle_parent_id,
+          metadata_json: lr.metadata_json,
         },
         {
           id: lr.canonical_release_id,

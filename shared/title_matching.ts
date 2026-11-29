@@ -722,16 +722,126 @@ export function gameMatchesReleaseWithAlternatives(
   return false;
 }
 
-const COMPILATION_OR_BUNDLE_RE =
-  /\b(?:trilogy|quadrilogy|duology|collections?|antholog(?:y|ies)|essentials|superpack|double pack|dual pack|combo pack|box\s*set|\d+[- ]in[- ]1|\d+\s+games?\s+in\s+|all[- ]stars|classics|replay|archives|heritage|compilation)\b|\+|\//i;
+/**
+ * Parses numeric IGDB `game_type` (`3` = Bundle / Compilation) from a persisted
+ * `games.metadata_json` blob without trusting brittle title substring matching.
+ */
+export function parseMetadataGameType(
+  metadataJson: string | Record<string, unknown> | null | undefined,
+): number | null {
+  if (!metadataJson) return null;
+  try {
+    const parsed =
+      typeof metadataJson === 'string'
+        ? (JSON.parse(metadataJson) as Record<string, unknown>)
+        : metadataJson;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const gt = parsed['game_type'];
+      if (typeof gt === 'number' && Number.isFinite(gt)) return gt;
+      if (typeof gt === 'string' && gt.trim()) {
+        const n = Number(gt);
+        if (Number.isFinite(n)) return n;
+      }
+    }
+  } catch {
+    // Ignore malformed metadata JSON
+  }
+  return null;
+}
 
 /**
- * Identifies multi-game compilation packs, anthologies, or dual-game cartridges whose
- * releases can legitimately share ROM CRCs with standalone entries of the included titles.
+ * Returns true when `metadata_json` persists two or more resolved `constituent_games`
+ * (used for unlinked multi-game combo cartridges and curated multi-game boxes).
  */
-export function isCompilationOrBundleTitle(title: string): boolean {
-  if (!title) return false;
-  return COMPILATION_OR_BUNDLE_RE.test(title);
+export function hasMetadataConstituentGames(
+  metadataJson: string | Record<string, unknown> | null | undefined,
+): boolean {
+  if (!metadataJson) return false;
+  try {
+    const parsed =
+      typeof metadataJson === 'string'
+        ? (JSON.parse(metadataJson) as Record<string, unknown>)
+        : metadataJson;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const constituents = parsed['constituent_games'];
+      return Array.isArray(constituents) && constituents.length >= 2;
+    }
+  } catch {
+    // Ignore malformed metadata JSON
+  }
+  return false;
+}
+
+/**
+ * Returns true when `metadata_json` persists a `version_parent_igdb_id` or raw
+ * `igdb_version_parent_id` marker (meaning IGDB attaches a `version_parent` single-game
+ * base entry, e.g. GOTY / Complete / DLC editions that IGDB tags `game_type = 3`).
+ */
+export function hasMetadataVersionParent(
+  metadataJson: string | Record<string, unknown> | null | undefined,
+): boolean {
+  if (!metadataJson) return false;
+  try {
+    const parsed =
+      typeof metadataJson === 'string'
+        ? (JSON.parse(metadataJson) as Record<string, unknown>)
+        : metadataJson;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const vp =
+        parsed['version_parent_igdb_id'] ?? parsed['igdb_version_parent_id'];
+      return typeof vp === 'number' && Number.isFinite(vp) && vp > 0;
+    }
+  } catch {
+    // Ignore malformed metadata JSON
+  }
+  return false;
+}
+
+export interface StructuralCompilationInput {
+  title?: string | null;
+  platform_id?: number | null;
+  igdb_id?: number | null;
+  igdb_game_type?: number | null;
+  version_parent_igdb_id?: number | null;
+  bundle_parent_id?: number | null;
+  metadata_json?: string | Record<string, unknown> | null;
+  hasStandaloneGame?: (candidateTitle: string) => boolean;
+}
+
+/**
+ * Identifies multi-game compilation packs, bundles, or dual-game cartridges using
+ * structural/relational metadata (`bundle_parent_id`, IGDB `game_type === 3` without a
+ * single-game `version_parent`, persisted `constituent_games`), or grammatical multi-game
+ * delimiter parsing when no IGDB `game_type` disagrees — never brittle keyword substrings
+ * like `+`, `Essentials`, `Classics`, or `Saga`.
+ */
+export function isStructuralCompilationOrBundle(
+  input: StructuralCompilationInput,
+): boolean {
+  if (input.bundle_parent_id != null) return true;
+  if (hasMetadataConstituentGames(input.metadata_json)) return true;
+  const gameType =
+    input.igdb_game_type ?? parseMetadataGameType(input.metadata_json);
+  const hasVersionParent =
+    (input.version_parent_igdb_id != null &&
+      input.version_parent_igdb_id > 0) ||
+    hasMetadataVersionParent(input.metadata_json);
+  if (gameType === 3 && !hasVersionParent) return true;
+  if (gameType != null) return false;
+  if (
+    (input.igdb_id == null || input.igdb_id <= 0 || input.hasStandaloneGame) &&
+    input.title
+  ) {
+    return (
+      parseComboCartConstituentTitles(
+        input.title,
+        input.hasStandaloneGame
+          ? { hasStandaloneGame: input.hasStandaloneGame }
+          : {},
+      ).length >= 2
+    );
+  }
+  return false;
 }
 
 /**
@@ -750,6 +860,9 @@ function cleanRawRegionCodes(str: string): string {
     .trim();
 }
 
+// Safe regex boundary: strips anchored boutique storefront catalog prefixes, merchant add-on
+// suffixes, trailing inverted catalog articles, and bracketed packaging/condition tags during
+// text normalization rather than asserting entity or compilation identity.
 const BOUTIQUE_CATALOG_PREFIX_RE =
   /^(?:(?:(?:Nintendo\s+)?Switch(?:\s*2)?|PS[1-5]|PlayStation\s*[1-5]|PS\s*Vita|Vita|3DS|Wii\s*U)\s+)?(?:LRG|SRG|SLG|RAG|FPG|PEG|Strictly Limited(?:\s+Games)?|Limited Run(?:\s+Games)?|Super Rare(?:\s+Games)?|Red Art(?:\s+Games)?|Special Reserve(?:\s+Games)?|Premium Edition(?:\s+Games)?(?:\s+Series\s+\d+)?)\s*#?\s*\d+(?:\s*(?:&|and|\/|-)\s*#?\s*\d+)?\s*[:-]?\s*/i;
 
@@ -1042,6 +1155,9 @@ export interface EditionSplitCandidate {
   kind: 'bracket' | 'plus' | 'delimited' | 'space';
 }
 
+// Safe regex boundary: syntactic guard rules for right-to-left grammatical edition split
+// candidate generation (`split` candidates are verified downstream against IGDB/catalog
+// entities rather than treated as standalone entity truth).
 const NON_ENGLISH_EDITION_RE =
   /\b(?:goldene|silberne|kristall|rote|blaue|gelbe|smaragd|rubin|saphir|feuerrote|blattgr(?:u|ü)ne|speciale|edici[oó]n|edizione|ausgabe|auflage)\b/i;
 
@@ -1105,7 +1221,10 @@ export function generateEditionSplitCandidates(
   // 2. Physical `+` suffix ("Pokemon Scarlet + The Hidden Treasure of Area Zero", "Sonic Mania + Team Sonic Racing")
   // Always emitted so entity-aware callers distinguish Base+DLC from dual-game combos.
   const plusMatch = trimmed.match(/^(.{4,}?)\s+(\+\s+.+)$/);
-  if (plusMatch && !isCompilationOrBundleTitle(plusMatch[1].trim())) {
+  if (
+    plusMatch &&
+    parseComboCartConstituentTitles(plusMatch[1].trim()).length < 2
+  ) {
     addCand({ base: plusMatch[1], suffix: plusMatch[2], kind: 'plus' });
   }
 
@@ -1785,6 +1904,8 @@ export function buildDetailedIgdbMatchVariants(
   return variants;
 }
 
+// Safe regex boundary: matches bracketed/parenthetical packaging `Edition(s)` wrappers
+// strictly when enclosed in delimiter syntax (`[... Edition]`, `(... Edition)`).
 const RETAIL_BRACKET_EDITION_RE =
   /\s*\[([A-Za-z0-9'’.-]+(?:\s+[A-Za-z0-9'’.-]+){0,3}\s+Editions?)\]\s*$/i;
 

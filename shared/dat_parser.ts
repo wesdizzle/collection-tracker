@@ -30,6 +30,9 @@ export interface DatFileContent {
   releases: DatRelease[];
 }
 
+// Safe regex boundary: matches standardized No-Intro/Redump parenthetical DAT distribution
+// tags (`(Unl)`, `(Pirate)`, `(Aftermarket)`, `(Homebrew)`) on raw DAT filenames rather than
+// inferring game entity identity.
 const UNOFFICIAL_RELEASE_RE =
   /\((unl|pirate|unlicensed|aftermarket|homebrew)\b/i;
 

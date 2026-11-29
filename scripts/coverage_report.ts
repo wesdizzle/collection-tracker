@@ -18,7 +18,7 @@ import {
   areCanonicalTitlesSequelCompatible,
   buildCanonicalLinkerMatchKeys,
   extractPhysicalEditionForVariant,
-  isCompilationOrBundleTitle,
+  isStructuralCompilationOrBundle,
   normalizeTitleForMatching,
 } from '../shared/title_matching.js';
 
@@ -146,6 +146,8 @@ export function generateCoverageReport(db: Database.Database): CoverageReport {
               title,
               platform_id,
               ${gamesCols.has('igdb_id') ? 'igdb_id' : 'NULL AS igdb_id'},
+              ${gamesCols.has('version_parent_igdb_id') ? 'version_parent_igdb_id' : 'NULL AS version_parent_igdb_id'},
+              ${gamesCols.has('bundle_parent_id') ? 'bundle_parent_id' : 'NULL AS bundle_parent_id'},
               ${gamesCols.has('image_url') ? 'image_url' : 'NULL AS image_url'},
               ${gamesCols.has('region') ? 'region' : 'NULL AS region'},
               ${gamesCols.has('metadata_json') ? 'metadata_json' : 'NULL AS metadata_json'}
@@ -156,6 +158,8 @@ export function generateCoverageReport(db: Database.Database): CoverageReport {
     title: string;
     platform_id: number;
     igdb_id: number | null;
+    version_parent_igdb_id: number | null;
+    bundle_parent_id: number | null;
     image_url: string | null;
     region: string | null;
     metadata_json: string | null;
@@ -464,9 +468,30 @@ export function generateCoverageReport(db: Database.Database): CoverageReport {
     /\b(usa|world|north america|canada|uk|united kingdom|australia|new zealand|ireland)\b/i;
   const MODERN_PLATFORMS = new Set([26, 27, 34, 35, 49, 50]);
 
-  const gameHasReleaseDate = new Set<number>();
+  const isGameStructuralComp = (g: (typeof gameRows)[number]): boolean =>
+    isStructuralCompilationOrBundle({
+      title: g.title,
+      platform_id: g.platform_id,
+      igdb_id: g.igdb_id,
+      version_parent_igdb_id: g.version_parent_igdb_id,
+      bundle_parent_id: g.bundle_parent_id,
+      metadata_json: g.metadata_json,
+      hasStandaloneGame: (cand) => {
+        const candNorm = normalizeTitleForMatching(cand);
+        return Boolean(
+          candNorm && exactGameNormsByPlat.has(`${g.platform_id}::${candNorm}`),
+        );
+      },
+    });
+
+  const exactGameNormsByPlat = new Set<string>();
+  for (const g of gameRows) {
+    const n = normalizeTitleForMatching(g.title);
+    if (n) exactGameNormsByPlat.add(`${g.platform_id}::${n}`);
+  }
   const gameIsWestern = new Set<number>();
   const gameIsUsaEnglishWestern = new Set<number>();
+  const gameHasReleaseDate = new Set<number>();
   const igdbGamesByCanonical = new Map<
     string,
     Array<(typeof gameRows)[number]>
@@ -680,7 +705,7 @@ export function generateCoverageReport(db: Database.Database): CoverageReport {
     }
 
     if (!hasIgdb && !isCuratedExempt) {
-      const isComp = isCompilationOrBundleTitle(g.title);
+      const isComp = isGameStructuralComp(g);
       let matchedSib: (typeof gameRows)[number] | undefined;
       let matchReason: 'shared_canonical' | 'title_or_edition_match' =
         'shared_canonical';
@@ -689,9 +714,7 @@ export function generateCoverageReport(db: Database.Database): CoverageReport {
       for (const cid of canonIds) {
         const cands =
           igdbGamesByCanonical.get(`${g.platform_id}::${cid}`) || [];
-        const sib = cands.find(
-          (c) => isCompilationOrBundleTitle(c.title) === isComp,
-        );
+        const sib = cands.find((c) => isGameStructuralComp(c) === isComp);
         if (sib) {
           matchedSib = sib;
           matchReason = 'shared_canonical';
@@ -711,7 +734,7 @@ export function generateCoverageReport(db: Database.Database): CoverageReport {
             igdbGamesByPlatLinkerKey.get(`${g.platform_id}::${k}`) || [];
           const sib = cands.find(
             (c) =>
-              isCompilationOrBundleTitle(c.title) === isComp &&
+              isGameStructuralComp(c) === isComp &&
               areCanonicalTitlesSequelCompatible(g.title, c.title),
           );
           if (sib) {

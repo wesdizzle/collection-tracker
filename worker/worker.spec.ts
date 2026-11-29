@@ -6230,11 +6230,11 @@ describe('Worker API Logic', () => {
       it('syncWorkerBroadCatalogPopulation resolves IGDB release_date and deduplicates by (platform_id, igdb_id) and non-compilation (platform_id, rom_crc) without skipping compilations', async () => {
         db.exec(`
           UPDATE platforms SET igdb_id = 130, launch_date = '2017-03-03' WHERE id = 26;
-          INSERT INTO games (stable_id, id, title, platform_id, igdb_id)
+          INSERT INTO games (stable_id, id, title, platform_id, igdb_id, metadata_json)
           VALUES
-            (9410, 'wave-race-64-switch', 'Wave Race 64', 26, 3456),
-            (9411, 'crash-2-switch', 'Crash Bandicoot 2', 26, NULL),
-            (9412, 'box-set-vol-1-switch', 'Box Set Vol 1', 26, 8888);
+            (9410, 'wave-race-64-switch', 'Wave Race 64', 26, 3456, NULL),
+            (9411, 'crash-2-switch', 'Crash Bandicoot 2', 26, NULL, NULL),
+            (9412, 'box-set-vol-1-switch', 'Box Set Vol 1', 26, 8888, '{"game_type":3}');
           INSERT INTO game_releases (id, game_id, region, rom_crc)
           VALUES
             ('wr64-usa', 9410, 'USA', 'AABBCCDD'),
@@ -6272,6 +6272,14 @@ describe('Worker API Logic', () => {
                   date: 1585699200,
                 },
               ],
+            },
+          ],
+          'Super Mega Trilogy Pack': [
+            {
+              id: 8899,
+              name: 'Super Mega Trilogy Pack',
+              game_type: 3,
+              platforms: [130],
             },
           ],
           Alien: [
@@ -6323,10 +6331,15 @@ describe('Worker API Logic', () => {
 
           const compGame = db
             .prepare(
-              "SELECT stable_id FROM games WHERE title = 'Super Mega Trilogy Pack' AND platform_id = 26",
+              "SELECT stable_id, metadata_json FROM games WHERE title = 'Super Mega Trilogy Pack' AND platform_id = 26",
             )
-            .get();
+            .get() as
+            | { stable_id: number; metadata_json: string | null }
+            | undefined;
           expect(compGame).toBeDefined();
+          expect(JSON.parse(compGame?.metadata_json || '{}')).toMatchObject({
+            game_type: 3,
+          });
 
           const alienRel = db
             .prepare(
@@ -6808,14 +6821,14 @@ describe('Worker API Logic', () => {
 
       it('syncWorkerUnmatchedIgdbRetry prioritizes user-tracked unmatched games, merges duplicate sibling igdb_ids with ownership precedence, skips unsafe compilation collisions, sets cooldown, scans catalog PK tail, and honors tier write budgets', async () => {
         db.exec(`
-          INSERT INTO games (stable_id, id, title, platform_id, igdb_id, image_url, manually_verified)
+          INSERT INTO games (stable_id, id, title, platform_id, igdb_id, image_url, manually_verified, metadata_json)
           VALUES
-            (9701, '9701', 'Chrono Trigger', 15, NULL, NULL, 0),
-            (9702, '9702', 'EarthBound - Year One Edition', 15, NULL, NULL, 0),
-            (9703, '9703', 'EarthBound', 15, 5555, NULL, 0),
-            (9704, '9704', 'Secret of Mana', 15, NULL, NULL, 0),
-            (9705, '9705', 'PlayStation VR Demo Disc Test', 34, NULL, '/covers/test.jpg', 0),
-            (9706, '9706', 'EarthBound Trilogy Collection', 15, NULL, NULL, 0);
+            (9701, '9701', 'Chrono Trigger', 15, NULL, NULL, 0, NULL),
+            (9702, '9702', 'EarthBound - Year One Edition', 15, NULL, NULL, 0, NULL),
+            (9703, '9703', 'EarthBound', 15, 5555, NULL, 0, NULL),
+            (9704, '9704', 'Secret of Mana', 15, NULL, NULL, 0, NULL),
+            (9705, '9705', 'PlayStation VR Demo Disc Test', 34, NULL, '/covers/test.jpg', 0, NULL),
+            (9706, '9706', 'EarthBound Trilogy Collection', 15, NULL, NULL, 0, '{"constituent_games":["EarthBound","Mother"]}');
           INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical)
           VALUES
             (97020, 15, 'EarthBound', 'earthbound', 'USA', 'dat', 1),
@@ -7244,6 +7257,159 @@ describe('Worker API Logic', () => {
             )
             .get();
           expect(phantom).toBeUndefined();
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      });
+
+      it('syncWorkerBroadCatalogPopulation uses structural game_type=3, holder lookups, alternative_names, and edition resolution without duplicate stubs', async () => {
+        db.exec(`
+          UPDATE platforms SET igdb_id = 130, launch_date = '2017-03-03' WHERE id = 26;
+          INSERT INTO games (stable_id, id, title, platform_id, igdb_id, version_parent_igdb_id, metadata_json)
+          VALUES
+            (9601, '9601', 'Outlast II', 26, 14390, NULL, '{"game_type":0}'),
+            (9602, '9602', 'The Walking Dead: The Complete First Season', 26, 41623, 1871, '{"game_type":3,"igdb_version_parent_id":1871}'),
+            (9603, '9603', 'Final Fantasy XIV Online', 26, 386, NULL, '{"alternative_names":[{"id":1,"name":"Final Fantasy XIV: A Realm Reborn","comment":"Alternative title"}]}'),
+            (9604, '9604', 'Blasphemous', 26, 26820, NULL, '{"game_type":0}'),
+            (9605, '9605', 'Re-Volt H2 Edition', 26, NULL, NULL, NULL);
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_crc, source, is_verified_physical)
+          VALUES
+            (10001, 26, 'Outlast Trinity', '${normalizeTitleForMatching('Outlast Trinity')}', 'USA', 'Outlast II', 'AA110001', 'dat', 1),
+            (10002, 26, 'Walking Dead - A Telltale Games Series - The Complete First Season Plus 400 Days', '${normalizeTitleForMatching('Walking Dead - A Telltale Games Series - The Complete First Season Plus 400 Days')}', 'USA', NULL, NULL, 'retail_catalog', 1),
+            (10003, 26, 'Final Fantasy XIV Online - A Realm Reborn', '${normalizeTitleForMatching('Final Fantasy XIV Online - A Realm Reborn')}', 'USA', NULL, 'FF140001', 'dat', 1),
+            (10004, 26, 'Blasphemous Martyrs Edition', '${normalizeTitleForMatching('Blasphemous Martyrs Edition')}', 'USA', NULL, NULL, 'nscollectors_upcoming', 1),
+            (10005, 26, 'Re-Volt', '${normalizeTitleForMatching('Re-Volt')}', 'Asia', NULL, NULL, 'nscollectors', 1);
+          INSERT INTO game_releases (id, game_id, region, variants, rom_crc, canonical_release_id, verified_source)
+          VALUES
+            ('9601-1', 9601, 'USA', NULL, 'AA110001', 10001, 'dat'),
+            ('9602-1', 9602, 'USA', NULL, NULL, 10002, 'retail_catalog'),
+            ('9603-1', 9603, 'USA', NULL, 'FF140001', 10003, 'dat'),
+            ('9604-1', 9604, 'USA', NULL, NULL, NULL, 'nscollectors'),
+            ('9605-1', 9605, 'Korea', NULL, NULL, NULL, 'nscollectors');
+          INSERT INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '10000');
+        `);
+
+        stubIgdbFetch({
+          'Outlast Trinity': [
+            {
+              id: 28230,
+              name: 'Outlast: Trinity',
+              game_type: 3,
+              platforms: [130],
+            },
+          ],
+          'Walking Dead - A Telltale Games Series - The Complete First Season Plus 400 Days':
+            [
+              {
+                id: 1871,
+                name: 'The Walking Dead',
+                game_type: 0,
+                platforms: [130],
+              },
+            ],
+        });
+
+        try {
+          const res = await syncWorkerBroadCatalogPopulation(mockEnv);
+          expect(res.skipped).toBe(false);
+          // Only Outlast: Trinity (game_type = 3 bundle) inserts as a new game;
+          // 10002 attaches/resolves onto 9602, 10003 onto 9603, 10004 onto 9604, 10005 onto 9605,
+          // and base Walking Dead does not steal 10002 or create a 0-release phantom row.
+          const insertedTitles = db
+            .prepare(
+              'SELECT stable_id, title, igdb_id FROM games WHERE stable_id > 9605 ORDER BY stable_id',
+            )
+            .all() as Array<{
+            stable_id: number;
+            title: string;
+            igdb_id: number | null;
+          }>;
+          expect(insertedTitles.map((r) => r.title)).toEqual([
+            'Outlast: Trinity',
+          ]);
+          expect(res.ingestedGames).toBe(1);
+
+          const outlastTrinity = db
+            .prepare(
+              "SELECT stable_id, igdb_id, metadata_json FROM games WHERE title = 'Outlast: Trinity' AND platform_id = 26",
+            )
+            .get() as
+            | {
+                stable_id: number;
+                igdb_id: number | null;
+                metadata_json: string | null;
+              }
+            | undefined;
+          expect(outlastTrinity?.igdb_id).toBe(28230);
+          expect(
+            JSON.parse(outlastTrinity?.metadata_json || '{}'),
+          ).toMatchObject({ game_type: 3 });
+
+          const trinityRel = db
+            .prepare(
+              'SELECT canonical_release_id FROM game_releases WHERE game_id = ?',
+            )
+            .get(outlastTrinity!.stable_id) as
+            | { canonical_release_id: number }
+            | undefined;
+          expect(trinityRel?.canonical_release_id).toBe(10001);
+
+          const blasphemousRels = db
+            .prepare(
+              'SELECT variants, canonical_release_id FROM game_releases WHERE game_id = 9604 ORDER BY id',
+            )
+            .all() as Array<{
+            variants: string | null;
+            canonical_release_id: number | null;
+          }>;
+          expect(
+            blasphemousRels.some(
+              (r) =>
+                r.canonical_release_id === 10004 &&
+                r.variants === 'Martyrs Edition',
+            ),
+          ).toBe(true);
+          expect(
+            db
+              .prepare(
+                "SELECT COUNT(*) AS c FROM games WHERE title LIKE 'Blasphemous%'",
+              )
+              .get(),
+          ).toEqual({ c: 1 });
+
+          const revoltRels = db
+            .prepare(
+              'SELECT region, canonical_release_id FROM game_releases WHERE game_id = 9605',
+            )
+            .all() as Array<{
+            region: string | null;
+            canonical_release_id: number | null;
+          }>;
+          expect(revoltRels.some((r) => r.canonical_release_id === 10005)).toBe(
+            true,
+          );
+          expect(
+            db
+              .prepare(
+                "SELECT COUNT(*) AS c FROM games WHERE title LIKE 'Re-Volt%'",
+              )
+              .get(),
+          ).toEqual({ c: 1 });
+
+          expect(
+            db
+              .prepare(
+                "SELECT COUNT(*) AS c FROM games WHERE title LIKE '%Final Fantasy XIV%'",
+              )
+              .get(),
+          ).toEqual({ c: 1 });
+          expect(
+            db
+              .prepare(
+                "SELECT COUNT(*) AS c FROM games WHERE title = 'The Walking Dead'",
+              )
+              .get(),
+          ).toEqual({ c: 0 });
         } finally {
           vi.unstubAllGlobals();
         }
@@ -13190,6 +13356,20 @@ describe('Worker API Logic', () => {
       expect(
         classifyIgdbVersionParentEdition(
           {
+            id: 555002,
+            name: 'Sonic Mania + Team Sonic Racing',
+            version_parent: {
+              id: 19686,
+              name: 'Sonic Mania',
+              platforms: [130],
+            },
+          },
+          130,
+        ),
+      ).toBeNull();
+      expect(
+        classifyIgdbVersionParentEdition(
+          {
             id: 233271,
             name: 'Coffee Talk: Double Shot Edition',
             version_parent: {
@@ -13199,8 +13379,8 @@ describe('Worker API Logic', () => {
             },
           },
           48,
-        ),
-      ).toBeNull();
+        )?.classification,
+      ).toBe('packaging');
       // Step 2: Complete-source single shared base media forces packaging; divergent media forces followup
       expect(
         classifyIgdbVersionParentEdition(

@@ -10,8 +10,10 @@
 
 import {
   areCanonicalTitlesSequelCompatible,
-  isCompilationOrBundleTitle,
+  generateEditionSplitCandidates,
+  isStructuralCompilationOrBundle,
   normalizeTitleForMatching,
+  parseComboCartConstituentTitles,
   gameMatchesReleaseWithAlternatives,
 } from './title_matching.js';
 import {
@@ -1038,6 +1040,8 @@ export function serialCodesOverlap(
   return toksA.some((t) => setB.has(t));
 }
 
+// Safe regex boundary: extracts deterministic cartridge revision stamps (`Rev 001`),
+// not game entity identity.
 const EXPLICIT_CART_REVISION_RE = /\bRev\s+(\d+)\b/i;
 
 /**
@@ -1140,6 +1144,9 @@ export const COARSE_EXISTENCE_SOURCES = new Set<string>([
 
 const STOREFRONT_EXISTENCE_SOURCES = new Set<string>(['retail_catalog', 'lgn']);
 
+// Safe regex boundary: matches canonical "Standard" placeholder variant strings and
+// standardized Nintendo Switch cartridge product codes (`LA-H-XXXXX`, `LN-XXXXX`),
+// not title-based entity identity.
 const STANDARD_PLACEHOLDER_VARIANT_RE =
   /^standard(?:\s+(?:edition|physical))?$/i;
 
@@ -1470,6 +1477,8 @@ export function getCanonicalSourceTier(
   }
 }
 
+// Safe regex boundary: pre-linking non-DAT feed filter that discards raw demo, kiosk,
+// budget-reprint, and code-in-a-box strings before IGDB/catalog entity resolution.
 const NOISE_EDITION_RE =
   /\b(?:playstation\s+hits|greatest\s+hits|playstation\s+essentials|essentials|platinum(?:\s+hits)?|best\s+hits|the\s+best|bighit(?:\s+series)?|nintendo\s+selects|player'?s?\s+choice|value\s+selection|welcome\s+price|budget|demo|trial|kiosk|promo(?:tional)?|press\s*(?:kit|disc)|review\s*(?:copy|disc)|not\s+for\s+resale|nfr|beta|alpha|prototype|code[\s-]+in[\s-]+(?:a[\s-]+)?box|ciab)\b/i;
 
@@ -1532,14 +1541,15 @@ export function isCanonicalNoiseTitle(
   return false;
 }
 
-const EXCLUSIVE_EXEMPT_EXTRA_TITLE_RE = /\b(?:action\s+pack|bundle|saga)\b/i;
-
 export interface LinkingGameDescriptor {
   stable_id: number;
   platform_id: number;
   title: string;
   igdb_id?: number | null;
+  igdb_game_type?: number | null;
+  version_parent_igdb_id?: number | null;
   bundle_parent_id?: number | null;
+  metadata_json?: string | null;
 }
 
 export interface LinkingCanonicalDescriptor {
@@ -1554,8 +1564,8 @@ export interface LinkingCanonicalDescriptor {
 /**
  * Enforces release exclusivity across standalone (non-bundle, non-compilation)
  * `games` rows so distinct titles cannot share a single `canonical_release_id`, and
- * prevents base games from stealing canonical releases whose exact title is owned by
- * an edition entry on the same platform.
+ * prevents base games or compilations from stealing canonical releases whose distinct
+ * edition or verbatim title is owned by another entry on the same platform.
  */
 export class CanonicalLinkingExclusivityGuard {
   private readonly exactOwnersByPlatNorm = new Map<
@@ -1572,18 +1582,57 @@ export class CanonicalLinkingExclusivityGuard {
   ) {
     this.parentPlatformMap = parentPlatformMap;
     for (const g of games) {
-      const norm = normalizeTitleForMatching(g.title);
-      if (!norm) continue;
-      const key = `${g.platform_id}::${norm}`;
-      const bucket = this.exactOwnersByPlatNorm.get(key);
-      if (bucket) {
-        if (!bucket.some((x) => x.stable_id === g.stable_id)) {
-          bucket.push(g);
-        }
-      } else {
-        this.exactOwnersByPlatNorm.set(key, [g]);
-      }
+      this.registerGame(g);
     }
+  }
+
+  /**
+   * Registers an existing or newly inserted game descriptor into the platform-title
+   * ownership index so subsequent claims within the same sync run observe it.
+   */
+  registerGame(g: LinkingGameDescriptor): void {
+    const norm = normalizeTitleForMatching(g.title);
+    if (!norm) return;
+    const key = `${g.platform_id}::${norm}`;
+    const bucket = this.exactOwnersByPlatNorm.get(key);
+    if (bucket) {
+      if (!bucket.some((x) => x.stable_id === g.stable_id)) {
+        bucket.push(g);
+      }
+    } else {
+      this.exactOwnersByPlatNorm.set(key, [g]);
+    }
+  }
+
+  /**
+   * Returns true when `game` is structurally a multi-game container (`bundle_parent_id`,
+   * IGDB `game_type === 3`, persisted `constituent_games`, `CANONICAL_BUNDLES`, or an
+   * unlinked multi-game combo title verified against standalone entries).
+   */
+  isCompilationContainerGame(
+    game: Pick<
+      LinkingGameDescriptor,
+      | 'platform_id'
+      | 'title'
+      | 'igdb_id'
+      | 'igdb_game_type'
+      | 'version_parent_igdb_id'
+      | 'bundle_parent_id'
+      | 'metadata_json'
+    >,
+  ): boolean {
+    return (
+      isStructuralCompilationOrBundle({
+        title: game.title,
+        platform_id: game.platform_id,
+        igdb_id: game.igdb_id,
+        igdb_game_type: game.igdb_game_type,
+        version_parent_igdb_id: game.version_parent_igdb_id,
+        bundle_parent_id: game.bundle_parent_id,
+        metadata_json: game.metadata_json,
+        hasStandaloneGame: (cand) => this.hasEntity(game.platform_id, cand),
+      }) || findCanonicalBundle(game.title, game.platform_id) !== null
+    );
   }
 
   /**
@@ -1602,28 +1651,88 @@ export class CanonicalLinkingExclusivityGuard {
       : false;
   }
 
+  private getEffectiveCanonicalTitle(
+    canonical: LinkingCanonicalDescriptor,
+  ): string {
+    return (
+      canonical.raw_title ||
+      (canonical.rom_name
+        ? cleanTitleWithoutParentheticals(
+            canonical.rom_name.replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, ''),
+          )
+        : '')
+    );
+  }
+
+  /**
+   * Returns true when `candidateRawTitle` is an edition wrapper of `game.title` (e.g.
+   * `Grand Theft Auto: The Trilogy - The Definitive Edition` vs `Grand Theft Auto: The Trilogy`)
+   * owned verbatim by a distinct entry on the platform, preventing even compilation containers
+   * from stealing another edition's release.
+   */
+  private isSubsumedEditionOwnedByAnotherGame(
+    game: Pick<
+      LinkingGameDescriptor,
+      'stable_id' | 'platform_id' | 'title' | 'igdb_id'
+    >,
+    candidateRawTitle: string | null | undefined,
+    canonicalPlatformId?: number | null,
+  ): boolean {
+    if (
+      !this.isEditionOwnedByAnotherGame(
+        game,
+        candidateRawTitle,
+        canonicalPlatformId,
+      )
+    ) {
+      return false;
+    }
+    const cleanCand =
+      cleanTitleWithoutParentheticals((candidateRawTitle || '').trim()) ||
+      (candidateRawTitle || '').trim();
+    const gameNorm = normalizeTitleForMatching(game.title);
+    if (!cleanCand || !gameNorm) return false;
+    return generateEditionSplitCandidates(cleanCand).some(
+      (split) => normalizeTitleForMatching(split.base) === gameNorm,
+    );
+  }
+
   /**
    * Returns true when a game/canonical pair belongs to a documented shared-disc
-   * exemption (box-set children, compilations, demos, pack-ins, superseded discs)
+   * exemption (box-set children, structural compilations, demos, pack-ins, superseded discs)
    * that may legitimately share a `canonical_release_id` across distinct `games` rows.
    */
   isSharedDiscExempt(
     game: Pick<
       LinkingGameDescriptor,
-      'stable_id' | 'platform_id' | 'title' | 'igdb_id' | 'bundle_parent_id'
+      | 'stable_id'
+      | 'platform_id'
+      | 'title'
+      | 'igdb_id'
+      | 'igdb_game_type'
+      | 'version_parent_igdb_id'
+      | 'bundle_parent_id'
+      | 'metadata_json'
     >,
     canonical: LinkingCanonicalDescriptor,
   ): boolean {
     if (game.bundle_parent_id != null) return true;
+    const effectiveTitle = this.getEffectiveCanonicalTitle(canonical);
     if (
-      isCompilationOrBundleTitle(game.title) ||
-      EXCLUSIVE_EXEMPT_EXTRA_TITLE_RE.test(game.title)
+      this.isCompilationContainerGame(game) &&
+      !this.isSubsumedEditionOwnedByAnotherGame(
+        game,
+        effectiveTitle,
+        canonical.platform_id,
+      )
     ) {
       return true;
     }
     if (
       canonical.raw_title &&
-      isCompilationOrBundleTitle(canonical.raw_title) &&
+      parseComboCartConstituentTitles(canonical.raw_title, {
+        hasStandaloneGame: (cand) => this.hasEntity(game.platform_id, cand),
+      }).length >= 2 &&
       !this.isEditionOwnedByAnotherGame(
         game,
         canonical.raw_title,
@@ -1739,20 +1848,21 @@ export class CanonicalLinkingExclusivityGuard {
         }
       }
     }
-    const effectiveTitle =
-      canonical.raw_title ||
-      (canonical.rom_name
-        ? cleanTitleWithoutParentheticals(
-            canonical.rom_name.replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, ''),
-          )
-        : '');
-    const isExemptContainer =
-      game.bundle_parent_id != null ||
-      isCompilationOrBundleTitle(game.title) ||
-      EXCLUSIVE_EXEMPT_EXTRA_TITLE_RE.test(game.title);
+    const effectiveTitle = this.getEffectiveCanonicalTitle(canonical);
+    const isExemptContainer = this.isCompilationContainerGame(game);
     if (
       !isExemptContainer &&
       this.isEditionOwnedByAnotherGame(
+        game,
+        effectiveTitle,
+        canonical.platform_id,
+      )
+    ) {
+      return false;
+    }
+    if (
+      isExemptContainer &&
+      this.isSubsumedEditionOwnedByAnotherGame(
         game,
         effectiveTitle,
         canonical.platform_id,

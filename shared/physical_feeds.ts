@@ -561,6 +561,9 @@ function extractPlatformFromShopifyText(text: string): {
   return { platformId: null, ambiguousXbox: false };
 }
 
+// Safe regex boundary: pre-entity HTML scraper guards for raw Shopify/WordPress `body_html`
+// product descriptions before any IGDB or catalog entity exists, filtering store merch lines and
+// prose sentences from bullet lists (must never be used as downstream catalog entity truth).
 const BOX_SET_TITLE_RE =
   /\b(?:deluxe\s+limited\s+edition|box\s+set|anthology|collection\s+box)\b/i;
 

@@ -15,7 +15,10 @@ import {
   buildDetailedIgdbMatchVariants,
   titlesMatch,
   gameMatchesReleaseWithAlternatives,
-  isCompilationOrBundleTitle,
+  parseMetadataGameType,
+  hasMetadataConstituentGames,
+  hasMetadataVersionParent,
+  isStructuralCompilationOrBundle,
   extractEditionSuffix,
   extractPhysicalEditionForVariant,
   resolveCanonicalDisplayTitle,
@@ -1057,27 +1060,104 @@ describe('Title Matching Strategies', () => {
     });
   });
 
-  describe('isCompilationOrBundleTitle', () => {
-    it('returns true for compilations, trilogies, box sets, multi-in-1 carts, and combo titles', () => {
+  describe('isStructuralCompilationOrBundle & metadata helpers', () => {
+    it('extracts IGDB game_type, constituent_games, and version_parent from metadata_json', () => {
+      expect(parseMetadataGameType('{"game_type":3}')).toBe(3);
+      expect(parseMetadataGameType('{"game_type":0}')).toBe(0);
+      expect(parseMetadataGameType(null)).toBeNull();
       expect(
-        isCompilationOrBundleTitle(
-          'Crash Superpack - Crash Bandicoot 2 - N-Tranced + Crash Nitro Kart',
-        ),
+        hasMetadataConstituentGames('{"constituent_games":["A","B"]}'),
       ).toBe(true);
-      expect(isCompilationOrBundleTitle('Grand Theft Auto: The Trilogy')).toBe(
+      expect(hasMetadataConstituentGames('{"constituent_games":["A"]}')).toBe(
+        false,
+      );
+      expect(hasMetadataVersionParent('{"version_parent_igdb_id":1871}')).toBe(
         true,
       );
-      expect(isCompilationOrBundleTitle('Mass Effect Trilogy')).toBe(true);
-      expect(isCompilationOrBundleTitle('Box Set Vol 1')).toBe(true);
-      expect(isCompilationOrBundleTitle('2-in-1 Fun Pack')).toBe(true);
-      expect(isCompilationOrBundleTitle('Game A / Game B')).toBe(true);
+      expect(hasMetadataVersionParent('{"igdb_version_parent_id":19686}')).toBe(
+        true,
+      );
+      expect(hasMetadataVersionParent('{"game_type":3}')).toBe(false);
     });
 
-    it('returns false for standalone titles including No-Intro alternate separator ~', () => {
-      expect(isCompilationOrBundleTitle('Wave Race 64')).toBe(false);
-      expect(isCompilationOrBundleTitle('Combat ~ Tank-Plus')).toBe(false);
-      expect(isCompilationOrBundleTitle("Marvel's Avengers")).toBe(false);
-      expect(isCompilationOrBundleTitle('LEGO Batman')).toBe(false);
+    it('identifies structural bundles while rejecting single-game GOTY/Complete editions and brittle title keywords', () => {
+      expect(
+        isStructuralCompilationOrBundle({
+          title: 'Mass Effect Trilogy',
+          platform_id: 32,
+          metadata_json: '{"game_type":3}',
+        }),
+      ).toBe(true);
+      expect(
+        isStructuralCompilationOrBundle({
+          title: 'Sonic Mega Collection Disc 2',
+          platform_id: 19,
+          bundle_parent_id: 42,
+        }),
+      ).toBe(true);
+      expect(
+        isStructuralCompilationOrBundle({
+          title: 'Multi-Game Cartridge',
+          platform_id: 26,
+          metadata_json: '{"constituent_games":["Game A","Game B"]}',
+        }),
+      ).toBe(true);
+      expect(
+        isStructuralCompilationOrBundle({
+          title:
+            'Crash Superpack - Crash Bandicoot 2 - N-Tranced + Crash Nitro Kart',
+          platform_id: 13,
+          hasStandaloneGame: (cand) =>
+            ['crash bandicoot 2: n-tranced', 'crash nitro kart'].includes(
+              cand.toLowerCase(),
+            ),
+        }),
+      ).toBe(true);
+      expect(
+        isStructuralCompilationOrBundle({
+          title: 'Game A / Game B',
+          platform_id: 13,
+          hasStandaloneGame: (cand) =>
+            cand.toLowerCase() === 'game a' || cand.toLowerCase() === 'game b',
+        }),
+      ).toBe(true);
+
+      // IGDB game_type === 3 with version_parent represents single-game GOTY/Complete DLC editions
+      expect(
+        isStructuralCompilationOrBundle({
+          title: 'The Witcher 3: Wild Hunt - Game of the Year Edition',
+          platform_id: 34,
+          igdb_game_type: 3,
+          version_parent_igdb_id: 1942,
+          metadata_json: '{"game_type":3,"igdb_version_parent_id":1942}',
+        }),
+      ).toBe(false);
+      expect(
+        isStructuralCompilationOrBundle({
+          title: 'Coffee Talk: Double Shot Edition',
+          platform_id: 34,
+          igdb_game_type: 3,
+          version_parent_igdb_id: 106847,
+        }),
+      ).toBe(false);
+      expect(
+        isStructuralCompilationOrBundle({
+          title: 'Wave Race 64',
+          platform_id: 18,
+        }),
+      ).toBe(false);
+      expect(
+        isStructuralCompilationOrBundle({
+          title: 'Combat ~ Tank-Plus',
+          platform_id: 1,
+        }),
+      ).toBe(false);
+      expect(
+        isStructuralCompilationOrBundle({
+          title: 'LEGO Batman',
+          platform_id: 24,
+        }),
+      ).toBe(false);
     });
   });
 
