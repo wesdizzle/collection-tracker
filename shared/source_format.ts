@@ -693,11 +693,9 @@ export function isIgnoredFormatRelease(
   }
 
   // Honor authoritative Redump XML <category> classification (retaining Games,
-  // Add-Ons, Bonus Discs, Educational, and unclassified entries).
-  if (
-    datCategory &&
-    IGNORED_REDUMP_CATEGORIES.has(datCategory.trim().toLowerCase())
-  ) {
+  // Add-Ons on optical disc platforms, Bonus Discs, Educational, and unclassified entries).
+  const normalizedCategory = datCategory?.trim().toLowerCase() || '';
+  if (normalizedCategory && IGNORED_REDUMP_CATEGORIES.has(normalizedCategory)) {
     return true;
   }
 
@@ -714,8 +712,37 @@ export function isIgnoredFormatRelease(
     '.cetk',
     '.pkg',
     '.unh',
+    '.bcn',
   ];
   if (badExtensions.includes(ext)) return true;
+
+  const isNonOpticalPlatform =
+    platformId !== undefined
+      ? !REDUMP_OPTICAL_PLATFORM_IDS.has(platformId)
+      : false;
+  const isCartridgeExtension =
+    ext === '.sfc' ||
+    ext === '.z64' ||
+    ext === '.nes' ||
+    ext === '.fds' ||
+    ext === '.gb' ||
+    ext === '.gbc' ||
+    ext === '.gba' ||
+    ext === '.nds' ||
+    ext === '.dsi' ||
+    ext === '.3ds' ||
+    ext === '.md' ||
+    ext === '.sms' ||
+    ext === '.gg' ||
+    ext === '.pce' ||
+    ext === '.ngc' ||
+    ext === '.ngp';
+  if (
+    normalizedCategory === 'add-ons' &&
+    (isNonOpticalPlatform || isCartridgeExtension)
+  ) {
+    return true;
+  }
 
   // PlayStation Vita (Platform 33): Support canonical .psv images and .zip archives; reject .vpk
   if (platformId === 33) {
@@ -739,10 +766,10 @@ export function isIgnoredFormatRelease(
   if (
     (platformId !== 33 && combined.includes('[b]')) ||
     combined.includes('[bios]') ||
-    // Safe regex boundary: matches hardware boot ROM and factory diagnostic/aging test cartridges in DAT filenames.
+    // Safe regex boundary: matches hardware boot ROM and factory diagnostic/aging/hardware-adapter non-game cartridges in DAT filenames.
     /\bboot\s+rom\b/i.test(combined) ||
-    // Safe regex boundary: finite factory/kiosk/test hardware cartridge vocabulary defined in No-Intro/Redump naming conventions.
-    /\b(?:test\s+cartridge|64dd\s+hardware\s+test|aging\s+(?:cassette|cartridge|program|ver\.?)|snsp\s+aging|atari\s+pam\b|development\s+card|lcd\s+tester|production\s+test\s+program|kid\s+vid\s+voice\s+module|nitro-eva|ntr\s+aging|monitor\s+test|controller\s+tester|demonstration\s+cartridge|arcade\s+peripheral)\b/i.test(
+    // Safe regex boundary: finite factory/kiosk/test/modem hardware cartridge vocabulary defined in No-Intro/Redump naming conventions.
+    /\b(?:test\s+cartridge|64dd\s+hardware\s+test|aging\s+(?:cassette|cartridge|program|ver\.?)|snsp\s+aging|atari\s+pam\b|development\s+card|lcd\s+tester|production\s+test\s+program|kid\s+vid\s+voice\s+module|nitro-eva|ntr\s+aging|monitor\s+test|controller\s+tester|demonstration\s+cartridge|arcade\s+peripheral|pp-aa\d+\s*-\s*pusher\s*-\s*program|noe\s+movie\s+player|fmc\s+disk\s+card\s+checker|color\s*(?:&|and)\s*switch\s+test|super\s+famicom\s+box|nintendo\s+64\s+modem|nintendo\s+ds\s+title\s+recommendation\s+program|xband)\b/i.test(
       combined,
     )
   ) {
@@ -790,10 +817,13 @@ export function isIgnoredFormatRelease(
       const inner = rawParen.slice(1, -1).trim();
       // Ignore unreleased prototypes, development betas, kiosk demos, samples, and non-game utility/test programs
       if (
-        // Safe regex boundary: finite No-Intro/Redump non-retail prototype/demo/promo parenthetical tags.
-        /\b(?:beta|proto|prototype|demo|kiosk|sample|taikenban|trial version|promo|test program|enhancement chip|interactive sampler cd|demonstration movie|sdk)\b/i.test(
+        // Safe regex boundary: finite No-Intro/Redump non-retail prototype/demo/promo/debug/broadcast parenthetical tags.
+        /\b(?:beta|proto|prototype|demo|kiosk|sample|taikenban|trial version|promo|test program|enhancement chip|interactive sampler cd|demonstration movie|sdk|debug(?:\s+version)?|developer\s+card|menu\s+cart|save\s+data|nintendo\s+game\s+seminar(?:\s+\d+)?|nintendo\s+channel)\b/i.test(
           inner,
         ) ||
+        ((isNonOpticalPlatform || isCartridgeExtension) &&
+          // Safe regex boundary: rejects non-optical cartridge `(Add-on)` hardware adapter dumps.
+          /^add-on$/i.test(inner)) ||
         // Safe regex boundary: rejects DAT `(Program)` / `(Application)` non-game utility dumps.
         /^(?:program|application)$/i.test(inner)
       ) {

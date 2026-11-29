@@ -164,4 +164,41 @@ describe('coverage_report', () => {
       db.close();
     }
   });
+
+  it('flags shared_canonical unlinked siblings even when structural compilation heuristics differ', () => {
+    const db = new Database(':memory:');
+    try {
+      const schemaSql = fs.readFileSync(
+        path.resolve(process.cwd(), 'migrations', 'schema.sql'),
+        'utf8',
+      );
+      db.exec(schemaSql);
+      db.exec(`
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, source)
+        VALUES
+          (10, 15, 'Super Mario All-Stars (USA)', 'supermarioallstars', 'USA', 'Super Mario All-Stars (USA).sfc', 'dat');
+
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id, bundle_parent_id)
+        VALUES
+          (301, '301', 'Super Mario Collection', 15, 3001, NULL),
+          (302, '302', 'Chaoji Maliou 2', 15, NULL, NULL);
+
+        INSERT INTO game_releases (id, game_id, region, rom_name, canonical_release_id)
+        VALUES
+          ('301-1', 301, 'USA', 'Super Mario All-Stars (USA).sfc', 10),
+          ('302-1', 302, 'USA', 'Super Mario All-Stars (USA).sfc', 10);
+      `);
+
+      const report = generateCoverageReport(db);
+      expect(report.igdbCoverage.duplicateSiblingCount).toBe(1);
+      expect(report.igdbCoverage.sampleDuplicateSiblings[0]).toMatchObject({
+        gameId: 302,
+        siblingGameId: 301,
+        siblingIgdbId: 3001,
+        reason: 'shared_canonical',
+      });
+    } finally {
+      db.close();
+    }
+  });
 });

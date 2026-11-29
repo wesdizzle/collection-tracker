@@ -715,7 +715,14 @@ export function generateCoverageReport(db: Database.Database): CoverageReport {
       for (const cid of canonIds) {
         const cands =
           igdbGamesByCanonical.get(`${g.platform_id}::${cid}`) || [];
-        const sib = cands.find((c) => isGameStructuralComp(c) === isComp);
+        const sib = cands.find(
+          (c) =>
+            isGameStructuralComp(c) === isComp ||
+            (isGameStructuralComp(c) &&
+              !isComp &&
+              g.bundle_parent_id == null &&
+              c.bundle_parent_id == null),
+        );
         if (sib) {
           matchedSib = sib;
           matchReason = 'shared_canonical';

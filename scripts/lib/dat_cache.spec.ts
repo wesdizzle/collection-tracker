@@ -233,6 +233,97 @@ describe('DAT Cache', () => {
           26,
         ),
       ).toBe(false);
+
+      // Filters .bcn, cartridge host-emulator extracts, add-ons category, and factory/diagnostic ROMs
+      expect(isIgnoredFormatRelease('Beacon File', 'game.bcn', 19)).toBe(true);
+      expect(
+        isIgnoredFormatRelease(
+          'Yu-Gi-Oh! Duel Monsters (Japan) (Early Days Collection)',
+          'Yu-Gi-Oh! Duel Monsters (Japan) (Early Days Collection).gb',
+          17,
+        ),
+      ).toBe(true);
+      expect(
+        isIgnoredFormatRelease(
+          'Contra (USA) (Steam)',
+          'Contra (USA) (Steam).nes',
+          13,
+        ),
+      ).toBe(true);
+      expect(
+        isIgnoredFormatRelease(
+          'Phantasy Star (Japan) (Sega Ages)',
+          'Phantasy Star (Japan) (Sega Ages).sms',
+          11,
+        ),
+      ).toBe(true);
+      expect(
+        isIgnoredFormatRelease(
+          "Castlevania (USA) (Konami Collector's Series)",
+          "Castlevania (USA) (Konami Collector's Series).nes",
+          13,
+        ),
+      ).toBe(true);
+      expect(
+        isIgnoredFormatRelease(
+          'SuFami Turbo (Japan)',
+          'SuFami Turbo (Japan).st',
+          15,
+          'Add-Ons',
+        ),
+      ).toBe(true);
+      expect(
+        isIgnoredFormatRelease(
+          'PP-AA01 - Pusher - Program (USA)',
+          'PP-AA01 - Pusher - Program (USA).gba',
+          19,
+        ),
+      ).toBe(true);
+
+      // Preserves boutique reissues, authentic retail editions, and Educational cartridges
+      expect(
+        isIgnoredFormatRelease(
+          'Shantae (USA) (Limited Run Games)',
+          'Shantae (USA) (Limited Run Games).gbc',
+          18,
+        ),
+      ).toBe(false);
+      expect(
+        isIgnoredFormatRelease(
+          'Holy Diver (USA) (Retro-Bit)',
+          'Holy Diver (USA) (Retro-Bit).nes',
+          13,
+        ),
+      ).toBe(false);
+      expect(
+        isIgnoredFormatRelease(
+          'Sonic the Hedgehog (Europe) (Sega Classic)',
+          'Sonic the Hedgehog (Europe) (Sega Classic).md',
+          14,
+        ),
+      ).toBe(false);
+      expect(
+        isIgnoredFormatRelease(
+          'Super Mario 64 (Japan) (Shindou Edition)',
+          'Super Mario 64 (Japan) (Shindou Edition).z64',
+          16,
+        ),
+      ).toBe(false);
+      expect(
+        isIgnoredFormatRelease(
+          'Fire Emblem (Japan) (Disk Writer)',
+          'Fire Emblem (Japan) (Disk Writer).fds',
+          13,
+        ),
+      ).toBe(false);
+      expect(
+        isIgnoredFormatRelease(
+          'Mario Is Missing! (USA)',
+          'Mario Is Missing! (USA).sfc',
+          15,
+          'Educational',
+        ),
+      ).toBe(false);
     });
   });
 

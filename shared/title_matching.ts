@@ -651,9 +651,16 @@ export function gameMatchesReleaseWithAlternatives(
     `${releaseRegion || ''} ${rawReleaseName || ''}`.toLowerCase();
   // Safe regex boundary: closed regional keywords identifying Japanese releases for alternate-name gating.
   const isJapanRelease = /\b(japan|jp|jpn|asia|world)\b/i.test(effectiveRegion);
+  // Safe regex boundary: closed North American country/region tokens for alternate-name gating.
+  const isNorthAmericaRelease =
+    /\b(usa|us|na|north america|canada|mexico|world)\b/i.test(effectiveRegion);
+  // Safe regex boundary: closed Australian country/region tokens for alternate-name gating.
+  const isAustraliaRelease = /\b(australia|au|pal|world)\b/i.test(
+    effectiveRegion,
+  );
   // Safe regex boundary: closed European country/region tokens for regional alternate-name gating.
   const isEuropeRelease =
-    /\b(europe|eu|eur|uk|australia|germany|france|spain|italy|netherlands|sweden|scandinavia|world)\b/i.test(
+    /\b(europe|eu|eur|uk|pal|australia|germany|france|spain|italy|netherlands|sweden|scandinavia|world)\b/i.test(
       effectiveRegion,
     );
   // Safe regex boundary: closed Russian/CIS regional tokens for alternate-name gating.
@@ -705,11 +712,17 @@ export function gameMatchesReleaseWithAlternatives(
 
     const isJapaneseComment =
       commentLower.includes('japanese') || commentLower.includes('japan');
+    const isNorthAmericanComment =
+      commentLower.includes('north america') ||
+      commentLower.includes('american') ||
+      // Safe regex boundary: matches closed IGDB alternate-name US title qualifier comments.
+      /\busa?\s+title\b/.test(commentLower);
+    const isAustralianComment =
+      commentLower.includes('australian') || commentLower.includes('australia');
     const isEuropeanComment =
       commentLower.includes('europe') ||
       commentLower.includes('pal') ||
       commentLower.includes('uk') ||
-      commentLower.includes('australian') ||
       commentLower.includes('german') ||
       commentLower.includes('french') ||
       commentLower.includes('spanish') ||
@@ -725,6 +738,12 @@ export function gameMatchesReleaseWithAlternatives(
       commentLower.includes('korean') || commentLower.includes('korea');
 
     if (isJapaneseComment && !isJapanRelease) {
+      continue;
+    }
+    if (isNorthAmericanComment && !isNorthAmericaRelease) {
+      continue;
+    }
+    if (isAustralianComment && !isAustraliaRelease && !isEuropeRelease) {
       continue;
     }
     if (isEuropeanComment && !isEuropeRelease) {

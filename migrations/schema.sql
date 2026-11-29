@@ -129,8 +129,8 @@ CREATE TABLE IF NOT EXISTS toys (
 CREATE TABLE IF NOT EXISTS toy_game_compatibility (
     toy_stable_id INTEGER NOT NULL,
     game_stable_id INTEGER NOT NULL,
-    can_read BOOLEAN,
-    can_write BOOLEAN,
+    can_read INTEGER NOT NULL DEFAULT 0,
+    can_write INTEGER NOT NULL DEFAULT 0,
     description TEXT,
     PRIMARY KEY (toy_stable_id, game_stable_id),
     FOREIGN KEY (toy_stable_id) REFERENCES toys (stable_id),

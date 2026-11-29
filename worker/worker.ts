@@ -143,7 +143,9 @@ import {
   cleanTitleForIgdbLookup,
   extractPhysicalEditionForVariant,
   extractTitleSequelSignature,
+  gameMatchesReleaseWithAlternatives,
   generateEditionSplitCandidates,
+  hasMetadataConstituentGames,
   isStructuralCompilationOrBundle,
   normalizeForIgdbMatch,
   normalizeInvertedArticle,
@@ -921,6 +923,7 @@ export async function getEdgeTwitchToken(env: Env): Promise<string | null> {
     `https://id.twitch.tv/oauth2/token?${params.toString()}`,
     {
       method: 'POST',
+      signal: AbortSignal.timeout(20000),
     },
   );
   if (!res.ok) {
@@ -960,6 +963,7 @@ export async function queryIGDBEdge(
       'Content-Type': 'text/plain',
     },
     body: query,
+    signal: AbortSignal.timeout(20000),
   };
   let res = await fetch(url, init);
   if (res.status === 429) {
@@ -971,7 +975,7 @@ export async function queryIGDBEdge(
     if (delayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
-    res = await fetch(url, init);
+    res = await fetch(url, { ...init, signal: AbortSignal.timeout(20000) });
   }
   if (!res.ok) {
     const errText = await res.text();
@@ -1084,6 +1088,7 @@ export interface CatalogManifest {
   chunkSize: number;
   chunkCount: number;
   maxStableId: number;
+  maxToyStableId?: number;
   toysTotalRows: number;
   toysChunkCount: number;
   schemaVersion?: string;
@@ -1477,12 +1482,15 @@ export async function resolveCatalogManifest(
           stored &&
           typeof stored.version === 'string' &&
           stored.maxStableId === maxStableId &&
+          (stored.maxToyStableId === undefined ||
+            stored.maxToyStableId === maxToyStableId) &&
           stored.schemaVersion === CATALOG_CHUNK_SCHEMA_VERSION &&
           Array.isArray(stored.chunkBounds) &&
           stored.chunkBounds.length === stored.chunkCount + 1
         ) {
           const hydrated: CatalogManifest = {
             ...stored,
+            maxToyStableId: stored.maxToyStableId ?? maxToyStableId,
             source: 'd1-edge-cache',
           };
           cachedCatalogManifest = {
@@ -1590,7 +1598,7 @@ export async function resolveCatalogManifest(
       toysTotalRows = Number(tCntRow?.cnt ?? maxToyStableId);
     }
 
-    const version = `${timestamp.slice(0, 10)}:${maxStableId}:${Date.parse(timestamp) || Date.now()}:${CATALOG_CHUNK_SCHEMA_VERSION}`;
+    const version = `${timestamp.slice(0, 10)}:${maxStableId}:${maxToyStableId}:${Date.parse(timestamp) || Date.now()}:${CATALOG_CHUNK_SCHEMA_VERSION}`;
     const manifest: CatalogManifest = {
       version,
       timestamp,
@@ -1598,6 +1606,7 @@ export async function resolveCatalogManifest(
       chunkSize: CATALOG_GAMES_CHUNK_SIZE,
       chunkCount,
       maxStableId,
+      maxToyStableId,
       toysTotalRows,
       toysChunkCount: 1,
       schemaVersion: CATALOG_CHUNK_SCHEMA_VERSION,
@@ -1627,6 +1636,7 @@ export async function resolveCatalogManifest(
             gamesCount,
             chunkCount,
             maxStableId,
+            maxToyStableId,
             toysTotalRows,
           }),
         )
@@ -1658,6 +1668,14 @@ async function invalidateCatalogManifest(env: Env): Promise<void> {
   try {
     await env.DB.prepare('DELETE FROM sync_state WHERE key = ?')
       .bind(CATALOG_MANIFEST_STATE_KEY)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO sync_state (key, value, updated_at)
+       VALUES (?, '1', datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')
+       WHERE sync_state.value != '1'`,
+    )
+      .bind(CATALOG_CHUNKS_DIRTY_KEY)
       .run();
   } catch {
     // Ignore in minimal/read-only schemas
@@ -3825,7 +3843,10 @@ async function ensureCanonicalReleaseForRetailOrBoutique(
   publisher: string;
 } | null> {
   const cleanTitle = (params.rawTitle || '').trim();
-  const normalizedTitle = normalizeTitleForMatching(cleanTitle);
+  const extracted = extractPhysicalEditionForVariant(cleanTitle);
+  const normalizedTitle = normalizeTitleForMatching(
+    extracted.baseTitle || cleanTitle,
+  );
   if (!cleanTitle || !normalizedTitle || !params.platformId) {
     return null;
   }
@@ -3860,6 +3881,40 @@ async function ensureCanonicalReleaseForRetailOrBoutique(
         rawTitle: existing.raw_title || cleanTitle,
         publisher: existing.publisher ?? params.publisher,
       };
+    }
+
+    if (isStorefrontExistenceSource(params.source)) {
+      const siblingRes = await env.DB.prepare(
+        `SELECT id, source, raw_title, region, publisher
+         FROM canonical_releases
+         WHERE platform_id = ?
+           AND normalized_title = ?
+         ORDER BY id ASC
+         LIMIT 20`,
+      )
+        .bind(params.platformId, normalizedTitle)
+        .all<{
+          id: number;
+          source: string;
+          raw_title: string;
+          region: string | null;
+          publisher: string | null;
+        }>();
+      const matchingExisting = (siblingRes.results || []).find((r) =>
+        regionsOverlap(r.region, region),
+      );
+      if (
+        matchingExisting &&
+        Number.isFinite(matchingExisting.id) &&
+        matchingExisting.id > 0
+      ) {
+        return {
+          id: matchingExisting.id,
+          source: matchingExisting.source === 'lgn' ? 'lgn' : 'retail_catalog',
+          rawTitle: matchingExisting.raw_title || cleanTitle,
+          publisher: matchingExisting.publisher ?? params.publisher,
+        };
+      }
     }
 
     const inserted = await env.DB.prepare(
@@ -5588,10 +5643,15 @@ export async function markCanonicalReleasesDirty(env: Env): Promise<void> {
   try {
     await env.DB.prepare(
       `INSERT INTO sync_state (key, value, updated_at)
-       VALUES ('canonical_releases_dirty', '1', datetime('now'))
-       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')
-       WHERE sync_state.value != '1'`,
-    ).run();
+       VALUES ('canonical_releases_dirty', '1', strftime('%Y-%m-%d %H:%M:%f', 'now'))
+       ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now')
+       WHERE sync_state.value != '1'
+          OR EXISTS (
+            SELECT 1 FROM sync_state s WHERE s.key = ?
+          )`,
+    )
+      .bind(BACKUP_CANONICAL_CHUNKS_STATE_KEY)
+      .run();
   } catch (err) {
     console.warn(
       '[WorkerBackup] Failed to mark canonical_releases dirty:',
@@ -5659,6 +5719,7 @@ interface CatalogBackupChunksState {
 interface CanonicalBackupChunksState {
   version: string;
   startedAt: string;
+  dirtyToken?: string;
   cursor: number;
   chunkIndex: number;
   targetMaxId: number;
@@ -6109,9 +6170,9 @@ export async function performCanonicalReleasesBackup(
   if (!state) {
     const [dirtyRow, statsRow, manifestMeta] = await Promise.all([
       env.DB.prepare(
-        "SELECT value FROM sync_state WHERE key = 'canonical_releases_dirty'",
+        "SELECT value, updated_at FROM sync_state WHERE key = 'canonical_releases_dirty'",
       )
-        .first<{ value: string }>()
+        .first<{ value: string; updated_at?: string | null }>()
         .catch(() => null),
       env.DB.prepare(
         'SELECT COUNT(*) AS cnt, COALESCE(MAX(id), 0) AS max_id FROM canonical_releases',
@@ -6167,9 +6228,12 @@ export async function performCanonicalReleasesBackup(
     }
 
     const startedAt = new Date().toISOString();
+    const dirtyToken =
+      dirtyRow?.updated_at || startedAt.replace('T', ' ').slice(0, 23);
     state = {
       version: `${startedAt.slice(0, 10)}:${rowCount}:${maxId}:${Date.now()}`,
       startedAt,
+      dirtyToken,
       cursor: 0,
       chunkIndex: 0,
       targetMaxId: maxId,
@@ -6296,9 +6360,21 @@ export async function performCanonicalReleasesBackup(
   await deleteSyncStateKey(env.DB, BACKUP_CANONICAL_CHUNKS_STATE_KEY).catch(
     () => {},
   );
-  await writeSyncStateValue(env.DB, 'canonical_releases_dirty', '0').catch(
-    () => {},
-  );
+  if (state.dirtyToken) {
+    await env.DB.prepare(
+      `UPDATE sync_state
+       SET value = '0', updated_at = datetime('now')
+       WHERE key = 'canonical_releases_dirty'
+         AND updated_at <= ?`,
+    )
+      .bind(state.dirtyToken)
+      .run()
+      .catch(() => {});
+  } else {
+    await writeSyncStateValue(env.DB, 'canonical_releases_dirty', '0').catch(
+      () => {},
+    );
+  }
   await pruneTrailingBackupChunks(
     env.BACKUP_BUCKET,
     'canonical_releases',
@@ -7647,13 +7723,15 @@ Disallow: /
     // Endpoint: GET /api/catalog/toys
     else if (request.method === 'GET' && path === '/api/catalog/toys') {
       const versionParam = url.searchParams.get('v') || 'latest';
+      const isImmutableVersion = versionParam !== 'latest';
       const toyCacheUrl = new URL(`${url.origin}${path}`);
       toyCacheUrl.searchParams.set('v', versionParam);
       const toyCacheKey = new Request(toyCacheUrl.toString());
       const immutableCatalogHeaders = {
         'Content-Type': 'application/json',
-        'Cache-Control':
-          'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800, immutable',
+        'Cache-Control': isImmutableVersion
+          ? 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800, immutable'
+          : 'public, max-age=300, s-maxage=300, stale-while-revalidate=3600',
         [X_CATALOG_SOURCE_HEADER]: 'd1-edge-cache',
         'X-Cache-Status': 'MISS',
       };
@@ -7691,7 +7769,7 @@ Disallow: /
             toyCacheKey,
             d1Res,
             isNoCache,
-            true,
+            isImmutableVersion,
           );
         }
         return d1Res;
@@ -11102,20 +11180,24 @@ export default {
         const backupStart = Date.now();
         try {
           const res = await performScheduledBackup(env, true);
+          let chunkedCatalogOk = true;
           await performChunkedCatalogBackup(env, {
             maxChunksPerRun: 2,
             forceRestart: true,
           }).catch((catBackupErr) => {
+            chunkedCatalogOk = false;
             console.warn(
               '[WorkerCron] Chunked catalog backup start failed:',
               catBackupErr,
             );
           });
-          await env.DB.prepare(
-            `INSERT INTO sync_state (key, value, updated_at)
-             VALUES ('db_dirty', '0', datetime('now'))
-             ON CONFLICT(key) DO UPDATE SET value = '0', updated_at = datetime('now')`,
-          ).run();
+          if (chunkedCatalogOk) {
+            await env.DB.prepare(
+              `INSERT INTO sync_state (key, value, updated_at)
+               VALUES ('db_dirty', '0', datetime('now'))
+               ON CONFLICT(key) DO UPDATE SET value = '0', updated_at = datetime('now')`,
+            ).run();
+          }
           logCronExecution(
             'scheduled_backup',
             'SUCCESS',
@@ -12803,7 +12885,10 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
         await markDbDirty(env);
       }
     }
-    if (verifiedMatchedDeals && retailIngestedCount === 0) {
+    if (
+      (verifiedMatchedDeals || statements.length > 0) &&
+      retailIngestedCount === 0
+    ) {
       await markCatalogChunksDirty(env);
       await markDbDirty(env);
     }
@@ -13401,9 +13486,6 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
       invalidateSeriesScanCache();
       await invalidateCatalogManifest(env);
       await markDbDirty(env);
-    } else if (verifiedMatchedPreOrder) {
-      await markCatalogChunksDirty(env);
-      await markDbDirty(env);
     }
 
     if (isColdStartSeed) {
@@ -13417,6 +13499,14 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
         // Ignore in minimal schemas
       }
     }
+  }
+
+  if (
+    ingestedCount === 0 &&
+    (verifiedMatchedPreOrder || updateStmts.length > 0)
+  ) {
+    await markCatalogChunksDirty(env);
+    await markDbDirty(env);
   }
 
   if (
@@ -13481,32 +13571,35 @@ export async function dispatchDealPushNotifications(
     const userOwnershipMap = new Map<string, number>();
     if (subscribedUserIds.length > 0) {
       try {
-        const subPlaceholders = subscribedUserIds.map(() => '?').join(',');
-        const ugrRows = await env.DB.prepare(
-          `SELECT ugr.user_id, r.game_id as stable_id,
-                  CASE
-                    WHEN MAX(CASE WHEN ugr.ownership_status = 1 THEN 1 ELSE 0 END) = 1 THEN 1
-                    WHEN MAX(CASE WHEN ugr.ownership_status = 3 THEN 1 ELSE 0 END) = 1 THEN 3
-                    WHEN MAX(CASE WHEN ugr.ownership_status = 4 THEN 1 ELSE 0 END) = 1 THEN 4
-                    WHEN MAX(CASE WHEN ugr.ownership_status = 2 THEN 1 ELSE 0 END) = 1 THEN 2
-                    ELSE 0
-                  END as ownership_status
-           FROM user_game_releases ugr
-           JOIN game_releases r ON r.id = ugr.release_id
-           WHERE ugr.user_id IN (${subPlaceholders})
-           GROUP BY ugr.user_id, r.game_id`,
-        )
-          .bind(...subscribedUserIds)
-          .all<{
-            user_id: number;
-            stable_id: number;
-            ownership_status: number;
-          }>();
-        for (const row of ugrRows.results || []) {
-          userOwnershipMap.set(
-            `${row.user_id}:${row.stable_id}`,
-            row.ownership_status ?? 0,
-          );
+        for (let i = 0; i < subscribedUserIds.length; i += 50) {
+          const subChunk = subscribedUserIds.slice(i, i + 50);
+          const subPlaceholders = subChunk.map(() => '?').join(',');
+          const ugrRows = await env.DB.prepare(
+            `SELECT ugr.user_id, r.game_id as stable_id,
+                    CASE
+                      WHEN MAX(CASE WHEN ugr.ownership_status = 1 THEN 1 ELSE 0 END) = 1 THEN 1
+                      WHEN MAX(CASE WHEN ugr.ownership_status = 3 THEN 1 ELSE 0 END) = 1 THEN 3
+                      WHEN MAX(CASE WHEN ugr.ownership_status = 4 THEN 1 ELSE 0 END) = 1 THEN 4
+                      WHEN MAX(CASE WHEN ugr.ownership_status = 2 THEN 1 ELSE 0 END) = 1 THEN 2
+                      ELSE 0
+                    END as ownership_status
+             FROM user_game_releases ugr
+             JOIN game_releases r ON r.id = ugr.release_id
+             WHERE ugr.user_id IN (${subPlaceholders})
+             GROUP BY ugr.user_id, r.game_id`,
+          )
+            .bind(...subChunk)
+            .all<{
+              user_id: number;
+              stable_id: number;
+              ownership_status: number;
+            }>();
+          for (const row of ugrRows.results || []) {
+            userOwnershipMap.set(
+              `${row.user_id}:${row.stable_id}`,
+              row.ownership_status ?? 0,
+            );
+          }
         }
       } catch {
         // Fallback to 0 (unowned) if user_game_releases lookup fails
@@ -14866,6 +14959,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
   }
 
   let ingestedGames = 0;
+  let nsIgdbTransientError = false;
   if (pendingIngest.size > 0) {
     let isColdStartSeed: boolean;
     try {
@@ -14889,7 +14983,11 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
       .filter((i) => i.igdbPlatformId && i.igdbPlatformId > 0);
     const igdbMetaMap =
       igdbLookupItems.length > 0
-        ? await fetchIgdbMetadataForTitles(env, igdbLookupItems)
+        ? await fetchIgdbMetadataForTitles(env, igdbLookupItems, {
+            onTransientError: () => {
+              nsIgdbTransientError = true;
+            },
+          })
         : new Map<string, IgdbGameMeta>();
 
     const usedSlugs = new Set<string>();
@@ -15128,7 +15226,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
       // Ignore in minimal schemas
     }
   }
-  if (!cappedPendingIngest) {
+  if (!cappedPendingIngest && !nsIgdbTransientError) {
     await env.DB.prepare(
       `INSERT INTO sync_state (key, value, updated_at) VALUES ('nscollectors_sync_hash', ?, datetime('now'))
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
@@ -15548,6 +15646,7 @@ export async function syncWorkerDats(
       }
 
       if (!resolvedPayload) {
+        retroCursorBlocked = true;
         results.push({
           slug: target.slug,
           platformId: target.platformId,
@@ -15709,6 +15808,7 @@ export async function syncWorkerDats(
   }
   if (linkedReleases > 0 || linkedCanonicalMutated) {
     await markCatalogChunksDirty(env);
+    await markDbDirty(env);
   }
 
   const nowIso = new Date().toISOString();
@@ -17031,6 +17131,7 @@ export async function syncWorkerPs5Db(env: Env): Promise<{
   }
   if (mergeRes.linkedReleases > 0 || mergeRes.linkedCanonicalMutated) {
     await markCatalogChunksDirty(env);
+    await markDbDirty(env);
   }
 
   if (!mergeRes.truncated) {
@@ -17269,6 +17370,7 @@ export async function syncWorkerSerialStation(
   }
   if (mergeRes.linkedReleases > 0 || mergeRes.linkedCanonicalMutated) {
     await markCatalogChunksDirty(env);
+    await markDbDirty(env);
   }
 
   const nextOffset = mergeRes.truncated
@@ -17460,6 +17562,7 @@ export async function syncWorkerRetailBackCatalog(env: Env): Promise<{
   }
   if (mergeRes.linkedReleases > 0 || mergeRes.linkedCanonicalMutated) {
     await markCatalogChunksDirty(env);
+    await markDbDirty(env);
   }
 
   if (!mergeRes.truncated) {
@@ -18328,37 +18431,40 @@ async function dispatchPhysicalAnnouncementNotifications(
       }
     >();
     try {
-      const subPlaceholders = subscribedUserIds.map(() => '?').join(',');
-      const ugrRows = await env.DB.prepare(
-        `SELECT ugr.user_id, r.game_id as stable_id,
-                CASE
-                  WHEN MAX(CASE WHEN ugr.ownership_status = 1 THEN 1 ELSE 0 END) = 1 THEN 1
-                  WHEN MAX(CASE WHEN ugr.ownership_status = 3 THEN 1 ELSE 0 END) = 1 THEN 3
-                  WHEN MAX(CASE WHEN ugr.ownership_status = 4 THEN 1 ELSE 0 END) = 1 THEN 4
-                  WHEN MAX(CASE WHEN ugr.ownership_status = 2 THEN 1 ELSE 0 END) = 1 THEN 2
-                  ELSE 0
-                END as ownership_status,
-                MAX(CASE WHEN ugr.ownership_status = 1 THEN 1 ELSE 0 END) as has_owned_physical,
-                GROUP_CONCAT(CASE WHEN ugr.ownership_status = 1 THEN COALESCE(r.variants, '') ELSE NULL END) as owned_variants
-         FROM user_game_releases ugr
-         JOIN game_releases r ON r.id = ugr.release_id
-         WHERE ugr.user_id IN (${subPlaceholders})
-         GROUP BY ugr.user_id, r.game_id`,
-      )
-        .bind(...subscribedUserIds)
-        .all<{
-          user_id: number;
-          stable_id: number;
-          ownership_status: number;
-          has_owned_physical: number;
-          owned_variants: string | null;
-        }>();
-      for (const row of ugrRows.results || []) {
-        userOwnershipByGame.set(`${row.user_id}:${row.stable_id}`, {
-          ownership_status: row.ownership_status ?? 0,
-          has_owned_physical: row.has_owned_physical ?? 0,
-          owned_variants: row.owned_variants ?? null,
-        });
+      for (let i = 0; i < subscribedUserIds.length; i += 50) {
+        const userChunk = subscribedUserIds.slice(i, i + 50);
+        const subPlaceholders = userChunk.map(() => '?').join(',');
+        const ugrRows = await env.DB.prepare(
+          `SELECT ugr.user_id, r.game_id as stable_id,
+                  CASE
+                    WHEN MAX(CASE WHEN ugr.ownership_status = 1 THEN 1 ELSE 0 END) = 1 THEN 1
+                    WHEN MAX(CASE WHEN ugr.ownership_status = 3 THEN 1 ELSE 0 END) = 1 THEN 3
+                    WHEN MAX(CASE WHEN ugr.ownership_status = 4 THEN 1 ELSE 0 END) = 1 THEN 4
+                    WHEN MAX(CASE WHEN ugr.ownership_status = 2 THEN 1 ELSE 0 END) = 1 THEN 2
+                    ELSE 0
+                  END as ownership_status,
+                  MAX(CASE WHEN ugr.ownership_status = 1 THEN 1 ELSE 0 END) as has_owned_physical,
+                  GROUP_CONCAT(CASE WHEN ugr.ownership_status = 1 THEN COALESCE(r.variants, '') ELSE NULL END) as owned_variants
+           FROM user_game_releases ugr
+           JOIN game_releases r ON r.id = ugr.release_id
+           WHERE ugr.user_id IN (${subPlaceholders})
+           GROUP BY ugr.user_id, r.game_id`,
+        )
+          .bind(...userChunk)
+          .all<{
+            user_id: number;
+            stable_id: number;
+            ownership_status: number;
+            has_owned_physical: number;
+            owned_variants: string | null;
+          }>();
+        for (const row of ugrRows.results || []) {
+          userOwnershipByGame.set(`${row.user_id}:${row.stable_id}`, {
+            ownership_status: row.ownership_status ?? 0,
+            has_owned_physical: row.has_owned_physical ?? 0,
+            owned_variants: row.owned_variants ?? null,
+          });
+        }
       }
     } catch {
       // Fallback to 0 (unowned) if user_game_releases query fails
@@ -18603,35 +18709,38 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
     const statusByUserRelease = new Map<string, number>();
     const ownedGamesByUser = new Map<number, Set<number>>();
     try {
-      const subPh = subscribedUserIds.map(() => '?').join(',');
-      for (let i = 0; i < launchingGameIds.length; i += 80) {
-        const gameChunk = launchingGameIds.slice(i, i + 80);
-        const gamePh = gameChunk.map(() => '?').join(',');
-        const ugrRows = await env.DB.prepare(
-          `SELECT ugr.user_id, r.id as release_id, r.game_id as stable_id, ugr.ownership_status
-           FROM user_game_releases ugr
-           JOIN game_releases r ON r.id = ugr.release_id
-           WHERE ugr.user_id IN (${subPh}) AND r.game_id IN (${gamePh})`,
-        )
-          .bind(...subscribedUserIds, ...gameChunk)
-          .all<{
-            user_id: number;
-            release_id: string;
-            stable_id: number;
-            ownership_status: number;
-          }>();
-        for (const row of ugrRows.results || []) {
-          statusByUserRelease.set(
-            `${row.user_id}:${row.release_id}`,
-            Number(row.ownership_status ?? 0),
-          );
-          if (Number(row.ownership_status) === 1) {
-            let ownedSet = ownedGamesByUser.get(row.user_id);
-            if (!ownedSet) {
-              ownedSet = new Set<number>();
-              ownedGamesByUser.set(row.user_id, ownedSet);
+      for (let u = 0; u < subscribedUserIds.length; u += 50) {
+        const userChunk = subscribedUserIds.slice(u, u + 50);
+        const subPh = userChunk.map(() => '?').join(',');
+        for (let i = 0; i < launchingGameIds.length; i += 20) {
+          const gameChunk = launchingGameIds.slice(i, i + 20);
+          const gamePh = gameChunk.map(() => '?').join(',');
+          const ugrRows = await env.DB.prepare(
+            `SELECT ugr.user_id, r.id as release_id, r.game_id as stable_id, ugr.ownership_status
+             FROM user_game_releases ugr
+             JOIN game_releases r ON r.id = ugr.release_id
+             WHERE ugr.user_id IN (${subPh}) AND r.game_id IN (${gamePh})`,
+          )
+            .bind(...userChunk, ...gameChunk)
+            .all<{
+              user_id: number;
+              release_id: string;
+              stable_id: number;
+              ownership_status: number;
+            }>();
+          for (const row of ugrRows.results || []) {
+            statusByUserRelease.set(
+              `${row.user_id}:${row.release_id}`,
+              Number(row.ownership_status ?? 0),
+            );
+            if (Number(row.ownership_status) === 1) {
+              let ownedSet = ownedGamesByUser.get(row.user_id);
+              if (!ownedSet) {
+                ownedSet = new Set<number>();
+                ownedGamesByUser.set(row.user_id, ownedSet);
+              }
+              ownedSet.add(Number(row.stable_id));
             }
-            ownedSet.add(Number(row.stable_id));
           }
         }
       }
@@ -18641,31 +18750,34 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
 
     const seriesRulesByUser = new Map<number, Map<string, 'home' | 'any'>>();
     try {
-      const subPh = subscribedUserIds.map(() => '?').join(',');
-      const ruleRows = await env.DB.prepare(
-        `SELECT user_id, match_value, region_scope
-         FROM user_tracking_rules
-         WHERE user_id IN (${subPh}) AND rule_type = 'series' AND is_ignored = 0`,
-      )
-        .bind(...subscribedUserIds)
-        .all<{
-          user_id: number;
-          match_value: string;
-          region_scope: string | null;
-        }>();
-      for (const rule of ruleRows.results || []) {
-        const seriesKey = (rule.match_value || '').trim().toLowerCase();
-        if (!seriesKey) continue;
-        let userMap = seriesRulesByUser.get(rule.user_id);
-        if (!userMap) {
-          userMap = new Map<string, 'home' | 'any'>();
-          seriesRulesByUser.set(rule.user_id, userMap);
+      for (let u = 0; u < subscribedUserIds.length; u += 50) {
+        const userChunk = subscribedUserIds.slice(u, u + 50);
+        const subPh = userChunk.map(() => '?').join(',');
+        const ruleRows = await env.DB.prepare(
+          `SELECT user_id, match_value, region_scope
+           FROM user_tracking_rules
+           WHERE user_id IN (${subPh}) AND rule_type = 'series' AND is_ignored = 0`,
+        )
+          .bind(...userChunk)
+          .all<{
+            user_id: number;
+            match_value: string;
+            region_scope: string | null;
+          }>();
+        for (const rule of ruleRows.results || []) {
+          const seriesKey = (rule.match_value || '').trim().toLowerCase();
+          if (!seriesKey) continue;
+          let userMap = seriesRulesByUser.get(rule.user_id);
+          if (!userMap) {
+            userMap = new Map<string, 'home' | 'any'>();
+            seriesRulesByUser.set(rule.user_id, userMap);
+          }
+          const nextScope: 'home' | 'any' =
+            rule.region_scope === 'any' || userMap.get(seriesKey) === 'any'
+              ? 'any'
+              : 'home';
+          userMap.set(seriesKey, nextScope);
         }
-        const nextScope: 'home' | 'any' =
-          rule.region_scope === 'any' || userMap.get(seriesKey) === 'any'
-            ? 'any'
-            : 'home';
-        userMap.set(seriesKey, nextScope);
       }
     } catch {
       // Minimal test schemas may omit user_tracking_rules
@@ -20338,9 +20450,14 @@ export async function syncWorkerUnmatchedIgdbRetry(
     });
   }
 
+  let igdbHadTransientError = false;
   const igdbMetaMap =
     lookupItems.length > 0
-      ? await fetchIgdbMetadataForTitles(env, lookupItems)
+      ? await fetchIgdbMetadataForTitles(env, lookupItems, {
+          onTransientError: () => {
+            igdbHadTransientError = true;
+          },
+        })
       : new Map<string, IgdbGameMeta>();
 
   let tickWritesUsed = 0;
@@ -20589,45 +20706,47 @@ export async function syncWorkerUnmatchedIgdbRetry(
   const nextCursor = reachedEndOfPass ? 0 : lastAttemptedStableId;
   const stateStmts: D1PreparedStatement[] = [];
 
-  if (activePhase === 'tracked') {
-    stateStmts.push(
-      env.DB.prepare(
-        `INSERT INTO sync_state (key, value, updated_at)
-         VALUES ('igdb_retry_tracked_cursor', ?, CURRENT_TIMESTAMP)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
-      ).bind(String(nextCursor)),
-    );
-    if (reachedEndOfPass) {
+  if (!igdbHadTransientError) {
+    if (activePhase === 'tracked') {
       stateStmts.push(
         env.DB.prepare(
           `INSERT INTO sync_state (key, value, updated_at)
-           VALUES ('igdb_retry_tracked_cooldown_until', ?, CURRENT_TIMESTAMP)
+           VALUES ('igdb_retry_tracked_cursor', ?, CURRENT_TIMESTAMP)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
-        ).bind(String(nowMs + trackedCooldownMs)),
+        ).bind(String(nextCursor)),
       );
-    }
-  } else {
-    if (setTrackedCooldownAfterEmpty) {
+      if (reachedEndOfPass) {
+        stateStmts.push(
+          env.DB.prepare(
+            `INSERT INTO sync_state (key, value, updated_at)
+             VALUES ('igdb_retry_tracked_cooldown_until', ?, CURRENT_TIMESTAMP)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
+          ).bind(String(nowMs + trackedCooldownMs)),
+        );
+      }
+    } else {
+      if (setTrackedCooldownAfterEmpty) {
+        stateStmts.push(
+          env.DB.prepare(
+            `INSERT INTO sync_state (key, value, updated_at)
+             VALUES ('igdb_retry_tracked_cursor', '0', CURRENT_TIMESTAMP)
+             ON CONFLICT(key) DO UPDATE SET value = '0', updated_at = CURRENT_TIMESTAMP`,
+          ),
+          env.DB.prepare(
+            `INSERT INTO sync_state (key, value, updated_at)
+             VALUES ('igdb_retry_tracked_cooldown_until', ?, CURRENT_TIMESTAMP)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
+          ).bind(String(nowMs + trackedCooldownMs)),
+        );
+      }
       stateStmts.push(
         env.DB.prepare(
           `INSERT INTO sync_state (key, value, updated_at)
-           VALUES ('igdb_retry_tracked_cursor', '0', CURRENT_TIMESTAMP)
-           ON CONFLICT(key) DO UPDATE SET value = '0', updated_at = CURRENT_TIMESTAMP`,
-        ),
-        env.DB.prepare(
-          `INSERT INTO sync_state (key, value, updated_at)
-           VALUES ('igdb_retry_tracked_cooldown_until', ?, CURRENT_TIMESTAMP)
+           VALUES ('igdb_retry_catalog_cursor', ?, CURRENT_TIMESTAMP)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
-        ).bind(String(nowMs + trackedCooldownMs)),
+        ).bind(String(nextCursor)),
       );
     }
-    stateStmts.push(
-      env.DB.prepare(
-        `INSERT INTO sync_state (key, value, updated_at)
-         VALUES ('igdb_retry_catalog_cursor', ?, CURRENT_TIMESTAMP)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
-      ).bind(String(nextCursor)),
-    );
   }
 
   stateStmts.push(
@@ -21375,6 +21494,13 @@ export async function syncWorkerIgdbSeriesAndCanonical(
     releaseDateUpdatesCount > 0 ||
     foldedVersionParentCount > 0
   ) {
+    if (
+      gameUpdatesCount > 0 ||
+      releaseDateUpdatesCount > 0 ||
+      foldedVersionParentCount > 0
+    ) {
+      await markCatalogChunksDirty(env);
+    }
     await markDbDirty(env);
   }
 
@@ -24461,6 +24587,8 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
       platform_id: number;
       normalized_title: string;
       raw_title: string;
+      sampleRegion: string | null;
+      sampleRomName: string | null;
       hasNonPackInInSlice: boolean;
       minSliceId: number;
       maxSliceId: number;
@@ -24503,6 +24631,8 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
         platform_id: row.platform_id,
         normalized_title: effectiveNorm,
         raw_title: cleanedTitle,
+        sampleRegion: row.region ?? null,
+        sampleRomName: row.rom_name ?? null,
         hasNonPackInInSlice: !isPackInRow,
         minSliceId: row.id,
         maxSliceId: row.id,
@@ -24513,8 +24643,15 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
     } else {
       if (!isPackInRow && !existing.hasNonPackInInSlice) {
         existing.raw_title = cleanedTitle;
+        existing.sampleRegion = row.region ?? existing.sampleRegion;
+        existing.sampleRomName = row.rom_name ?? existing.sampleRomName;
         existing.hasNonPackInInSlice = true;
         existing.isRetailCatalog = row.source === 'retail_catalog';
+      } else if (!existing.sampleRegion && row.region) {
+        existing.sampleRegion = row.region;
+      }
+      if (!existing.sampleRomName && row.rom_name) {
+        existing.sampleRomName = row.rom_name;
       }
       if (row.id < existing.minSliceId) {
         existing.minSliceId = row.id;
@@ -24640,6 +24777,21 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
         broadExclusivityGuard.hasEntity(platformId, cand),
     }) || findCanonicalBundle(rawTitle, platformId) !== null;
 
+  const existingGameAlternativesById = new Map<
+    number,
+    Array<{ name: string; comment?: string }>
+  >();
+  const IGDB_REGION_ID_TO_COMMENT: Record<number, string> = {
+    1: 'North American title',
+    2: 'Korean title',
+    3: 'Japanese title',
+    4: 'European title',
+    5: 'Australian title',
+    6: 'New Zealand title',
+    7: 'Chinese title',
+    8: 'Worldwide',
+  };
+
   const indexGameLinkerKeys = (
     meta: ExistingCatalogGameMeta,
     extraTitles: string[] = [],
@@ -24677,12 +24829,18 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
     }
     if (
       meta.metadata_json &&
-      meta.metadata_json.includes('"alternative_names"')
+      (meta.metadata_json.includes('"alternative_names"') ||
+        meta.metadata_json.includes('"game_localizations"'))
     ) {
       try {
         const parsed = JSON.parse(meta.metadata_json) as {
           alternative_names?: Array<{ name?: string; comment?: string }>;
+          game_localizations?: Array<{
+            name?: string;
+            region?: number | { name?: string };
+          }>;
         };
+        const altEntries: Array<{ name: string; comment?: string }> = [];
         for (const alt of parsed.alternative_names || []) {
           const altName = (alt?.name || '').trim();
           const altComment = String(alt?.comment || '');
@@ -24692,6 +24850,10 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
             !/\.(?:exe|app|bat|sh)$/i.test(altName) &&
             !/executable|acronym|abbreviation|short/i.test(altComment)
           ) {
+            altEntries.push({
+              name: altName,
+              comment: altComment || undefined,
+            });
             addLinkerKey(normalizeTitleForMatching(altName));
             const numeralVol = normalizeSafeSequelNumerals(
               // Safe regex boundary: abbreviates full word volume -> vol when indexing alternate linker keys.
@@ -24701,6 +24863,23 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
               addLinkerKey(normalizeTitleForMatching(numeralVol));
             }
           }
+        }
+        for (const loc of parsed.game_localizations || []) {
+          const locName = (loc?.name || '').trim();
+          if (locName.length < 2) continue;
+          const locComment =
+            typeof loc.region === 'number'
+              ? IGDB_REGION_ID_TO_COMMENT[loc.region]
+              : loc.region && typeof loc.region.name === 'string'
+                ? loc.region.name
+                : undefined;
+          altEntries.push({ name: locName, comment: locComment });
+          if (locName.length >= 4) {
+            addLinkerKey(normalizeTitleForMatching(locName));
+          }
+        }
+        if (altEntries.length > 0) {
+          existingGameAlternativesById.set(meta.stable_id, altEntries);
         }
       } catch {
         // ignore malformed metadata_json
@@ -24752,16 +24931,101 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
     indexGameLinkerKeys(meta);
   }
 
+  const matchesCompilationPerDiscPrefix = (
+    candTitle: string,
+    relTitle: string,
+  ): boolean => {
+    if (!relTitle.includes(' - ')) return false;
+    const cNorm = normalizeTitleForMatching(candTitle);
+    if (!cNorm || cNorm.length < 5) return false;
+    const parts = relTitle.split(' - ');
+    for (let i = 1; i < parts.length; i++) {
+      const prefix = parts.slice(0, i).join(' - ').trim();
+      if (
+        prefix &&
+        normalizeTitleForMatching(prefix) === cNorm &&
+        areCanonicalTitlesSequelCompatible(prefix, candTitle)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const isCompilationGameMatchingIncomingRelease = (
+    cand: ExistingCatalogGameMeta,
+    platformId: number,
+    rawTitle: string,
+    igdbMeta?: IgdbGameMeta | null,
+    sampleRegion?: string | null,
+    sampleRomName?: string | null,
+  ): boolean => {
+    const cleanRelTitle = cleanCanonicalDisplayTitle(rawTitle) || rawTitle;
+    const rawNoExt = (sampleRomName || cleanRelTitle)
+      // Safe regex boundary: strips deterministic ROM extensions before alternative-name region validation.
+      .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
+      .trim();
+    const alts = existingGameAlternativesById.get(cand.stable_id);
+    if (matchesCompilationPerDiscPrefix(cand.title, cleanRelTitle)) {
+      return true;
+    }
+    if (
+      alts &&
+      alts.length > 0 &&
+      gameMatchesReleaseWithAlternatives(
+        cand.title,
+        cleanRelTitle,
+        rawNoExt,
+        platformId,
+        alts,
+        sampleRegion,
+      ) &&
+      (normalizeTitleForMatching(cand.title) !==
+        normalizeTitleForMatching(cleanRelTitle) ||
+        areCanonicalTitlesSequelCompatible(rawTitle, cand.title))
+    ) {
+      return true;
+    }
+    if (
+      areCanonicalTitlesSequelCompatible(rawTitle, cand.title) &&
+      gameMatchesReleaseWithAlternatives(
+        cand.title,
+        cleanRelTitle,
+        rawNoExt,
+        platformId,
+        undefined,
+        sampleRegion,
+      )
+    ) {
+      return true;
+    }
+    if (
+      igdbMeta?.igdb_id != null &&
+      cand.igdb_id != null &&
+      igdbMeta.igdb_id === cand.igdb_id
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   const findExistingGameByIncomingLinkerKeys = (
     platformId: number,
     rawTitle: string,
     igdbMeta?: IgdbGameMeta | null,
+    sampleRegion?: string | null,
+    sampleRomName?: string | null,
   ): ExistingCatalogGameMeta | null => {
     const isComp = isIncomingTitleStructuralComp(
       platformId,
       rawTitle,
       igdbMeta,
     );
+    const cleanRelTitle = cleanCanonicalDisplayTitle(rawTitle) || rawTitle;
+    const rawNoExt = (sampleRomName || cleanRelTitle)
+      // Safe regex boundary: strips deterministic ROM extensions before alternative-name region validation.
+      .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
+      .trim();
     const keyCandidates = new Set<string>(
       buildCanonicalLinkerMatchKeys(rawTitle),
     );
@@ -24773,18 +25037,100 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
         keyCandidates.add(lk);
       }
     }
+    const compPrefixKeyCandidates = new Set<string>();
+    if (cleanRelTitle.includes(' - ')) {
+      const dashParts = cleanRelTitle.split(' - ');
+      for (let i = 1; i < dashParts.length; i++) {
+        const prefix = dashParts.slice(0, i).join(' - ').trim();
+        if (prefix.length >= 5) {
+          for (const lk of buildCanonicalLinkerMatchKeys(prefix)) {
+            if (!keyCandidates.has(lk)) compPrefixKeyCandidates.add(lk);
+          }
+        }
+      }
+    }
+    const allLookupKeys = [
+      ...Array.from(keyCandidates).map((lk) => ({ lk, prefixOnly: false })),
+      ...Array.from(compPrefixKeyCandidates).map((lk) => ({
+        lk,
+        prefixOnly: true,
+      })),
+    ];
     const matches = new Map<number, ExistingCatalogGameMeta>();
-    for (const lk of keyCandidates) {
+    for (const { lk, prefixOnly } of allLookupKeys) {
       const bucket =
         existingGamesByPlatformLinkerKey.get(`${platformId}::${lk}`) || [];
       for (const cand of bucket) {
+        const candIsComp =
+          broadExclusivityGuard.isCompilationContainerGame(cand);
+        if (prefixOnly && !candIsComp) continue;
         if (
-          areCanonicalTitlesSequelCompatible(rawTitle, cand.title) &&
-          broadExclusivityGuard.isCompilationContainerGame(cand) === isComp &&
-          !broadExclusivityGuard.isEditionOwnedByAnotherGame(
+          broadExclusivityGuard.isEditionOwnedByAnotherGame(
             cand,
             rawTitle,
             platformId,
+          )
+        ) {
+          continue;
+        }
+        const alts = existingGameAlternativesById.get(cand.stable_id);
+        const matchedViaAlt =
+          !buildCanonicalLinkerMatchKeys(cand.title).includes(lk) &&
+          Boolean(alts && alts.length > 0);
+        if (candIsComp === isComp) {
+          const seqOk =
+            areCanonicalTitlesSequelCompatible(rawTitle, cand.title) ||
+            (candIsComp &&
+              isCompilationGameMatchingIncomingRelease(
+                cand,
+                platformId,
+                rawTitle,
+                igdbMeta,
+                sampleRegion,
+                sampleRomName,
+              )) ||
+            (matchedViaAlt &&
+              gameMatchesReleaseWithAlternatives(
+                cand.title,
+                cleanRelTitle,
+                rawNoExt,
+                platformId,
+                alts,
+                sampleRegion,
+              ));
+          if (!seqOk) {
+            continue;
+          }
+          if (
+            alts &&
+            alts.length > 0 &&
+            (sampleRegion || sampleRomName) &&
+            matchedViaAlt &&
+            !gameMatchesReleaseWithAlternatives(
+              cand.title,
+              cleanRelTitle,
+              rawNoExt,
+              platformId,
+              alts,
+              sampleRegion,
+            )
+          ) {
+            continue;
+          }
+          matches.set(cand.stable_id, cand);
+        } else if (
+          candIsComp &&
+          !isComp &&
+          (cand.igdb_id != null ||
+            hasMetadataConstituentGames(cand.metadata_json)) &&
+          (igdbMeta?.igdb_id == null || igdbMeta.igdb_id === cand.igdb_id) &&
+          isCompilationGameMatchingIncomingRelease(
+            cand,
+            platformId,
+            rawTitle,
+            igdbMeta,
+            sampleRegion,
+            sampleRomName,
           )
         ) {
           matches.set(cand.stable_id, cand);
@@ -24864,15 +25210,20 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
     canonicalIds: Iterable<number>,
     rawTitle: string,
     igdbMeta?: IgdbGameMeta | null,
+    sampleRegion?: string | null,
+    sampleRomName?: string | null,
   ): ExistingCatalogGameMeta | null => {
-    if (isIncomingTitleStructuralComp(platformId, rawTitle, igdbMeta)) {
-      return null;
-    }
+    const incomingIsComp = isIncomingTitleStructuralComp(
+      platformId,
+      rawTitle,
+      igdbMeta,
+    );
     const matches = new Map<number, ExistingCatalogGameMeta>();
     for (const cid of canonicalIds) {
       for (const holder of existingGamesByCanonicalId.get(cid) || []) {
         if (holder.platform_id !== platformId) continue;
-        if (broadExclusivityGuard.isCompilationContainerGame(holder)) continue;
+        const holderIsComp =
+          broadExclusivityGuard.isCompilationContainerGame(holder);
         const igdbLinkedMatch =
           igdbMeta?.igdb_id != null &&
           holder.igdb_id != null &&
@@ -24886,11 +25237,38 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
         ) {
           continue;
         }
-        if (
-          !igdbLinkedMatch &&
-          !areCanonicalTitlesSequelCompatible(rawTitle, holder.title)
-        ) {
-          continue;
+        if (holderIsComp) {
+          if (!igdbLinkedMatch) {
+            if (
+              igdbMeta?.igdb_id != null &&
+              holder.igdb_id != null &&
+              igdbMeta.igdb_id !== holder.igdb_id
+            ) {
+              continue;
+            }
+            if (
+              !isCompilationGameMatchingIncomingRelease(
+                holder,
+                platformId,
+                rawTitle,
+                igdbMeta,
+                sampleRegion,
+                sampleRomName,
+              )
+            ) {
+              continue;
+            }
+          }
+        } else if (incomingIsComp) {
+          // Never collapse an incoming multi-game combo pack into a standalone constituent single game.
+          if (!igdbLinkedMatch) continue;
+        } else {
+          if (
+            !igdbLinkedMatch &&
+            !areCanonicalTitlesSequelCompatible(rawTitle, holder.title)
+          ) {
+            continue;
+          }
         }
         if (
           broadExclusivityGuard.isEditionOwnedByAnotherGame(
@@ -24980,7 +25358,25 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
   for (const [key, group] of groupsMap) {
     if (existingGameByPlatformNorm.has(key)) continue;
     if (
-      findExistingGameByIncomingLinkerKeys(group.platform_id, group.raw_title)
+      findExistingGameByIncomingLinkerKeys(
+        group.platform_id,
+        group.raw_title,
+        null,
+        group.sampleRegion,
+        group.sampleRomName,
+      )
+    ) {
+      continue;
+    }
+    if (
+      findExistingGameByCanonicalHolders(
+        group.platform_id,
+        group.sliceCanonicalIds,
+        group.raw_title,
+        null,
+        group.sampleRegion,
+        group.sampleRomName,
+      )
     ) {
       continue;
     }
@@ -25116,6 +25512,8 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
           group.platform_id,
           group.raw_title,
           igdbMeta,
+          group.sampleRegion,
+          group.sampleRomName,
         );
       if (
         fallbackCand &&
@@ -25157,6 +25555,8 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
           siblingPlatformId,
           group.raw_title,
           igdbMeta,
+          group.sampleRegion,
+          group.sampleRomName,
         ) ||
         (igdbMeta?.igdb_id
           ? existingGameByPlatformIgdb.get(
@@ -25180,6 +25580,8 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
         canonicalRels.map((cr) => cr.id),
         group.raw_title,
         igdbMeta,
+        group.sampleRegion,
+        group.sampleRomName,
       );
     }
     if (
@@ -25920,6 +26322,8 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
           group.platform_id,
           displayTitle,
           igdbMeta,
+          group.sampleRegion,
+          group.sampleRomName,
         );
       if (
         displayCand &&
@@ -26579,6 +26983,7 @@ export async function syncWorkerAmiiboCatalog(
   const maxWritesPerRun = options.maxWritesPerRun ?? 6000;
   const response = await fetch('https://amiiboapi.org/api/amiibo/?showusage', {
     headers: { 'User-Agent': 'CollectionTracker/1.0' },
+    signal: AbortSignal.timeout(20000),
   });
   if (!response.ok) {
     throw new Error(`AmiiboAPI failed: ${response.status}`);
@@ -27074,6 +27479,7 @@ export async function syncWorkerAmiiboCatalog(
 
   if (addedCount > 0 || updatedCount > 0) {
     await invalidateToysCatalogChunk(env);
+    await markCatalogChunksDirty(env);
   }
   if (addedCount > 0 || updatedCount > 0 || compatWritesUsed > 0) {
     await markDbDirty(env);

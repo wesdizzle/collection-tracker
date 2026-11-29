@@ -2022,5 +2022,94 @@ describe('Canonical Releases & Physical Verification Engine', () => {
       expect(isCanonicalNoiseTitle('MotorStorm: Platinum', 32)).toBe(true);
       expect(isCanonicalNoiseTitle('MotorStorm', 32, 'Platinum')).toBe(true);
     });
+
+    it('blocks unlinked duplicate stubs, version_parent editions, and unrelated dual-compilations while preserving curated/superset sub-collections', () => {
+      const existingCanon = {
+        id: 5001,
+        platform_id: 34,
+        raw_title: 'Mega Man Legacy Collection 2 (USA)',
+        rom_name: 'Mega Man Legacy Collection 2 (USA).iso',
+        variants: null,
+      };
+      const primaryComp = {
+        stable_id: 901,
+        platform_id: 34,
+        title: 'Mega Man Legacy Collection 2',
+        igdb_id: 21126,
+        bundle_parent_id: null,
+        metadata_json: '{"game_type":3}',
+      };
+      const supersetComp = {
+        stable_id: 902,
+        platform_id: 34,
+        title: 'Mega Man Legacy Collection 1 + 2',
+        igdb_id: 57036,
+        bundle_parent_id: null,
+        metadata_json: '{"game_type":3}',
+      };
+      const unlinkedDupStub = {
+        stable_id: 903,
+        platform_id: 34,
+        title: 'Rockman Classics Collection 2',
+        igdb_id: null,
+        bundle_parent_id: null,
+        metadata_json: null,
+      };
+      const unrelatedDualComp = {
+        stable_id: 904,
+        platform_id: 34,
+        title: 'Capcom Arcade Collection',
+        igdb_id: 99999,
+        bundle_parent_id: null,
+        metadata_json: '{"game_type":3}',
+      };
+
+      const guard = new CanonicalLinkingExclusivityGuard([
+        primaryComp,
+        supersetComp,
+        unlinkedDupStub,
+        unrelatedDualComp,
+      ]);
+      guard.recordExistingLink(primaryComp, existingCanon);
+
+      // Unlinked null-IGDB stub cannot claim a canonical already held on the same platform
+      expect(guard.canClaim(unlinkedDupStub, existingCanon)).toBe(false);
+      // Explicit multi-collection superset ("1 + 2") can still share sub-collection disc ("2")
+      expect(guard.canClaim(supersetComp, existingCanon)).toBe(true);
+      // Unrelated distinct-IGDB compilation cannot share another compilation's canonical
+      expect(guard.canClaim(unrelatedDualComp, existingCanon)).toBe(false);
+
+      // version_parent edition (e.g., Digital Expanded Edition) cannot share parent compilation's canonical
+      const atariCanon = {
+        id: 5002,
+        platform_id: 35,
+        raw_title: 'Atari 50: The Anniversary Celebration Expanded Edition',
+        rom_name: null,
+        variants: 'Expanded Edition',
+      };
+      const atariComp = {
+        stable_id: 905,
+        platform_id: 35,
+        title: 'Atari 50: The Anniversary Celebration',
+        igdb_id: 262835,
+        bundle_parent_id: null,
+        metadata_json: '{"game_type":3}',
+      };
+      const atariExpanded = {
+        stable_id: 906,
+        platform_id: 35,
+        title: 'Atari 50: The Anniversary Celebration - Expanded Edition',
+        igdb_id: 300001,
+        version_parent_igdb_id: 262835,
+        bundle_parent_id: null,
+        metadata_json: '{"game_type":8,"igdb_version_parent_id":262835}',
+      };
+      const editionGuard = new CanonicalLinkingExclusivityGuard([
+        atariComp,
+        atariExpanded,
+      ]);
+      editionGuard.recordExistingLink(atariComp, atariCanon);
+      expect(editionGuard.canClaim(atariExpanded, atariCanon)).toBe(false);
+    });
   });
 });

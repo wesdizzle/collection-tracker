@@ -10866,6 +10866,12 @@ describe('Worker API Logic', () => {
         .spyOn(globalThis, 'fetch')
         .mockImplementation(async (input) => {
           const urlStr = String(input);
+          if (urlStr.includes('id.twitch.tv/oauth2/token')) {
+            return Response.json({ access_token: 'tok', expires_in: 3600 });
+          }
+          if (urlStr.includes('api.igdb.com')) {
+            return Response.json([]);
+          }
           if (urlStr.includes('gid=764784245')) {
             return new Response(
               [
@@ -15984,6 +15990,164 @@ describe('Worker API Logic', () => {
           items: Record<string, unknown>;
         };
         expect(Object.keys(after.items)).toEqual(['game:fresh']);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('syncWorkerBroadCatalogPopulation resolves localized/constituent compilation releases onto existing compilation containers and enforces Australia alternative-name scoping', async () => {
+      db.exec(`
+        INSERT OR IGNORE INTO platforms (id, name, display_name) VALUES
+          (15, 'snes', 'Super Nintendo Entertainment System'),
+          (17, 'gb', 'Game Boy'),
+          (29, 'ps1', 'PlayStation'),
+          (34, 'ps4', 'PlayStation 4');
+        UPDATE platforms SET igdb_id = 19 WHERE id = 15;
+        UPDATE platforms SET igdb_id = 33 WHERE id = 17;
+        UPDATE platforms SET igdb_id = 7 WHERE id = 29;
+        UPDATE platforms SET igdb_id = 48 WHERE id = 34;
+
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id, metadata_json) VALUES
+          (9901, '9901', 'Super Mario Collection', 15, 1091, '{"game_type":3,"game_localizations":[{"region":7,"name":"Chaoji Maliou 2"}],"constituent_games":["Super Mario Bros.","Super Mario Bros. 2"]}'),
+          (9902, '9902', 'Final Fantasy Anthology', 29, 398, '{"game_type":3,"constituent_games":["Final Fantasy V","Final Fantasy VI"]}'),
+          (9903, '9903', 'SEGA Genesis Classics', 34, 95092, '{"game_type":3,"game_localizations":[{"region":4,"name":"SEGA Mega Drive Classics"}]}'),
+          (9904, '9904', 'Game & Watch Gallery', 17, 173, '{"game_type":0,"alternative_names":[{"id":1,"name":"Game Boy Gallery 2","comment":"Australian title"}]}'),
+          (9905, '9905', 'Game & Watch Gallery 2', 17, 67418, '{"game_type":0,"alternative_names":[{"id":2,"name":"Game Boy Gallery 2","comment":"Japanese title"}]}');
+
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, source) VALUES
+          (20001, 15, 'Chaoji Maliou 2', '${normalizeTitleForMatching('Chaoji Maliou 2')}', 'Asia', 'Chaoji Maliou 2 (China).sfc', 'CC110001', 'dat'),
+          (20002, 29, 'Final Fantasy Anthology - Final Fantasy V', '${normalizeTitleForMatching('Final Fantasy Anthology - Final Fantasy V')}', 'USA', 'Final Fantasy Anthology - Final Fantasy V (USA).bin', 'FF550001', 'dat'),
+          (20003, 34, 'SEGA Mega Drive Classics', '${normalizeTitleForMatching('SEGA Mega Drive Classics')}', 'Europe', 'SEGA Mega Drive Classics (Europe).iso', 'MD880001', 'dat'),
+          (20004, 17, 'Game Boy Gallery 2', '${normalizeTitleForMatching('Game Boy Gallery 2')}', 'Japan', 'Game Boy Gallery 2 (Japan).gb', 'GB220001', 'dat');
+
+        INSERT OR REPLACE INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '20000');
+      `);
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => Response.json([]));
+      try {
+        const res = await syncWorkerBroadCatalogPopulation(mockEnv);
+        expect(res.skipped).toBe(false);
+        expect(
+          db
+            .prepare(
+              'SELECT stable_id, title, platform_id FROM games WHERE stable_id > 9905',
+            )
+            .all(),
+        ).toEqual([]);
+        const linked = db
+          .prepare(
+            'SELECT canonical_release_id, game_id FROM game_releases WHERE canonical_release_id BETWEEN 20001 AND 20004 ORDER BY canonical_release_id',
+          )
+          .all() as Array<{ canonical_release_id: number; game_id: number }>;
+        expect(linked).toEqual([
+          { canonical_release_id: 20001, game_id: 9901 },
+          { canonical_release_id: 20002, game_id: 9902 },
+          { canonical_release_id: 20003, game_id: 9903 },
+          { canonical_release_id: 20004, game_id: 9905 },
+        ]);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('syncWorkerDats pins worker_dat_retro_cursor when target 0 fetch fails instead of skipping ahead', async () => {
+      db.exec(`
+        DELETE FROM sync_state WHERE key LIKE 'dat_sync_meta:%' OR key = 'worker_dat_retro_cursor';
+        INSERT INTO sync_state (key, value) VALUES ('worker_dat_retro_cursor', '0');
+      `);
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(
+          async (input: string | URL | Request, init?: RequestInit) => {
+            const urlStr =
+              typeof input === 'string'
+                ? input
+                : input instanceof URL
+                  ? input.toString()
+                  : input.url;
+            const method = (init?.method || 'GET').toUpperCase();
+            if (urlStr.toLowerCase().includes('redump.info/datfile/3do')) {
+              return method === 'HEAD'
+                ? new Response(null, { status: 200 })
+                : new Response('upstream failure', { status: 500 });
+            }
+            if (urlStr.includes('redump.info/datfile/')) {
+              return method === 'HEAD'
+                ? new Response(null, { status: 200 })
+                : new Response(
+                    '<?xml version="1.0"?><datafile><header><name>Other</name></header></datafile>',
+                    { status: 200 },
+                  );
+            }
+            return new Response('', { status: 404 });
+          },
+        );
+      try {
+        const res = await syncWorkerDats(mockEnv, {
+          mode: 'retro',
+          maxWriteBudget: 5000,
+        });
+        expect(res.retroCursor).toBe(0);
+        const cursorRow = db
+          .prepare(
+            `SELECT value FROM sync_state WHERE key = 'worker_dat_retro_cursor'`,
+          )
+          .get() as { value: string };
+        expect(cursorRow.value).toBe('0');
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('syncWorkerUnmatchedIgdbRetry holds tracked cursor and cooldown on transient IGDB 500 errors', async () => {
+      db.exec(`
+        INSERT OR IGNORE INTO platforms (id, name, display_name) VALUES
+          (19, 'gba', 'Game Boy Advance');
+        UPDATE platforms SET igdb_id = 24 WHERE id = 19;
+        DELETE FROM sync_state WHERE key LIKE 'igdb_retry_%';
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id) VALUES
+          (9910, '9910', 'Transient Unmatched Retry Game', 19, NULL);
+        INSERT INTO game_releases (id, game_id, region) VALUES
+          ('9910-1', 9910, 'USA');
+        INSERT INTO user_game_releases (user_id, release_id, ownership_status) VALUES
+          (1, '9910-1', 2);
+      `);
+      const igdbEnv = {
+        ...mockEnv,
+        TWITCH_CLIENT_ID: mockEnv.TWITCH_CLIENT_ID || 'test-client-id',
+        TWITCH_CLIENT_SECRET:
+          mockEnv.TWITCH_CLIENT_SECRET || 'test-client-secret',
+      };
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input: string | URL | Request) => {
+          const urlStr =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.toString()
+                : input.url;
+          if (urlStr.includes('id.twitch.tv/oauth2/token')) {
+            return Response.json({ access_token: 'tok', expires_in: 3600 });
+          }
+          if (urlStr.includes('api.igdb.com')) {
+            return new Response('upstream error', { status: 500 });
+          }
+          return Response.json([]);
+        });
+
+      try {
+        await syncWorkerUnmatchedIgdbRetry(igdbEnv, { batchSize: 5 });
+        const persistedKeys = db
+          .prepare(
+            `SELECT key FROM sync_state WHERE key IN ('igdb_retry_tracked_cursor', 'igdb_retry_tracked_cooldown_until', 'igdb_retry_catalog_cursor')`,
+          )
+          .all();
+        expect(persistedKeys).toEqual([]);
       } finally {
         fetchSpy.mockRestore();
       }

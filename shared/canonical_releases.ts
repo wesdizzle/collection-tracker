@@ -11,6 +11,7 @@
 import {
   areCanonicalTitlesSequelCompatible,
   generateEditionSplitCandidates,
+  hasMetadataConstituentGames,
   isStructuralCompilationOrBundle,
   normalizeTitleForMatching,
   parseComboCartConstituentTitles,
@@ -1655,6 +1656,10 @@ export class CanonicalLinkingExclusivityGuard {
   private readonly parentPlatformMap?: Map<number, number>;
   private readonly usedCanonicalIdsByGame = new Map<number, Set<number>>();
   private readonly exclusiveOwnerByCanonicalId = new Map<number, number>();
+  private readonly allHoldersByCanonicalId = new Map<
+    number,
+    LinkingGameDescriptor[]
+  >();
 
   constructor(
     games: LinkingGameDescriptor[],
@@ -1908,6 +1913,14 @@ export class CanonicalLinkingExclusivityGuard {
       this.usedCanonicalIdsByGame.set(game.stable_id, gameSet);
     }
     gameSet.add(cid);
+    const holders = this.allHoldersByCanonicalId.get(cid);
+    if (holders) {
+      if (!holders.some((x) => x.stable_id === game.stable_id)) {
+        holders.push(game);
+      }
+    } else {
+      this.allHoldersByCanonicalId.set(cid, [game]);
+    }
     if (
       !this.isSharedDiscExempt(game, canonical) &&
       !this.exclusiveOwnerByCanonicalId.has(cid)
@@ -1916,13 +1929,67 @@ export class CanonicalLinkingExclusivityGuard {
     }
   }
 
+  private hasCuratedSharedDiscAllowance(
+    canonical: LinkingCanonicalDescriptor,
+    game: LinkingGameDescriptor,
+    holder: LinkingGameDescriptor,
+  ): boolean {
+    if (
+      game.bundle_parent_id != null &&
+      (game.bundle_parent_id === holder.stable_id ||
+        holder.bundle_parent_id === game.stable_id)
+    ) {
+      return true;
+    }
+    if (canonical.packin_host_normalized_title) return true;
+    const romName = canonical.rom_name || '';
+    if (romName) {
+      // Safe regex boundary: identifies explicit `(Demo)`, `(Beta)`, `(Proto)` pack-in disc tags in DAT ROM names.
+      if (/\((?:Demo|Beta|Proto)\)/i.test(romName)) return true;
+      if (findRetailPackInDisc(romName) !== null) return true;
+      // Safe regex boundary: strips ROM extension before `BOX_SET_ROM_GROUPING_MAP` lookup.
+      const baseNoExt = romName
+        .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
+        .trim()
+        .toLowerCase();
+      if (BOX_SET_ROM_GROUPING_MAP[baseNoExt] !== undefined) return true;
+    }
+    const gNorm = normalizeTitleForMatching(game.title);
+    const hNorm = normalizeTitleForMatching(holder.title);
+    return SUPERSEDED_RELEASE_PAIRS.some(
+      (pair) =>
+        pair.platformId === game.platform_id &&
+        ((pair.originalNormalizedTitle === gNorm &&
+          pair.supersetNormalizedTitle === hNorm) ||
+          (pair.originalNormalizedTitle === hNorm &&
+            pair.supersetNormalizedTitle === gNorm)),
+    );
+  }
+
   canClaim(
     game: LinkingGameDescriptor,
     canonical: LinkingCanonicalDescriptor,
   ): boolean {
     const cid = canonical.id;
+    const effectiveTitle = this.getEffectiveCanonicalTitle(canonical);
+    const isExemptContainer = this.isCompilationContainerGame(game);
     if (cid != null && cid > 0) {
       if (this.usedCanonicalIdsByGame.get(game.stable_id)?.has(cid)) {
+        return false;
+      }
+      const existingHolders = (
+        this.allHoldersByCanonicalId.get(cid) || []
+      ).filter((h) => h.stable_id !== game.stable_id);
+      if (
+        !isExemptContainer &&
+        game.igdb_id == null &&
+        game.bundle_parent_id == null &&
+        !hasMetadataConstituentGames(game.metadata_json) &&
+        existingHolders.some(
+          (h) =>
+            h.platform_id === game.platform_id && h.bundle_parent_id == null,
+        )
+      ) {
         return false;
       }
       if (!this.isSharedDiscExempt(game, canonical)) {
@@ -1930,10 +1997,75 @@ export class CanonicalLinkingExclusivityGuard {
         if (owner !== undefined && owner !== game.stable_id) {
           return false;
         }
+        // Prevent a version_parent edition (e.g. Digital Expanded Edition) from sharing a
+        // compilation's own canonical release on the same platform.
+        if (
+          game.version_parent_igdb_id != null &&
+          existingHolders.some(
+            (h) =>
+              h.platform_id === game.platform_id &&
+              h.bundle_parent_id == null &&
+              this.isCompilationContainerGame(h) &&
+              h.igdb_id != null &&
+              h.igdb_id === game.version_parent_igdb_id,
+          )
+        ) {
+          return false;
+        }
+      } else if (isExemptContainer && existingHolders.length > 0) {
+        for (const holder of existingHolders) {
+          if (holder.platform_id !== game.platform_id) continue;
+          if (!this.isCompilationContainerGame(holder)) continue;
+          if (this.hasCuratedSharedDiscAllowance(canonical, game, holder)) {
+            continue;
+          }
+          if (game.igdb_id == null && holder.igdb_id != null) {
+            return false;
+          }
+          const gameSeqCompatWithEffective = areCanonicalTitlesSequelCompatible(
+            game.title,
+            effectiveTitle,
+          );
+          const gameNorm = normalizeTitleForMatching(game.title);
+          const holderNorm = normalizeTitleForMatching(holder.title);
+          const effNorm = normalizeTitleForMatching(
+            cleanTitleWithoutParentheticals(effectiveTitle) || effectiveTitle,
+          );
+          const stripSupersetTokens = (title: string): string =>
+            normalizeTitleForMatching(
+              title
+                // Safe regex boundary: strips explicit multi-collection suffixes/ranges to compare shared sub-collection stems cleanly.
+                .replace(
+                  /\b(?:saga|trilogy|anthology|complete(?:\s+collections?)?|collections?|\d+\s*(?:\+|&)\s*\d+)\b|\s+(?:\d+|ii|iii)$/gi,
+                  ' ',
+                ),
+            );
+          const gameStem = stripSupersetTokens(game.title);
+          const holderStem = stripSupersetTokens(holder.title);
+          const isExplicitSupersetSubCollection =
+            gameNorm !== holderNorm &&
+            Boolean(effNorm) &&
+            Boolean(gameStem) &&
+            gameStem === holderStem &&
+            (effNorm === gameNorm || effNorm === holderNorm) &&
+            // Safe regex boundary: permits recognized multi-collection box sets (`Saga`, `Trilogy`, `Anthology`, `1+2`, `1 & 2`) to share sub-collection discs.
+            /\b(?:saga|trilogy|anthology|complete(?:\s+collections?)?)\b|\b\d+\s*(?:\+|&)\s*\d+\b/i.test(
+              `${game.title} ${holder.title}`,
+            );
+          if (!gameSeqCompatWithEffective && !isExplicitSupersetSubCollection) {
+            return false;
+          }
+          if (
+            game.igdb_id != null &&
+            holder.igdb_id != null &&
+            game.igdb_id !== holder.igdb_id &&
+            !isExplicitSupersetSubCollection
+          ) {
+            return false;
+          }
+        }
       }
     }
-    const effectiveTitle = this.getEffectiveCanonicalTitle(canonical);
-    const isExemptContainer = this.isCompilationContainerGame(game);
     if (
       !isExemptContainer &&
       this.isEditionOwnedByAnotherGame(

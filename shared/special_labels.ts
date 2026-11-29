@@ -2240,14 +2240,20 @@ export interface HostEmulatorExtractRule {
   pattern: RegExp;
   /** Platform IDs where this parenthetical refers to a native release rather than a retro port extract */
   nativePlatformIds?: number[];
+  /** When true, restrict this parenthetical extract filter to non-optical cartridge/FDS/64DD DATs */
+  cartridgeOnly?: boolean;
   rationale: string;
 }
+
+const OPTICAL_PLATFORM_IDS_FOR_EXTRACT_CHECK = new Set<number>([
+  1, 10, 20, 22, 24, 28, 29, 30, 31, 32, 34, 35, 39, 42, 43, 46, 47, 48, 49, 50,
+]);
 
 /**
  * Curated host-game emulation extract parenthetical tags in No-Intro DATs that do not
  * contain self-describing compilation nouns ("Collection", "Anthology", "All-Stars", etc.).
  */
-// Safe regex boundary: curated DAT host-game parenthetical extract tags (Animal Crossing NES extracts, Zelda GC bonus disc, Polymega, etc.).
+// Safe regex boundary: curated DAT host-game and digital/plug-and-play parenthetical extract tags (Animal Crossing NES extracts, Zelda GC bonus disc, Konami Collector's Series, Steam/GOG/Mini/Plug-and-Play dumps).
 export const RETAIL_HOST_EMULATOR_EXTRACT_RULES: HostEmulatorExtractRule[] = [
   {
     pattern: /\b(?:animal\s+crossing|animal\s+forest)\b/i,
@@ -2276,13 +2282,40 @@ export const RETAIL_HOST_EMULATOR_EXTRACT_RULES: HostEmulatorExtractRule[] = [
     pattern: /\bpolymega\b/i,
     rationale: 'Modern Polymega optical reissue disc.',
   },
+  {
+    pattern: /\bstar\s+fox\s*-\s*assault\b/i,
+    nativePlatformIds: [20],
+    cartridgeOnly: true,
+    rationale:
+      'NES/Famicom unlockable ROMs extracted from Star Fox: Assault (GameCube).',
+  },
+  {
+    pattern: /\bnhl\s+06\b/i,
+    nativePlatformIds: [20, 30, 47],
+    cartridgeOnly: true,
+    rationale:
+      "Unlockable Genesis NHL '94 ROM extracted from NHL 06 (PS2/Xbox/GC).",
+  },
+  {
+    pattern:
+      /\b(?:steam|gog|project\s+egg|pc\s+engine\s+mini|sega\s+ages|sega\s+3d\s+(?:classics|fukkoku\s+akaibusu)|sega\s+classic\s+collection|sega\s+game\s+toshokan|game\s+no\s+kanzume(?:\s+otokuyou|\s+vol\.?\s*\d+)?|sonic\s+compilation|konami\s+collector'?s\s+series|toaplan\s+arcade\s+garage|darius\s+cozmic\s+revelation|qubyte\s+classics|disney\s+classic\s+games|intellivision\s+lives!?|40th\s+anniversary|rockman\s+123|retro-bit\s+generations|mega\s+drive\s+4|super\s+mega\s+drive\s+3|mega\s+drive\s+playtv|master\s+system\s+evolution|sega\s+gopher|sega\s+reactor|radica|capcom\s+town|cowabunga\s+collection|early\s+days\s+collection)\b/i,
+    cartridgeOnly: true,
+    rationale:
+      'Cartridge/diskette ROMs extracted from digital PC storefronts, plug-and-play consoles, dial-up services, or modern multi-game compilations.',
+  },
 ];
 
 export function isRetailHostEmulatorExtractTag(
   parenInner: string,
   platformId?: number,
 ): boolean {
+  const isOptical =
+    platformId !== undefined &&
+    OPTICAL_PLATFORM_IDS_FOR_EXTRACT_CHECK.has(platformId);
   for (const rule of RETAIL_HOST_EMULATOR_EXTRACT_RULES) {
+    if (rule.cartridgeOnly && isOptical) {
+      continue;
+    }
     if (
       platformId !== undefined &&
       rule.nativePlatformIds?.includes(platformId)

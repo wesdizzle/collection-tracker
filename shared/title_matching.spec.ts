@@ -1058,6 +1058,56 @@ describe('Title Matching Strategies', () => {
         ),
       ).toBe(true);
     });
+
+    it('enforces Australian and North American regional comment guards', () => {
+      const altAustralian = [
+        { comment: 'Australian title', name: 'Game Boy Gallery 2' },
+      ];
+      expect(
+        gameMatchesReleaseWithAlternatives(
+          'Game & Watch Gallery',
+          'Game Boy Gallery 2',
+          'Game Boy Gallery 2 (Japan).gb',
+          17,
+          altAustralian,
+          'Japan',
+        ),
+      ).toBe(false);
+      expect(
+        gameMatchesReleaseWithAlternatives(
+          'Game & Watch Gallery',
+          'Game Boy Gallery 2',
+          'Game Boy Gallery 2 (Australia).gb',
+          17,
+          altAustralian,
+          'Australia',
+        ),
+      ).toBe(true);
+
+      const altNorthAmerica = [
+        { comment: 'North American title', name: 'Final Fantasy II' },
+      ];
+      expect(
+        gameMatchesReleaseWithAlternatives(
+          'Final Fantasy IV',
+          'Final Fantasy II',
+          'Final Fantasy II (Europe).sfc',
+          15,
+          altNorthAmerica,
+          'Europe',
+        ),
+      ).toBe(false);
+      expect(
+        gameMatchesReleaseWithAlternatives(
+          'Final Fantasy IV',
+          'Final Fantasy II',
+          'Final Fantasy II (USA).sfc',
+          15,
+          altNorthAmerica,
+          'USA',
+        ),
+      ).toBe(true);
+    });
   });
 
   describe('isStructuralCompilationOrBundle & metadata helpers', () => {
