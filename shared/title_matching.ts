@@ -1162,16 +1162,16 @@ const NON_ENGLISH_EDITION_RE =
   /\b(?:goldene|silberne|kristall|rote|blaue|gelbe|smaragd|rubin|saphir|feuerrote|blattgr(?:u|ü)ne|speciale|edici[oó]n|edizione|ausgabe|auflage)\b/i;
 
 const GENERIC_SPACE_EDITION_BASE_TAIL_GUARD_RE =
-  /\b(?:the|a|an|of|for|in|on|at|to|by|with|from|and|or)$/i;
+  /(?:[&+/\\:,;\-–—]|\b(?:\d+(?:st|nd|rd|th)|the|a|an|of|for|in|on|at|to|by|with|from|and|or))$/i;
 
 const PLATFORM_EDITION_ONLY_RE =
   /^(?:Nintendo\s+Switch(?:\s*2)?|Switch\s*2|Xbox\s*One)\s+Editions?$/i;
 
 const TEMPORAL_OR_PLATFORM_SPACE_EDITION_RE =
-  /^(.{2,}?)\s+((?:Year|Day|Season)\s+(?:\d+|Zero|One|Two|Three)\s+Editions?|(?:Nintendo\s+)?Switch(?:\s*2)?\s+Editions?|Xbox\s+One\s+Editions?)$/i;
+  /^(.{2,}?)\s+((?:Year|Day|Season)\s+(?:\d+|Zero|One|Two|Three|Four|Five)\s+Editions?|(?:\d+(?:st|nd|rd|th)|First|Second|Third|Fifth|Tenth|Twentieth|Twenty-Fifth|Thirtieth|Silver|Golden)\s+Anniversary\s+Editions?|(?:Nintendo\s+)?Switch(?:\s*2)?\s+Editions?|Xbox\s+One\s+Editions?)$/i;
 
 const GRAMMATICAL_DELIMITED_EDITION_SUFFIX_RE =
-  /^(?:(?:\S+\s+){1,2}Editions?|Game\s+of\s+the\s+Year(?:\s+Edition)?|(?:Nintendo\s+)?Switch(?:\s*2)?\s+Editions?|Xbox\s+One\s+Editions?|(?:Year|Day|Season)\s+(?:\d+|Zero|One|Two|Three)\s+Editions?|(?:The\s+)?(?:Director'?s?|Extended|Final)\s+Cut|(?:HD\s+)?Remaster(?:ed)?|Remake|GOTY|(?:\S+\s+){0,2}Exclusive(?:\s+Edition)?|(?:Premium|Collector'?s?|Treasure)\s+Box|(?:Ultra\s+)?Deluxe|Trilogy\s+Pack|Complete|Ultimate|Definitive|HD|SE)$/i;
+  /^(?:(?:\S+\s+){1,2}Editions?|(?:\S+\s+){1,4}&\s*\S+\s+Editions?|Game\s+of\s+the\s+Year(?:\s+Edition)?|(?:Complete|GOTY|Game\s+of\s+the\s+Year|Deluxe|Ultimate|Definitive)(?:\s*[/&]\s*(?:Complete|GOTY|Game\s+of\s+the\s+Year|Deluxe|Ultimate|Definitive))+(?:\s+Editions?)?|(?:Nintendo\s+)?Switch(?:\s*2)?\s+Editions?|Xbox\s+One\s+Editions?|(?:Year|Day|Season)\s+(?:\d+|Zero|One|Two|Three|Four|Five)\s+Editions?|(?:The\s+)?(?:Director'?s?|Extended|Final)\s+Cut|(?:HD\s+)?Remaster(?:ed)?|Remake|GOTY|(?:\S+\s+){0,2}Exclusive(?:\s+Edition)?|(?:Premium|Collector'?s?|Treasure)\s+Box|(?:Ultra\s+)?Deluxe|Trilogy\s+Pack|Complete|Ultimate|Definitive|HD|SE)$/i;
 
 /**
  * Generates ordered, deduplicated right-to-left grammatical edition split candidates
@@ -1258,6 +1258,9 @@ export function generateEditionSplitCandidates(
       .trim();
     if (basePart.length < 2 || !suffixPart) continue;
     if (
+      !/^(?:Game\s+\d+|Part\s+\d+|Episode\s+\d+|Vol(?:ume|\.)?\s+\d+)/i.test(
+        suffixPart,
+      ) &&
       GRAMMATICAL_DELIMITED_EDITION_SUFFIX_RE.test(suffixPart) &&
       !GENERIC_SPACE_EDITION_BASE_TAIL_GUARD_RE.test(basePart)
     ) {
@@ -1397,6 +1400,9 @@ export function stripEditionSuffix(
       if (c.kind === 'plus') return false;
       if (c.kind === 'space') {
         if (TEMPORAL_OR_PLATFORM_SPACE_EDITION_RE.test(out)) return true;
+        if (/(?::|\s[-–—]\s)/.test(c.base) && /\bEditions?\s*$/i.test(out)) {
+          return false;
+        }
         if (
           options.allowGenericSingleWord &&
           /^\S+\s+Editions?$/i.test(c.suffix)
@@ -1867,6 +1873,7 @@ export function buildDetailedIgdbMatchVariants(
     }
     const singleSplit = splitTitleEditionSuffix(half, {
       allowGenericSingleWord: true,
+      allowDelimitedSpacePeel: true,
     });
     if (singleSplit && !singleSplit.suffix.startsWith('+')) {
       add(singleSplit.base, hasTilde);
@@ -1880,6 +1887,7 @@ export function buildDetailedIgdbMatchVariants(
       add(base, hasTilde);
       const baseSingleSplit = splitTitleEditionSuffix(base, {
         allowGenericSingleWord: true,
+        allowDelimitedSpacePeel: true,
       });
       if (baseSingleSplit && !baseSingleSplit.suffix.startsWith('+')) {
         add(baseSingleSplit.base, hasTilde);
@@ -1916,6 +1924,7 @@ function splitTitleEditionSuffix(
   title: string,
   options: {
     allowGenericSingleWord?: boolean;
+    allowDelimitedSpacePeel?: boolean;
     hasEntity?: (candidateTitle: string) => boolean;
   } = {},
 ): { base: string; suffix: string } | null {
@@ -1932,6 +1941,13 @@ function splitTitleEditionSuffix(
     if (cand.kind === 'space') {
       if (TEMPORAL_OR_PLATFORM_SPACE_EDITION_RE.test(trimmed)) {
         return { base: cand.base, suffix: cand.suffix };
+      }
+      if (
+        !options.allowDelimitedSpacePeel &&
+        /(?::|\s[-–—]\s)/.test(cand.base) &&
+        /\bEditions?\s*$/i.test(trimmed)
+      ) {
+        continue;
       }
       if (
         options.allowGenericSingleWord &&

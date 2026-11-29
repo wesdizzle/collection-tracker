@@ -14952,5 +14952,325 @@ describe('Worker API Logic', () => {
         is_verified_physical: 1,
       });
     });
+
+    it('syncWorkerDats supports No-Intro Libretro fallback, isPlatformMatch rejection, MAME Neo Geo AES, and 3-target retro rotation', async () => {
+      db.exec(`
+        INSERT OR IGNORE INTO platforms (id, name, display_name) VALUES
+          (19, 'gba', 'Game Boy Advance'),
+          (9, 'neogeo', 'SNK Neo Geo AES');
+        INSERT INTO games (stable_id, id, title, platform_id) VALUES
+          (9710, '9710', 'Metroid Fusion', 19),
+          (9711, '9711', 'Metal Slug', 9);
+        INSERT INTO game_releases (id, game_id, region) VALUES
+          ('gba-rel-1', 9710, 'USA'),
+          ('aes-rel-1', 9711, 'USA, Japan');
+      `);
+
+      const gbaDat = `clrmamepro (
+  name "Nintendo - Game Boy Advance"
+  description "Nintendo - Game Boy Advance"
+)
+
+game (
+  name "Metroid Fusion (USA)"
+  description "Metroid Fusion (USA)"
+  rom ( name "Metroid Fusion (USA).gba" size 8388608 crc d50041da )
+)`;
+      const gbcWrongHeaderDat = `<?xml version="1.0"?>
+<datafile>
+  <header><name>Nintendo - Game Boy Color</name></header>
+  <game name="Tetris DX (USA)">
+    <description>Tetris DX (USA)</description>
+    <rom name="Tetris DX (USA).gbc" size="1048576" crc="11223344"/>
+  </game>
+</datafile>`;
+      const mameNeoGeoXml = `<?xml version="1.0"?>
+<softwarelist name="neogeo">
+  <software name="mslug">
+    <description>Metal Slug - Super Vehicle-001 (NGM-2010 ~ NGH-2010)</description>
+    <publisher>SNK</publisher>
+    <sharedfeat name="release" value="MVS,AES" />
+  </software>
+</softwarelist>`;
+
+      let serveWrongHeader = false;
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const url = String(input);
+          if (url.includes('spludlow.co.uk')) {
+            return new Response('Service Unavailable', { status: 503 });
+          }
+          if (
+            url.includes('libretro-database') &&
+            url.includes('Game%20Boy%20Advance')
+          ) {
+            if (init?.method === 'HEAD') {
+              return new Response(null, {
+                status: 200,
+                headers: { ETag: '"libretro-gba-v1"' },
+              });
+            }
+            return new Response(serveWrongHeader ? gbcWrongHeaderDat : gbaDat, {
+              status: 200,
+              headers: { ETag: '"libretro-gba-v1"' },
+            });
+          }
+          if (url.includes('hash/neogeo.xml')) {
+            if (init?.method === 'HEAD') {
+              return new Response(null, {
+                status: 200,
+                headers: { ETag: '"mame-aes-v1"' },
+              });
+            }
+            return new Response(mameNeoGeoXml, {
+              status: 200,
+              headers: { ETag: '"mame-aes-v1"' },
+            });
+          }
+          return new Response('Not Found', { status: 404 });
+        });
+
+      try {
+        const gbaRes1 = await syncWorkerDats(mockEnv, {
+          targetSlugs: ['nointro-game-boy-advance'],
+        });
+        expect(gbaRes1.targetsUpdated).toBe(1);
+        expect(gbaRes1.addedCanonical).toBe(1);
+        expect(gbaRes1.linkedReleases).toBe(1);
+
+        const gbaLinked = db
+          .prepare(
+            `SELECT verified_source, rom_crc FROM game_releases WHERE id = 'gba-rel-1'`,
+          )
+          .get() as { verified_source: string | null; rom_crc: string | null };
+        expect(gbaLinked).toEqual({
+          verified_source: 'dat',
+          rom_crc: 'd50041da',
+        });
+
+        const gbaRes2 = await syncWorkerDats(mockEnv, {
+          targetSlugs: ['nointro-game-boy-advance'],
+        });
+        expect(gbaRes2.targetsUpdated).toBe(0);
+        expect(gbaRes2.writesUsed).toBe(0);
+
+        serveWrongHeader = true;
+        const mismatchRes = await syncWorkerDats(mockEnv, {
+          targetSlugs: ['nointro-game-boy-advance'],
+          force: true,
+        });
+        expect(mismatchRes.results[0].status).toBe('error');
+        expect(mismatchRes.results[0].error).toContain('DAT platform mismatch');
+
+        const neoRes = await syncWorkerDats(mockEnv, {
+          targetSlugs: ['neogeo'],
+        });
+        expect(neoRes.targetsUpdated).toBe(1);
+        expect(neoRes.addedCanonical).toBe(1);
+        const aesCanon = db
+          .prepare(
+            `SELECT source, serial_code FROM canonical_releases WHERE platform_id = 9`,
+          )
+          .get() as { source: string; serial_code: string | null };
+        expect(aesCanon).toEqual({
+          source: 'mame',
+          serial_code: 'NGH-2010',
+        });
+
+        const retroRes = await syncWorkerDats(mockEnv, { mode: 'retro' });
+        expect(retroRes.targetsChecked).toBe(3);
+        expect(retroRes.retroCursor).toBe(3);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('syncWorkerNsCollectors skips nscollectors_sync_hash when capped at NSCOLLECTORS_AUTO_INGEST_CAP so remaining games ingest on next run', async () => {
+      db.exec(`
+        INSERT OR IGNORE INTO platforms (id, name, display_name) VALUES
+          (26, 'switch', 'Nintendo Switch');
+      `);
+      const rows = ['Title,Publisher,Region'];
+      for (let i = 1; i <= 22; i++) {
+        rows.push(`Cap Test Adventure ${i},IndiePub,USA`);
+      }
+      const csvBody = rows.join('\n');
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) => {
+          const url = String(input);
+          if (url.includes('gid=2004832329')) {
+            return new Response(csvBody, { status: 200 });
+          }
+          if (url.includes('docs.google.com/spreadsheets')) {
+            return new Response('', { status: 200 });
+          }
+          return new Response('[]', { status: 200 });
+        });
+
+      try {
+        const res1 = await syncWorkerNsCollectors(mockEnv);
+        expect(res1.checked).toBe(true);
+        expect(res1.hashMatch).toBe(false);
+        expect(res1.ingestedGames).toBe(20);
+        expect(res1.cappedPendingIngest).toBe(true);
+        expect(
+          db
+            .prepare(
+              `SELECT value FROM sync_state WHERE key = 'nscollectors_sync_hash'`,
+            )
+            .get(),
+        ).toBeUndefined();
+
+        const res2 = await syncWorkerNsCollectors(mockEnv);
+        expect(res2.checked).toBe(true);
+        expect(res2.hashMatch).toBe(false);
+        expect(res2.ingestedGames).toBe(2);
+        expect(res2.cappedPendingIngest).toBe(false);
+        expect(
+          db
+            .prepare(
+              `SELECT value FROM sync_state WHERE key = 'nscollectors_sync_hash'`,
+            )
+            .get(),
+        ).toBeDefined();
+
+        const res3 = await syncWorkerNsCollectors(mockEnv);
+        expect(res3.hashMatch).toBe(true);
+        expect(res3.ingestedGames).toBe(0);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('applyWorkerCanonicalHierarchyMerge atomically re-queues unlinked upgraded rows above catalog_seed_cursor while preserving linked IDs', async () => {
+      db.exec(`
+        INSERT INTO sync_state (key, value) VALUES ('catalog_seed_cursor', '5000');
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, is_verified_physical) VALUES
+          (100, 34, 'Unverified Behind Cursor Alpha', 'unverifiedbehindcursoralpha', 'USA', 'dat', 0),
+          (101, 34, 'Retail Behind Cursor Beta', 'retailbehindcursorbeta', 'USA', 'retail_catalog', 1),
+          (102, 34, 'Linked Behind Cursor Gamma', 'linkedbehindcursorgamma', 'USA', 'retail_catalog', 1),
+          (5000, 34, 'Cursor Watermark Game', 'cursorwatermarkgame', 'USA', 'dat', 1);
+        INSERT INTO games (stable_id, id, title, platform_id) VALUES
+          (9701, '9701', 'Linked Behind Cursor Gamma', 34);
+        INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source) VALUES
+          ('9701-1', 9701, 'USA', 102, 'retail_catalog');
+      `);
+
+      const existingRows = db
+        .prepare(`SELECT * FROM canonical_releases WHERE platform_id = 34`)
+        .all() as WorkerCanonicalMergeRow[];
+
+      const res = await applyWorkerCanonicalHierarchyMerge(
+        mockEnv,
+        [
+          {
+            platform_id: 34,
+            raw_title: 'Unverified Behind Cursor Alpha',
+            normalized_title: 'unverifiedbehindcursoralpha',
+            region: 'USA',
+            variants: null,
+            rom_name: 'Unverified Behind Cursor Alpha (USA).iso',
+            rom_crc: '1111aaaa',
+            serial_code: null,
+            barcode: null,
+            publisher: null,
+            source: 'dat',
+            is_verified_physical: 1,
+          },
+          {
+            platform_id: 34,
+            raw_title: 'Retail Behind Cursor Beta',
+            normalized_title: 'retailbehindcursorbeta',
+            region: 'USA',
+            variants: null,
+            rom_name: 'Retail Behind Cursor Beta (USA).iso',
+            rom_crc: '2222bbbb',
+            serial_code: null,
+            barcode: null,
+            publisher: null,
+            source: 'dat',
+            is_verified_physical: 1,
+          },
+          {
+            platform_id: 34,
+            raw_title: 'Linked Behind Cursor Gamma',
+            normalized_title: 'linkedbehindcursorgamma',
+            region: 'USA',
+            variants: null,
+            rom_name: 'Linked Behind Cursor Gamma (USA).iso',
+            rom_crc: '3333cccc',
+            serial_code: null,
+            barcode: null,
+            publisher: null,
+            source: 'dat',
+            is_verified_physical: 1,
+          },
+        ],
+        existingRows,
+        {
+          touchedPlatforms: [34],
+          maxWriteBudget: 500,
+          loadPostInsertRows: async () => [],
+        },
+      );
+
+      expect(res.requeuedCanonical).toBe(2);
+      expect(
+        db
+          .prepare(`SELECT id FROM canonical_releases WHERE id IN (100, 101)`)
+          .all(),
+      ).toEqual([]);
+
+      const alphaRow = db
+        .prepare(
+          `SELECT id, source, is_verified_physical, rom_crc FROM canonical_releases WHERE normalized_title = 'unverifiedbehindcursoralpha'`,
+        )
+        .get() as {
+        id: number;
+        source: string;
+        is_verified_physical: number;
+        rom_crc: string;
+      };
+      expect(alphaRow.id).toBeGreaterThan(5000);
+      expect(alphaRow.source).toBe('dat');
+      expect(alphaRow.is_verified_physical).toBe(1);
+      expect(alphaRow.rom_crc).toBe('1111aaaa');
+
+      const betaRow = db
+        .prepare(
+          `SELECT id, source, is_verified_physical, rom_crc FROM canonical_releases WHERE normalized_title = 'retailbehindcursorbeta'`,
+        )
+        .get() as {
+        id: number;
+        source: string;
+        is_verified_physical: number;
+        rom_crc: string;
+      };
+      expect(betaRow.id).toBeGreaterThan(5000);
+      expect(betaRow.source).toBe('dat');
+
+      const gammaRow = db
+        .prepare(
+          `SELECT id, source, rom_crc FROM canonical_releases WHERE id = 102`,
+        )
+        .get() as { id: number; source: string; rom_crc: string };
+      expect(gammaRow).toEqual({
+        id: 102,
+        source: 'dat',
+        rom_crc: '3333cccc',
+      });
+      const linkedGamma = db
+        .prepare(
+          `SELECT canonical_release_id, verified_source FROM game_releases WHERE id = '9701-1'`,
+        )
+        .get();
+      expect(linkedGamma).toEqual({
+        canonical_release_id: 102,
+        verified_source: 'dat',
+      });
+    });
   });
 });

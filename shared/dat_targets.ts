@@ -10,6 +10,7 @@ export interface RedumpPlatformTarget {
   name: string;
   slug: string;
   redumpInfoSlug: string;
+  canonicalFileName?: string;
   pattern: RegExp;
   isModernWip?: boolean;
 }
@@ -374,13 +375,9 @@ export const NO_INTRO_TARGETS: NoIntroPlatformTarget[] = [
     canonicalFileName: 'Nintendo - Virtual Boy.dat',
     pattern: /^Nintendo\s*-\s*Virtual Boy/i,
   },
-  {
-    platformId: 44,
-    name: 'Pokemon Mini',
-    remoteFileName: 'Nintendo - Pokemon Mini.dat',
-    canonicalFileName: 'Nintendo - Pokemon Mini.dat',
-    pattern: /^Nintendo\s*-\s*Pokemon Mini/i,
-  },
+  // Note: Pokemon Mini and WonderSwan / WonderSwan Color are excluded from
+  // NO_INTRO_TARGETS until they receive dedicated `platforms` IDs in schema.sql;
+  // mapping them onto platformId 44 (Tiger Game.com) pollutes Tiger Game.com.
   {
     platformId: 33,
     name: 'PlayStation Vita',
@@ -437,18 +434,49 @@ export const NO_INTRO_TARGETS: NoIntroPlatformTarget[] = [
     canonicalFileName: 'Tiger - Game.com.dat',
     pattern: /^Tiger\s*-\s*Game\.com/i,
   },
-  {
-    platformId: 44,
-    name: 'WonderSwan',
-    remoteFileName: 'Bandai - WonderSwan.dat',
-    canonicalFileName: 'Bandai - WonderSwan.dat',
-    pattern: /^Bandai\s*-\s*WonderSwan(?!\s*Color)/i,
-  },
-  {
-    platformId: 44,
-    name: 'WonderSwan Color',
-    remoteFileName: 'Bandai - WonderSwan Color.dat',
-    canonicalFileName: 'Bandai - WonderSwan Color.dat',
-    pattern: /^Bandai\s*-\s*WonderSwan Color/i,
-  },
 ];
+
+/**
+ * Generates a unique, sync-state-safe slug for a No-Intro platform target
+ * that cannot collide with Redump slugs (e.g. `pce` vs `nointro-turbografx-16-pc-engine`)
+ * or sibling sub-platform targets sharing a tracker `platformId` (`Neo Geo Pocket` vs `Color`).
+ */
+export function getNoIntroSlug(
+  target: Pick<NoIntroPlatformTarget, 'name'>,
+): string {
+  return (
+    'nointro-' +
+    target.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+  );
+}
+
+/**
+ * Returns the primary Spludlow XML mirror URL for a No-Intro target.
+ * Unofficial community DATs (such as PSVgameSD) live under `/no-intro/unofficial/`.
+ */
+export function getNoIntroSpludlowUrl(target: NoIntroPlatformTarget): string {
+  const isUnofficial = /^Unofficial\s*-\s*/i.test(target.remoteFileName);
+  const rawBaseName = (
+    isUnofficial
+      ? target.remoteFileName
+      : target.canonicalFileName || target.remoteFileName
+  ).replace(/\.(?:xml|dat)$/i, '');
+  const bucket = isUnofficial ? 'unofficial' : 'no-intro';
+  return `https://data.spludlow.co.uk/no-intro/${bucket}/${encodeURIComponent(rawBaseName)}.xml`;
+}
+
+/**
+ * Returns the secondary Libretro database CLRMamePro DAT URL for a No-Intro target,
+ * or `null` for unofficial DATs that are not mirrored under `metadat/no-intro/`.
+ */
+export function getNoIntroLibretroUrl(
+  target: NoIntroPlatformTarget,
+): string | null {
+  if (/^Unofficial\s*-\s*/i.test(target.remoteFileName)) {
+    return null;
+  }
+  return `https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/no-intro/${encodeURIComponent(target.remoteFileName)}`;
+}

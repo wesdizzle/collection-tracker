@@ -38,6 +38,7 @@ import {
   IGNORED_REDUMP_CATEGORIES,
   isIgnoredFormatRelease,
 } from './source_format.js';
+import { isRetailHostEmulatorExtractTag } from './special_labels.js';
 import {
   getRomGroupingKey,
   enrichGameDetailWithCompanionsAndVouchers,
@@ -1941,6 +1942,38 @@ describe('Canonical Releases & Physical Verification Engine', () => {
         false,
       );
       expect(isCanonicalNoiseTitle('Bloodborne', 34, 'Original')).toBe(false);
+    });
+
+    it('rejects Polymega host extracts and scopes parenthetical Collection/Anthology rejection to optical Redump platforms', () => {
+      expect(isRetailHostEmulatorExtractTag('Polymega')).toBe(true);
+      expect(
+        isIgnoredFormatRelease('SNES Classic (USA) (Polymega)', 'rom.bin', 15),
+      ).toBe(true);
+
+      // Optical Redump platforms preserve (Collection)/(Anthology) retail budget edition tags
+      expect(
+        isIgnoredFormatRelease(
+          'Armored Core 4 (Japan) (The Best Collection)',
+          'Armored Core 4 (Japan) (The Best Collection).iso',
+          31,
+        ),
+      ).toBe(false);
+
+      // Cartridge/handheld No-Intro platforms reject (Collection)/(Anthology) emulator-extract compilation tags
+      expect(
+        isIgnoredFormatRelease(
+          'Atari Collection 1 (USA) (Collection)',
+          'Atari Collection 1 (USA).gba',
+          19,
+        ),
+      ).toBe(true);
+      expect(
+        isIgnoredFormatRelease(
+          'Contra Anthology (USA) (Anthology)',
+          'Contra Anthology (USA).nes',
+          13,
+        ),
+      ).toBe(true);
     });
   });
 });

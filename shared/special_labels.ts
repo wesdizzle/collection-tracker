@@ -2261,6 +2261,10 @@ export const RETAIL_HOST_EMULATOR_EXTRACT_RULES: HostEmulatorExtractRule[] = [
     rationale:
       'Embedded showcase/bonus ROMs extracted from hardware kiosks or bonus discs.',
   },
+  {
+    pattern: /\bpolymega\b/i,
+    rationale: 'Modern Polymega optical reissue disc.',
+  },
 ];
 
 export function isRetailHostEmulatorExtractTag(

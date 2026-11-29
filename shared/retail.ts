@@ -205,6 +205,14 @@ export function resolveRetailPlatformId(
       ) {
         return 18;
       }
+      if (direct === 47 && decodedRaw) {
+        if (/\b(?:xbox\s*one|xb1)\b/i.test(decodedRaw)) {
+          return 49;
+        }
+        if (/\b(?:xbox\s*series\s*[xs](?:[|/][xs])?|xsx)\b/i.test(decodedRaw)) {
+          return 50;
+        }
+      }
       return direct;
     }
     // Dual Xbox One / Series X strings always classify as forward-compatible Xbox One (49)

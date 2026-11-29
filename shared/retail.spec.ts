@@ -1222,5 +1222,21 @@ describe('Retail Deals & Stock Client (VGP, PNP Games)', () => {
         pnpOk: true,
       });
     });
+
+    it('upgrades generic Xbox platform hints to Xbox One / Series X and filters merch product types cleanly', () => {
+      expect(
+        resolveRetailPlatformId('Xbox', 'Halo Infinite - Xbox Series X'),
+      ).toBe(50);
+      expect(
+        resolveRetailPlatformId('Xbox', 'Sunset Overdrive (Xbox One)'),
+      ).toBe(49);
+      expect(
+        resolveRetailPlatformId('Xbox', 'Halo: Combat Evolved (Xbox)'),
+      ).toBe(47);
+      expect(isNonGameRetailTitle('Mystery Game', 'Strategy Guide')).toBe(true);
+      expect(isNonGameRetailTitle('Metaphor: ReFantazio', 'Video Game')).toBe(
+        false,
+      );
+    });
   });
 });

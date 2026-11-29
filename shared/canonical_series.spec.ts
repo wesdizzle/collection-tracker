@@ -1496,5 +1496,44 @@ describe('Canonical Series Logic Integrity Suite', () => {
       }),
       'DiRT',
     );
+    // Structured metadata_json game_type: 3 (bundle/compilation) + constituent games
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: 'Collection of Mana',
+        collections: 'Mana',
+        metadata_json: JSON.stringify({
+          game_type: 3,
+          constituent_games: ['Final Fantasy Adventure', 'Secret of Mana'],
+        }),
+      }),
+      'Mana',
+    );
+    // Bannered media franchises rely on creator-banner normalization & brand umbrella filtering
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: "Disney's DuckTales",
+      }),
+      'DuckTales',
+    );
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: 'Disney Infinity',
+      }),
+      'Disney Infinity',
+    );
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: 'Disney Epic Mickey',
+        franchises: 'Disney, Epic Mickey',
+      }),
+      'Epic Mickey',
+    );
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: 'Nickelodeon All-Star Brawl',
+        franchises: 'Nickelodeon',
+      }),
+      'All-Star Brawl',
+    );
   });
 });

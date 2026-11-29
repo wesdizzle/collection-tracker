@@ -86,6 +86,7 @@ import {
 import {
   isIgnoredFormatRelease,
   isPackInCompanionDemoRom,
+  isPlatformMatch,
   isRegionMatchingHome,
 } from '../shared/source_format';
 import {
@@ -113,11 +114,20 @@ import {
   CanonicalRelease,
 } from '../shared/canonical_releases';
 import {
+  NO_INTRO_TARGETS,
+  NoIntroPlatformTarget,
   REDUMP_TARGETS,
   REDUMP_WIP_TARGETS,
+  getNoIntroLibretroUrl,
+  getNoIntroSlug,
+  getNoIntroSpludlowUrl,
   getRedumpInfoDatUrl,
 } from '../shared/dat_targets';
 import { parseDatContent } from '../shared/dat_parser';
+import {
+  MAME_NEOGEO_XML_URL,
+  parseMameNeoGeoXml,
+} from '../shared/neogeo_parser';
 import { extractFirstMatchingZipEntry, isZipBuffer } from '../shared/zip';
 import {
   fetchSwitchSpreadsheetTabs,
@@ -134,10 +144,12 @@ import {
   generateEditionSplitCandidates,
   isStructuralCompilationOrBundle,
   normalizeForIgdbMatch,
+  normalizeInvertedArticle,
   normalizeSafeSequelNumerals,
   normalizeTitleForMatching,
   parseComboCartConstituentTitles,
   resolveCanonicalDisplayTitle,
+  resolveEditionSplitWithCatalog,
   stripEditionSuffix,
   stripIgdbEditionWrapper,
 } from '../shared/title_matching';
@@ -3599,13 +3611,6 @@ function slugifySegment(value: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
-}
-
-const NON_GAME_MERCH_REGEX =
-  /\b(soundtrack|vinyl|record\s+lp|ost|art\s*book|plush|pin\s+set|apparel|t-shirt|hoodie|poster|strategy\s+guide|card\s+sleeve|slipcase|controller|charging\s+(?:dock|station|grip|cable)|carrying\s+case|memory\s+card|microsd|headset|gift\s+card|console\s+bundle|screen\s+protector|amiibo\s+card|adapter)\b/i;
-
-function isLikelyNonGameMerchTitle(title: string): boolean {
-  return NON_GAME_MERCH_REGEX.test(title || '');
 }
 
 /**
@@ -12397,7 +12402,6 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
       if (
         !cleanedTitle ||
         cleanedTitle.length < 2 ||
-        isLikelyNonGameMerchTitle(cleanedTitle) ||
         isNonGameRetailTitle(cleanedTitle, item.productType)
       ) {
         continue;
@@ -12984,7 +12988,7 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
     if (
       !platformId ||
       platformId <= 0 ||
-      isLikelyNonGameMerchTitle(cleanedTitle)
+      isNonGameRetailTitle(cleanedTitle, po.productType)
     ) {
       continue;
     }
@@ -14036,6 +14040,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
   linkedReleases: number;
   upgradedReleases: number;
   cancelledCanonical: number;
+  cappedPendingIngest?: boolean;
 }> {
   const fetchedTabs = await Promise.all(
     NSCOLLECTORS_TABS.map(async (tab) => {
@@ -14464,6 +14469,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
   const linkOrUpgradeStmts: D1PreparedStatement[] = [];
   const pendingIngest = new Map<string, (typeof entries)[0]>();
   const NSCOLLECTORS_AUTO_INGEST_CAP = 20;
+  let cappedPendingIngest = false;
 
   for (const entry of entries) {
     const cr = entry.release;
@@ -14675,11 +14681,12 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
     );
     if (ingestCanonId == null) continue;
     const ingestKey = `${cr.platform_id}::${cr.normalized_title}`;
-    if (
-      !pendingIngest.has(ingestKey) &&
-      pendingIngest.size < NSCOLLECTORS_AUTO_INGEST_CAP
-    ) {
-      pendingIngest.set(ingestKey, entry);
+    if (!pendingIngest.has(ingestKey)) {
+      if (pendingIngest.size < NSCOLLECTORS_AUTO_INGEST_CAP) {
+        pendingIngest.set(ingestKey, entry);
+      } else {
+        cappedPendingIngest = true;
+      }
     }
   }
 
@@ -14747,7 +14754,12 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
         ) ?? null;
       if (canonicalId == null) continue;
 
-      const extractedEd = extractPhysicalEditionForVariant(cr.raw_title);
+      const extractedEd = nsExclusivityGuard.hasEntity(
+        cr.platform_id,
+        cr.raw_title,
+      )
+        ? { baseTitle: cr.raw_title, edition: null }
+        : extractPhysicalEditionForVariant(cr.raw_title);
       const effectiveVariants = cr.variants || extractedEd.edition || null;
 
       if (igdbMeta?.igdb_id) {
@@ -14961,12 +14973,14 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
       // Ignore in minimal schemas
     }
   }
-  await env.DB.prepare(
-    `INSERT INTO sync_state (key, value, updated_at) VALUES ('nscollectors_sync_hash', ?, datetime('now'))
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
-  )
-    .bind(currentHash)
-    .run();
+  if (!cappedPendingIngest) {
+    await env.DB.prepare(
+      `INSERT INTO sync_state (key, value, updated_at) VALUES ('nscollectors_sync_hash', ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
+    )
+      .bind(currentHash)
+      .run();
+  }
 
   return {
     checked: true,
@@ -14977,14 +14991,112 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
     linkedReleases,
     upgradedReleases,
     cancelledCanonical,
+    cappedPendingIngest,
   };
 }
 
+const WORKER_RETRO_DATS_PER_RUN = 3;
+
+type WorkerDatTarget =
+  | {
+      kind: 'redump';
+      platformId: number;
+      name: string;
+      slug: string;
+      redumpInfoSlug: string;
+      canonicalFileName?: string;
+    }
+  | {
+      kind: 'nointro';
+      platformId: number;
+      name: string;
+      slug: string;
+      noIntroTarget: NoIntroPlatformTarget;
+      canonicalFileName?: string;
+    }
+  | {
+      kind: 'mame_neogeo';
+      platformId: number;
+      name: string;
+      slug: string;
+      canonicalFileName?: string;
+    };
+
+function buildWorkerDatTargetPools(): {
+  activeTargets: WorkerDatTarget[];
+  retroTargets: WorkerDatTarget[];
+} {
+  const activeTargets: WorkerDatTarget[] = REDUMP_WIP_TARGETS.map((t) => ({
+    kind: 'redump' as const,
+    platformId: t.platformId,
+    name: t.name,
+    slug: t.slug,
+    redumpInfoSlug: t.redumpInfoSlug,
+    canonicalFileName: t.canonicalFileName,
+  }));
+  const retroTargets: WorkerDatTarget[] = [
+    ...REDUMP_TARGETS.map((t) => ({
+      kind: 'redump' as const,
+      platformId: t.platformId,
+      name: t.name,
+      slug: t.slug,
+      redumpInfoSlug: t.redumpInfoSlug,
+      canonicalFileName: t.canonicalFileName,
+    })),
+    ...NO_INTRO_TARGETS.filter((t) => !t.manualOnly).map((t) => ({
+      kind: 'nointro' as const,
+      platformId: t.platformId,
+      name: t.name,
+      slug: getNoIntroSlug(t),
+      noIntroTarget: t,
+      canonicalFileName: t.canonicalFileName || t.remoteFileName,
+    })),
+    {
+      kind: 'mame_neogeo' as const,
+      platformId: 9,
+      name: 'SNK Neo Geo AES',
+      slug: 'neogeo',
+    },
+  ];
+  return { activeTargets, retroTargets };
+}
+
+function getCandidateUrlsForWorkerDatTarget(target: WorkerDatTarget): string[] {
+  if (target.kind === 'redump') {
+    return [getRedumpInfoDatUrl(target.redumpInfoSlug)];
+  }
+  if (target.kind === 'nointro') {
+    const urls = [getNoIntroSpludlowUrl(target.noIntroTarget)];
+    const libretroUrl = getNoIntroLibretroUrl(target.noIntroTarget);
+    if (libretroUrl) urls.push(libretroUrl);
+    return urls;
+  }
+  return [MAME_NEOGEO_XML_URL];
+}
+
+function hasValidWorkerDatPayload(
+  targetKind: WorkerDatTarget['kind'],
+  text: string,
+): boolean {
+  if (targetKind === 'mame_neogeo') {
+    return text.includes('<softwarelist');
+  }
+  return (
+    text.includes('<datafile>') ||
+    text.includes('clrmamepro') ||
+    text.includes('game (')
+  );
+}
+
 /**
- * In-Worker streaming Redump DAT synchronization (`redump.info`).
- * Uses HEAD (ETag / Last-Modified) and WebCrypto SHA-256 gating so unchanged
- * DAT archives incur zero D1 canonical writes, and merges changed entries via
- * the shared 4-tier hierarchy and unlinked `game_releases` linker.
+ * In-Worker streaming canonical DAT & software-list synchronization:
+ * - Redump optical archives (`redump.info`)
+ * - No-Intro cartridge/handheld DATs (Spludlow XML primary + Libretro fallback, `isPlatformMatch` guarded)
+ * - MAME official Neo Geo AES software list (`hash/neogeo.xml`)
+ *
+ * Uses HEAD (`ETag` / `Last-Modified`) and WebCrypto SHA-256 gating so unchanged
+ * sources incur zero D1 canonical writes, and merges changed entries via the shared
+ * 4-tier hierarchy and unlinked `game_releases` linker.
  */
 export async function syncWorkerDats(
   env: Env,
@@ -15002,6 +15114,7 @@ export async function syncWorkerDats(
   addedCanonical: number;
   upgradedCanonical: number;
   enrichedCanonical: number;
+  requeuedCanonical: number;
   linkedReleases: number;
   writesUsed: number;
   retroCursor: number;
@@ -15023,6 +15136,7 @@ export async function syncWorkerDats(
       addedCanonical: 0,
       upgradedCanonical: 0,
       enrichedCanonical: 0,
+      requeuedCanonical: 0,
       linkedReleases: 0,
       writesUsed: 0,
       retroCursor: 0,
@@ -15030,7 +15144,9 @@ export async function syncWorkerDats(
     };
   }
 
-  const allTargets = [...REDUMP_WIP_TARGETS, ...REDUMP_TARGETS];
+  const { activeTargets, retroTargets: RETRO_DAT_TARGETS } =
+    buildWorkerDatTargetPools();
+  const allTargets = [...activeTargets, ...RETRO_DAT_TARGETS];
   let retroCursor = 0;
   try {
     const cursorRow = await env.DB.prepare(
@@ -15046,23 +15162,25 @@ export async function syncWorkerDats(
     // Ignore missing sync_state key in minimal schemas
   }
 
-  let selectedTargets = REDUMP_WIP_TARGETS as Array<{
-    platformId: number;
-    name: string;
-    slug: string;
-    redumpInfoSlug: string;
-    canonicalFileName?: string;
-  }>;
+  let selectedTargets: WorkerDatTarget[] = activeTargets;
   if (options?.targetSlugs && options.targetSlugs.length > 0) {
     const wanted = new Set(options.targetSlugs.map((s) => s.toLowerCase()));
     selectedTargets = allTargets.filter((t) =>
       wanted.has(t.slug.toLowerCase()),
     );
   } else if (options?.mode === 'retro') {
-    if (REDUMP_TARGETS.length > 0) {
-      const idx = retroCursor % REDUMP_TARGETS.length;
-      selectedTargets = [REDUMP_TARGETS[idx]];
-      retroCursor = (idx + 1) % REDUMP_TARGETS.length;
+    if (RETRO_DAT_TARGETS.length > 0) {
+      const count = Math.min(
+        WORKER_RETRO_DATS_PER_RUN,
+        RETRO_DAT_TARGETS.length,
+      );
+      selectedTargets = [];
+      for (let i = 0; i < count; i++) {
+        selectedTargets.push(
+          RETRO_DAT_TARGETS[(retroCursor + i) % RETRO_DAT_TARGETS.length],
+        );
+      }
+      retroCursor = (retroCursor + count) % RETRO_DAT_TARGETS.length;
     } else {
       selectedTargets = [];
     }
@@ -15070,11 +15188,16 @@ export async function syncWorkerDats(
     selectedTargets = allTargets;
   }
 
+  const platformLookupById = selectedTargets.some((t) => t.kind === 'nointro')
+    ? (await loadPlatformLookupMaps(env)).byId
+    : null;
+
   const maxBudget = options?.maxWriteBudget ?? 40_000;
   let totalWritesUsed = 0;
   let addedCanonical = 0;
   let upgradedCanonical = 0;
   let enrichedCanonical = 0;
+  let requeuedCanonical = 0;
   let linkedReleases = 0;
   let linkedCanonicalMutated = false;
   let targetsUpdated = 0;
@@ -15098,6 +15221,7 @@ export async function syncWorkerDats(
 
     const metaKey = `${WORKER_DAT_SYNC_META_PREFIX}${target.slug}`;
     let prevMeta: {
+      url?: string | null;
       etag?: string | null;
       lastModified?: string | null;
       sha256?: string | null;
@@ -15115,18 +15239,26 @@ export async function syncWorkerDats(
       // Ignore malformed/missing DAT metadata
     }
 
-    const datUrl = getRedumpInfoDatUrl(target.redumpInfoSlug);
+    const candidateUrls = getCandidateUrlsForWorkerDatTarget(target);
     const reqHeaders: Record<string, string> = {
       'User-Agent': 'CollectionTracker/2.0 (DatSync)',
-      Accept: 'application/zip,application/xml,text/xml,text/plain,*/*',
+      Accept:
+        target.kind === 'mame_neogeo'
+          ? 'application/xml,text/xml,*/*'
+          : 'application/zip,application/xml,text/xml,text/plain,*/*',
     };
 
     try {
       let headEtag: string | null = null;
       let headLastMod: string | null = null;
-      if (!options?.force && (prevMeta.etag || prevMeta.lastModified)) {
+      const headUrl = prevMeta.url || candidateUrls[0];
+      if (
+        !options?.force &&
+        headUrl &&
+        (prevMeta.etag || prevMeta.lastModified)
+      ) {
         try {
-          const headRes = await fetch(datUrl, {
+          const headRes = await fetch(headUrl, {
             method: 'HEAD',
             headers: reqHeaders,
             signal: AbortSignal.timeout(8000),
@@ -15156,37 +15288,96 @@ export async function syncWorkerDats(
         }
       }
 
-      const res = await fetch(datUrl, {
-        headers: reqHeaders,
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (!res.ok) {
-        results.push({
-          slug: target.slug,
-          platformId: target.platformId,
-          status: 'error',
-          error: `HTTP ${res.status}`,
-        });
-        continue;
+      let resolvedPayload: {
+        datText: string;
+        sha256: string;
+        etag: string | null;
+        lastModified: string | null;
+        url: string;
+      } | null = null;
+      let matchedUnchangedHash = false;
+      let lastFetchError = 'Empty DAT response';
+
+      for (const candidateUrl of candidateUrls) {
+        try {
+          const res = await fetch(candidateUrl, {
+            headers: reqHeaders,
+            signal: AbortSignal.timeout(20_000),
+          });
+          if (!res.ok) {
+            lastFetchError = `HTTP ${res.status}`;
+            continue;
+          }
+
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          if (bytes.byteLength === 0) {
+            lastFetchError = 'Empty DAT response';
+            continue;
+          }
+
+          const hashBuf = await crypto.subtle.digest('SHA-256', bytes);
+          const sha256 = Array.from(new Uint8Array(hashBuf))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('');
+
+          const zipped = isZipBuffer(bytes);
+          if (
+            zipped &&
+            !options?.force &&
+            prevMeta.sha256 &&
+            prevMeta.sha256 === sha256
+          ) {
+            matchedUnchangedHash = true;
+            break;
+          }
+
+          let datText: string;
+          if (zipped) {
+            const extracted = await extractFirstMatchingZipEntry(
+              bytes,
+              (fileName) =>
+                !fileName.endsWith('/') &&
+                (/\.(dat|xml)$/i.test(fileName) || !fileName.includes('.')),
+            );
+            datText = extracted.text();
+          } else {
+            datText = new TextDecoder('utf-8').decode(bytes);
+          }
+
+          if (!hasValidWorkerDatPayload(target.kind, datText)) {
+            lastFetchError =
+              target.kind === 'mame_neogeo'
+                ? 'Invalid MAME neogeo.xml response: missing <softwarelist>'
+                : 'Downloaded content is not a valid DAT datafile';
+            continue;
+          }
+
+          if (
+            !options?.force &&
+            prevMeta.sha256 &&
+            prevMeta.sha256 === sha256
+          ) {
+            matchedUnchangedHash = true;
+            break;
+          }
+
+          resolvedPayload = {
+            datText,
+            sha256,
+            etag: res.headers.get('etag') || headEtag,
+            lastModified: res.headers.get('last-modified') || headLastMod,
+            url: candidateUrl,
+          };
+          break;
+        } catch (candidateErr) {
+          lastFetchError =
+            candidateErr instanceof Error
+              ? candidateErr.message
+              : String(candidateErr);
+        }
       }
 
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      if (bytes.byteLength === 0) {
-        results.push({
-          slug: target.slug,
-          platformId: target.platformId,
-          status: 'error',
-          error: 'Empty DAT response',
-        });
-        continue;
-      }
-
-      const hashBuf = await crypto.subtle.digest('SHA-256', bytes);
-      const sha256 = Array.from(new Uint8Array(hashBuf))
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
-
-      if (!options?.force && prevMeta.sha256 && prevMeta.sha256 === sha256) {
+      if (matchedUnchangedHash) {
         results.push({
           slug: target.slug,
           platformId: target.platformId,
@@ -15195,42 +15386,65 @@ export async function syncWorkerDats(
         continue;
       }
 
-      let datText: string;
-      if (isZipBuffer(bytes)) {
-        const extracted = await extractFirstMatchingZipEntry(
-          bytes,
-          (fileName) =>
-            !fileName.endsWith('/') &&
-            (/\.(dat|xml)$/i.test(fileName) || !fileName.includes('.')),
-        );
-        datText = extracted.text();
-      } else {
-        datText = new TextDecoder('utf-8').decode(bytes);
+      if (!resolvedPayload) {
+        results.push({
+          slug: target.slug,
+          platformId: target.platformId,
+          status: 'error',
+          error: lastFetchError,
+        });
+        continue;
       }
 
-      const parsed = parseDatContent(
-        datText,
-        target.canonicalFileName || target.name,
-      );
-      const deduped = deduplicateDatReleases(
-        target.platformId,
-        parsed.releases,
-      );
-      const canonicalRows: CanonicalRelease[] = deduped.map((d) => ({
-        platform_id: d.platform_id,
-        raw_title: d.raw_title,
-        normalized_title: d.normalized_title,
-        region: d.region,
-        variants: d.variants,
-        also_released_as: d.also_released_as,
-        packin_host_normalized_title: d.packin_host_normalized_title,
-        rom_name: d.rom_name,
-        rom_crc: d.rom_crc,
-        serial_code: d.serial_code,
-        publisher: d.publisher,
-        source: 'dat',
-        is_verified_physical: 1,
-      }));
+      let canonicalRows: CanonicalRelease[];
+      if (target.kind === 'mame_neogeo') {
+        canonicalRows = parseMameNeoGeoXml(resolvedPayload.datText);
+      } else {
+        const parsed = parseDatContent(
+          resolvedPayload.datText,
+          target.canonicalFileName || target.name,
+        );
+        if (
+          target.kind === 'nointro' &&
+          parsed.platformName &&
+          parsed.platformName !== 'Unknown Platform'
+        ) {
+          const platEntry = platformLookupById?.get(target.platformId);
+          const platRec = {
+            id: target.platformId,
+            name: platEntry?.name || target.name,
+            display_name: platEntry?.displayName || target.name,
+          };
+          if (!isPlatformMatch(parsed.platformName, platRec)) {
+            results.push({
+              slug: target.slug,
+              platformId: target.platformId,
+              status: 'error',
+              error: `DAT platform mismatch: header "${parsed.platformName}" does not match platform ${target.name} (#${target.platformId})`,
+            });
+            continue;
+          }
+        }
+        const deduped = deduplicateDatReleases(
+          target.platformId,
+          parsed.releases,
+        );
+        canonicalRows = deduped.map((d) => ({
+          platform_id: d.platform_id,
+          raw_title: d.raw_title,
+          normalized_title: d.normalized_title,
+          region: d.region,
+          variants: d.variants,
+          also_released_as: d.also_released_as,
+          packin_host_normalized_title: d.packin_host_normalized_title,
+          rom_name: d.rom_name,
+          rom_crc: d.rom_crc,
+          serial_code: d.serial_code,
+          publisher: d.publisher,
+          source: 'dat',
+          is_verified_physical: 1,
+        }));
+      }
 
       const existingRows = await loadWorkerCanonicalMergeRows(
         env,
@@ -15267,13 +15481,12 @@ export async function syncWorkerDats(
       addedCanonical += mergeRes.addedCanonical;
       upgradedCanonical += mergeRes.upgradedCanonical;
       enrichedCanonical += mergeRes.enrichedCanonical;
+      requeuedCanonical += mergeRes.requeuedCanonical;
       linkedReleases += mergeRes.linkedReleases;
       if (mergeRes.linkedCanonicalMutated) {
         linkedCanonicalMutated = true;
       }
 
-      const nextEtag = res.headers.get('etag') || headEtag;
-      const nextLastMod = res.headers.get('last-modified') || headLastMod;
       await env.DB.prepare(
         `INSERT INTO sync_state (key, value, updated_at)
          VALUES (?, ?, datetime('now'))
@@ -15282,9 +15495,10 @@ export async function syncWorkerDats(
         .bind(
           metaKey,
           JSON.stringify({
-            etag: nextEtag,
-            lastModified: nextLastMod,
-            sha256,
+            url: resolvedPayload.url,
+            etag: resolvedPayload.etag,
+            lastModified: resolvedPayload.lastModified,
+            sha256: resolvedPayload.sha256,
             releaseCount: canonicalRows.length,
             updatedAt: new Date().toISOString(),
           }),
@@ -15308,7 +15522,12 @@ export async function syncWorkerDats(
     }
   }
 
-  if (addedCanonical > 0 || upgradedCanonical > 0 || enrichedCanonical > 0) {
+  if (
+    addedCanonical > 0 ||
+    upgradedCanonical > 0 ||
+    enrichedCanonical > 0 ||
+    requeuedCanonical > 0
+  ) {
     await markCanonicalReleasesDirty(env);
   }
   if (linkedReleases > 0 || linkedCanonicalMutated) {
@@ -15339,6 +15558,7 @@ export async function syncWorkerDats(
           lastChangedCount: targetsUpdated,
           retroCursor,
           addedCanonical,
+          requeuedCanonical,
           linkedReleases,
           writesUsed: totalWritesUsed,
         }),
@@ -15355,6 +15575,7 @@ export async function syncWorkerDats(
     addedCanonical,
     upgradedCanonical,
     enrichedCanonical,
+    requeuedCanonical,
     linkedReleases,
     writesUsed: totalWritesUsed,
     retroCursor,
@@ -15429,6 +15650,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
   addedCanonical: number;
   upgradedCanonical: number;
   enrichedCanonical: number;
+  requeuedCanonical: number;
   linkedReleases: number;
   linkedCanonicalMutated: boolean;
   writesUsed: number;
@@ -15485,6 +15707,9 @@ export async function applyWorkerCanonicalHierarchyMerge(
   let enrichedCanonical = 0;
   const canonicalStmts: D1PreparedStatement[] = [];
   const mutatedExistingIds = new Set<number>();
+  const upgradedFromNonMaterializableIds = new Set<number>();
+  const isNonMaterializableRow = (source: string, isVerified: number) =>
+    isVerified !== 1 || isStorefrontExistenceSource(source);
   const enrichedGuard = new Set<string>();
   const seenIncomingExact = new Set<string>();
   const newlyInsertedNormKeys = new Set<string>();
@@ -15661,6 +15886,13 @@ export async function applyWorkerCanonicalHierarchyMerge(
 
       if (!hasDiff) continue;
       if (sameSourceLoose.id > 0) {
+        const wasNonMaterializable =
+          isNonMaterializableRow(
+            sameSourceLoose.source,
+            sameSourceLoose.is_verified_physical,
+          ) &&
+          !isStorefrontExistenceSource(rel.source) &&
+          verifiedVal === 1;
         canonicalStmts.push(
           env.DB.prepare(
             `UPDATE canonical_releases
@@ -15692,6 +15924,9 @@ export async function applyWorkerCanonicalHierarchyMerge(
           ),
         );
         mutatedExistingIds.add(sameSourceLoose.id);
+        if (wasNonMaterializable) {
+          upgradedFromNonMaterializableIds.add(sameSourceLoose.id);
+        }
         sameSourceLoose.raw_title = nextRawTitle;
         sameSourceLoose.normalized_title = nextNormTitle;
         sameSourceLoose.region = nextRegionVal;
@@ -15828,6 +16063,13 @@ export async function applyWorkerCanonicalHierarchyMerge(
           alsoReleasedVal || bestExisting.also_released_as || null;
         const mergedPackin =
           packinVal || bestExisting.packin_host_normalized_title || null;
+        const wasNonMaterializable =
+          isNonMaterializableRow(
+            bestExisting.source,
+            bestExisting.is_verified_physical,
+          ) &&
+          !isStorefrontExistenceSource(rel.source) &&
+          verifiedVal === 1;
 
         if (bestExisting.id > 0) {
           canonicalStmts.push(
@@ -15858,6 +16100,9 @@ export async function applyWorkerCanonicalHierarchyMerge(
             ),
           );
           mutatedExistingIds.add(bestExisting.id);
+          if (wasNonMaterializable) {
+            upgradedFromNonMaterializableIds.add(bestExisting.id);
+          }
           writesUsed += 5;
           upgradedCanonical++;
         }
@@ -15902,6 +16147,13 @@ export async function applyWorkerCanonicalHierarchyMerge(
           alsoReleasedVal || existingCrcOwner.also_released_as || null;
         const mergedOwnerPackin =
           packinVal || existingCrcOwner.packin_host_normalized_title || null;
+        const wasNonMaterializable =
+          isNonMaterializableRow(
+            existingCrcOwner.source,
+            existingCrcOwner.is_verified_physical,
+          ) &&
+          !isStorefrontExistenceSource(rel.source) &&
+          verifiedVal === 1;
         canonicalStmts.push(
           env.DB.prepare(
             `UPDATE canonical_releases
@@ -15928,6 +16180,9 @@ export async function applyWorkerCanonicalHierarchyMerge(
           ),
         );
         mutatedExistingIds.add(existingCrcOwner.id);
+        if (wasNonMaterializable) {
+          upgradedFromNonMaterializableIds.add(existingCrcOwner.id);
+        }
         existingCrcOwner.source = rel.source;
         existingCrcOwner.raw_title = rel.raw_title;
         existingCrcOwner.normalized_title = rel.normalized_title;
@@ -16349,10 +16604,101 @@ export async function applyWorkerCanonicalHierarchyMerge(
     }
   }
 
+  // Re-queue unlinked canonical rows upgraded in-place from non-materializable
+  // states (is_verified_physical=0 or Tier-4 storefront) when their id sits behind
+  // catalog_seed_cursor so the canonical_tailer materializes them without stranding.
+  let requeuedCanonical = 0;
+  if (upgradedFromNonMaterializableIds.size > 0) {
+    let catalogSeedCursor = 0;
+    try {
+      const cursorRow = await env.DB.prepare(
+        `SELECT value FROM sync_state WHERE key = 'catalog_seed_cursor'`,
+      ).first<{ value: string }>();
+      const parsedCursor = parseInt(cursorRow?.value || '0', 10);
+      if (Number.isFinite(parsedCursor) && parsedCursor > 0) {
+        catalogSeedCursor = parsedCursor;
+      }
+    } catch {
+      // Minimal test schemas may omit sync_state
+    }
+    if (catalogSeedCursor > 0) {
+      const behindCursorIds = Array.from(
+        upgradedFromNonMaterializableIds,
+      ).filter((id) => id > 0 && id <= catalogSeedCursor);
+      if (behindCursorIds.length > 0) {
+        const linkedIdSet = new Set<number>();
+        for (let i = 0; i < behindCursorIds.length; i += 40) {
+          const chunk = behindCursorIds.slice(i, i + 40);
+          const ph = chunk.map(() => '?').join(',');
+          const linkedRows = await env.DB.prepare(
+            `SELECT DISTINCT canonical_release_id FROM game_releases WHERE canonical_release_id IN (${ph})`,
+          )
+            .bind(...chunk)
+            .all<{ canonical_release_id: number }>();
+          for (const lr of linkedRows.results || []) {
+            if (lr.canonical_release_id > 0) {
+              linkedIdSet.add(lr.canonical_release_id);
+            }
+          }
+        }
+        const requeueStmts: D1PreparedStatement[] = [];
+        for (const oldId of behindCursorIds) {
+          if (linkedIdSet.has(oldId)) continue;
+          if (writesUsed + 10 > options.maxWriteBudget) break;
+          const currentRow = rowsById.get(oldId);
+          if (
+            !currentRow ||
+            currentRow.is_verified_physical !== 1 ||
+            isStorefrontExistenceSource(currentRow.source)
+          ) {
+            continue;
+          }
+          requeueStmts.push(
+            env.DB.prepare(
+              `DELETE FROM canonical_releases
+               WHERE id = ?
+                 AND NOT EXISTS (SELECT 1 FROM game_releases WHERE canonical_release_id = ?)`,
+            ).bind(oldId, oldId),
+            env.DB.prepare(
+              `INSERT INTO canonical_releases (
+                 platform_id, raw_title, normalized_title, region, variants,
+                 also_released_as, packin_host_normalized_title, rom_name, rom_crc,
+                 serial_code, barcode, publisher, source, is_verified_physical
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT DO NOTHING`,
+            ).bind(
+              currentRow.platform_id,
+              currentRow.raw_title,
+              currentRow.normalized_title,
+              currentRow.region || null,
+              currentRow.variants || null,
+              currentRow.also_released_as ?? null,
+              currentRow.packin_host_normalized_title ?? null,
+              currentRow.rom_name ?? null,
+              currentRow.rom_crc ?? null,
+              currentRow.serial_code || null,
+              currentRow.barcode || null,
+              currentRow.publisher || null,
+              currentRow.source,
+              currentRow.is_verified_physical,
+            ),
+          );
+          writesUsed += 10;
+          requeuedCanonical++;
+        }
+        // Keep [DELETE, INSERT] pairs inside the same atomic batch (40 pairs = 80 statements)
+        for (let i = 0; i < requeueStmts.length; i += 80) {
+          await env.DB.batch(requeueStmts.slice(i, i + 80));
+        }
+      }
+    }
+  }
+
   return {
     addedCanonical,
     upgradedCanonical,
     enrichedCanonical,
+    requeuedCanonical,
     linkedReleases,
     linkedCanonicalMutated,
     writesUsed,
@@ -17105,7 +17451,7 @@ export async function syncWorkerBoutiquePreOrders(env: Env): Promise<{
         po.isPreOrder &&
         effectivePlatformId > 0 &&
         po.cleanTitle.trim().length > 1 &&
-        !isLikelyNonGameMerchTitle(po.cleanTitle) &&
+        !isNonGameRetailTitle(po.cleanTitle) &&
         !pendingBoutiqueIngest.has(ingestKey) &&
         pendingBoutiqueIngest.size < BOUTIQUE_AUTO_INGEST_CAP;
 
@@ -22115,11 +22461,16 @@ export async function fetchIgdbMetadataForTitles(
 
 export function cleanCanonicalDisplayTitle(rawTitle: string): string {
   if (!rawTitle) return '';
-  // Strip DAT/Nintendo Revised parenthetical metadata tags like (USA), (Europe), (En,Fr,De), (Rev 1)
-  const cleaned = rawTitle
-    .replace(/\s*\([^)]*\)/g, '')
-    .replace(/\s*\[[^\]]*\]/g, '')
-    .replace(/\s+/g, ' ')
+  // Strip DAT/Nintendo Revised parenthetical metadata tags like (USA), (Europe), (En,Fr,De), (Rev 1),
+  // normalize trailing catalog articles (", The", ", A", etc.), and trim trailing orphan colons/dashes.
+  const cleaned = normalizeInvertedArticle(
+    rawTitle
+      .replace(/\s*\([^)]*\)/g, '')
+      .replace(/\s*\[[^\]]*\]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim(),
+  )
+    .replace(/\s*[:\-–—]+\s*$/, '')
     .trim();
   return cleaned || rawTitle.trim();
 }
@@ -24953,7 +25304,10 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
       rawDisplaySrc,
     )
       ? rawDisplaySrc
-      : extractPhysicalEditionForVariant(rawDisplaySrc).baseTitle ||
+      : resolveEditionSplitWithCatalog(rawDisplaySrc, (cand) =>
+          broadExclusivityGuard.hasEntity(group.platform_id, cand),
+        )?.base ||
+        extractPhysicalEditionForVariant(rawDisplaySrc).baseTitle ||
         rawDisplaySrc;
     const displayTitle = resolveCanonicalDisplayTitle(
       sourceTitle,

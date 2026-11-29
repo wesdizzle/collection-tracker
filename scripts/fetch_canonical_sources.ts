@@ -27,6 +27,8 @@ import { fetchSerialStationSources } from './lib/sources/serialstation.js';
 import { fetchRetailBackCatalogSources } from './lib/sources/retail_backcatalog.js';
 
 import {
+  getNoIntroLibretroUrl,
+  getNoIntroSpludlowUrl,
   getRedumpInfoDatUrl,
   NO_INTRO_TARGETS,
   REDUMP_TARGETS,
@@ -239,7 +241,7 @@ export async function downloadNoIntroDat(
 
   if (target.name === 'PlayStation Vita') {
     const rawBaseName = target.remoteFileName.replace(/\.(?:xml|dat)$/i, '');
-    const spludlowUrl = `https://data.spludlow.co.uk/no-intro/unofficial/${encodeURIComponent(rawBaseName)}.xml`;
+    const spludlowUrl = getNoIntroSpludlowUrl(target);
 
     let xmlContent = '';
 
@@ -398,10 +400,7 @@ export async function downloadNoIntroDat(
 
   try {
     // 1. Try official Datomatic XML from Spludlow mirror
-    const rawBaseName = (
-      target.canonicalFileName || target.remoteFileName
-    ).replace(/\.(?:xml|dat)$/i, '');
-    const spludlowUrl = `https://data.spludlow.co.uk/no-intro/no-intro/${encodeURIComponent(rawBaseName)}.xml`;
+    const spludlowUrl = getNoIntroSpludlowUrl(target);
     let text = '';
 
     try {
@@ -424,9 +423,13 @@ export async function downloadNoIntroDat(
 
     // 2. Fallback to libretro-database mirror if Spludlow is unreachable or missing
     if (!text) {
-      const baseUrl =
-        'https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/no-intro/';
-      const url = `${baseUrl}${encodeURIComponent(target.remoteFileName)}`;
+      const url = getNoIntroLibretroUrl(target);
+      if (!url) {
+        return {
+          success: false,
+          error: `No fallback URL available for ${target.name}`,
+        };
+      }
 
       try {
         const response = await fetch(url, {

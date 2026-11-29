@@ -1839,5 +1839,97 @@ describe('Title Matching Strategies', () => {
         ),
       ).toBe(false);
     });
+
+    it('splits ordinal, ampersand, and slash GOTY/Complete editions without partial chops and normalizes inverted articles', () => {
+      expect(
+        extractPhysicalEditionForVariant(
+          'Dead by Daylight 5th Anniversary Edition',
+        ),
+      ).toEqual({
+        baseTitle: 'Dead by Daylight',
+        edition: '5th Anniversary Edition',
+      });
+      expect(
+        extractPhysicalEditionForVariant(
+          'The Grinch Christmas Adventure: Merry & Mischievous Edition',
+        ),
+      ).toEqual({
+        baseTitle: 'The Grinch Christmas Adventure',
+        edition: 'Merry & Mischievous Edition',
+      });
+      expect(
+        extractPhysicalEditionForVariant(
+          'Muchi Muchi Pork! & PinkSweets Boosted: Muchi Muchi More Edition',
+        ),
+      ).toEqual({
+        baseTitle:
+          'Muchi Muchi Pork! & PinkSweets Boosted: Muchi Muchi More Edition',
+        edition: null,
+      });
+      expect(
+        extractPhysicalEditionForVariant(
+          'Super Robot Wars T: Premium Anime Song & Sound Edition',
+        ),
+      ).toEqual({
+        baseTitle: 'Super Robot Wars T',
+        edition: 'Premium Anime Song & Sound Edition',
+      });
+      expect(
+        extractPhysicalEditionForVariant(
+          'Farming Simulator 25: Beans & Alpacas Edition',
+        ),
+      ).toEqual({
+        baseTitle: 'Farming Simulator 25',
+        edition: 'Beans & Alpacas Edition',
+      });
+      expect(
+        extractPhysicalEditionForVariant(
+          'Witcher 3 - Wild Hunt - Complete / Game of the Year Edition',
+        ),
+      ).toEqual({
+        baseTitle: 'Witcher 3 - Wild Hunt',
+        edition: 'Complete / Game of the Year Edition',
+      });
+      expect(
+        extractPhysicalEditionForVariant(
+          'Fallout 4 - GOTY / Game of the Year Edition',
+        ),
+      ).toEqual({
+        baseTitle: 'Fallout 4',
+        edition: 'GOTY / Game of the Year Edition',
+      });
+
+      // Guard against partial post-delimiter chops
+      expect(
+        extractPhysicalEditionForVariant(
+          'Muchi Muchi Pork! & PinkSweets Boosted: Muchi Muchi',
+        ),
+      ).toEqual({
+        baseTitle: 'Muchi Muchi Pork! & PinkSweets Boosted: Muchi Muchi',
+        edition: null,
+      });
+
+      // Preserve TMNT protection while still supporting detailed IGDB variant peel
+      expect(
+        extractPhysicalEditionForVariant(
+          'TMNT: Splintered Fate Legendary Edition',
+        ),
+      ).toEqual({
+        baseTitle: 'TMNT: Splintered Fate Legendary Edition',
+        edition: null,
+      });
+      expect(
+        buildDetailedIgdbMatchVariants(
+          'TMNT: Splintered Fate Legendary Edition',
+        ).map((v) => normalizeTitleForMatching(v.title)),
+      ).toContain('tmntsplinteredfate');
+
+      expect(normalizeInvertedArticle('Legend of Zelda, The')).toBe(
+        'The Legend of Zelda',
+      );
+      expect(normalizeInvertedArticle('Last of Us, The')).toBe(
+        'The Last of Us',
+      );
+    });
   });
 });

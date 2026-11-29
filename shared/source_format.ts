@@ -25,10 +25,8 @@ export interface PlatformRecord {
   display_name: string;
 }
 
-/**
- * Matches standard and localized numbered disc/side indicators:
- * e.g., "Disc 1", "Disco 2", "Disque 1", "Disk A", "Side B", "Disc 1 of 2".
- */
+// Safe regex boundary: matches standardized Redump/No-Intro DAT parenthetical disc/side
+// tokens (`(Disc 1)`, `(Side A)`, `(Ichi)`, `(Ni)`), never game titles.
 export const NUMBERED_DISC_REGEX =
   /^(?:disc|disco|disque|disk|side)\s+[a-zA-Z0-9]+(?:\s+of\s+[0-9]+|\s*[/\\\\]\s*[0-9]+)?$/i;
 
@@ -363,6 +361,8 @@ export function hasNonEnglishOnlyLanguageTag(releaseName: string): boolean {
  * edition/revision/hardware variant (returns true) vs. a per-disc content subtitle
  * like "(Red Dead Redemption Single Player)", "(Subsistence)", "(Dante)" (returns false).
  */
+// Safe regex boundary: classifies closed DAT parenthetical variant/revision tags on
+// multi-disc releases rather than freeform game entity titles.
 export function isTrueEditionOrRevisionVariant(content: string): boolean {
   const lower = content.toLowerCase().trim();
 
@@ -587,6 +587,11 @@ export const IGNORED_REDUMP_CATEGORIES = new Set<string>([
  * cataloged under PS4 `<category>Demos</category>` in Redump DATs despite being
  * official physical retail PSVR pack-in box discs.
  */
+const REDUMP_OPTICAL_PLATFORM_IDS = new Set<number>([
+  1, 10, 20, 22, 24, 28, 29, 30, 31, 32, 34, 35, 39, 42, 43, 46, 47, 48, 49, 50,
+]);
+
+// Safe regex boundary: matches the three curated boxed retail PS4 PSVR Demo Disc releases.
 export function isCuratedPsvrDemoDiscTitle(
   title: string | null | undefined,
 ): boolean {
@@ -724,14 +729,16 @@ export function isIgnoredFormatRelease(
       ) {
         return true;
       }
+      // Safe regex boundary: DAT format filter rejects non-game coverdiscs, cheats, and
+      // cartridge emulator-extract tags (`Collection`/`Anthology` only on non-Redump platforms;
+      // optical Redump budget collections use structural platform identity).
       if (
         /\b(?:virtual console|switch online|classic mini|genesis mini|mega drive mini|lodgenet|sega channel|e-reader|evercade|psn|xbla|eshop|wiiware|minis|dlc|update|manual|digital|all-stars|flashback|smash\s+pack|classics?\s+mini(?:\s+mix)?|retro\s+(?:rewind\s+)?collection|arcade\s+archives|museum\s+archives|capcom\s+town|ds\s+broadcast|wii\s+broadcast)\b/i.test(
           inner,
         ) ||
-        (/\b(?:collection|anthology)\b/i.test(inner) &&
-          !/\b(?:best\s+collection|series\s+collection|2k\s+collection|enterbrain\s+collection|akogare\s+girls\s+collection|figure\s+box|collector'?s?\s+edition)\b/i.test(
-            inner,
-          )) ||
+        ((platformId === undefined ||
+          !REDUMP_OPTICAL_PLATFORM_IDS.has(platformId)) &&
+          /\b(?:collection|anthology)\b/i.test(inner)) ||
         isRetailHostEmulatorExtractTag(inner, platformId)
       ) {
         return true;

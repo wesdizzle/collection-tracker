@@ -7,6 +7,12 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  getNoIntroLibretroUrl,
+  getNoIntroSlug,
+  getNoIntroSpludlowUrl,
+} from '../shared/dat_targets.js';
+import { isPlatformMatch } from '../shared/source_format.js';
+import {
   REDUMP_TARGETS,
   REDUMP_WIP_TARGETS,
   NO_INTRO_TARGETS,
@@ -538,6 +544,54 @@ describe('Canonical Sources Fetcher', () => {
       expect(res.fetchedSources).toEqual(['neogeo', 'ps5db']);
       expect(fs.existsSync(path.join(tempTestDir, 'neogeo.xml'))).toBe(true);
       expect(fs.existsSync(path.join(tempTestDir, 'ps5db.csv'))).toBe(true);
+    });
+
+    it('provides unique No-Intro slugs/URL helpers, excludes untracked platformId 44 lookalikes, and matches DAT headers via isPlatformMatch', () => {
+      const plat44Names = NO_INTRO_TARGETS.filter(
+        (t) => t.platformId === 44,
+      ).map((t) => t.name);
+      expect(plat44Names).toEqual(['Tiger Game.com']);
+
+      const noIntroSlugs = NO_INTRO_TARGETS.map((t) => getNoIntroSlug(t));
+      expect(new Set(noIntroSlugs).size).toBe(NO_INTRO_TARGETS.length);
+
+      const allRedumpSlugs = new Set(
+        [...REDUMP_TARGETS, ...REDUMP_WIP_TARGETS].map((t) => t.slug),
+      );
+      for (const slug of noIntroSlugs) {
+        expect(allRedumpSlugs.has(slug)).toBe(false);
+      }
+
+      const ngp = NO_INTRO_TARGETS.find((t) => t.name === 'Neo Geo Pocket')!;
+      const ngpc = NO_INTRO_TARGETS.find(
+        (t) => t.name === 'Neo Geo Pocket Color',
+      )!;
+      expect(getNoIntroSlug(ngp)).not.toBe(getNoIntroSlug(ngpc));
+
+      const gba = NO_INTRO_TARGETS.find((t) => t.name === 'Game Boy Advance')!;
+      expect(getNoIntroSpludlowUrl(gba)).toBe(
+        'https://data.spludlow.co.uk/no-intro/no-intro/Nintendo%20-%20Game%20Boy%20Advance.xml',
+      );
+      expect(getNoIntroLibretroUrl(gba)).toBe(
+        'https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/no-intro/Nintendo%20-%20Game%20Boy%20Advance.dat',
+      );
+
+      const vita = NO_INTRO_TARGETS.find((t) => t.name === 'PlayStation Vita')!;
+      expect(getNoIntroSpludlowUrl(vita)).toBe(
+        'https://data.spludlow.co.uk/no-intro/unofficial/Unofficial%20-%20Sony%20-%20PlayStation%20Vita%20(PSVgameSD).xml',
+      );
+      expect(getNoIntroLibretroUrl(vita)).toBeNull();
+
+      for (const target of NO_INTRO_TARGETS) {
+        const headerName = target.remoteFileName.replace(/\.(dat|xml)$/i, '');
+        expect(
+          isPlatformMatch(headerName, {
+            id: target.platformId,
+            name: target.name,
+            display_name: target.name,
+          }),
+        ).toBe(true);
+      }
     });
   });
 });

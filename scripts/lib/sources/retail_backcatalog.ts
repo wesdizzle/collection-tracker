@@ -497,7 +497,10 @@ export function parseRetailBackCatalog(
   }
 
   for (const item of snapshot.retail || []) {
-    if (isStandaloneToyListing(item) || isNonGameRetailTitle(item.name, null)) {
+    if (
+      isStandaloneToyListing(item) ||
+      isNonGameRetailTitle(item.name, item.productType ?? null)
+    ) {
       continue;
     }
     const rawPlatformId = resolveRetailPlatformId(item.platform, item.name);

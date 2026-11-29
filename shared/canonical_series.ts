@@ -245,6 +245,8 @@ export const PROTECTED_NUMBERED_TITLES: string[] = [
   'Gunvolt Chronicles: Luminous Avenger iX',
 ];
 
+// Safe regex boundary: preserves internal commas inside numeric thousands,
+// corporate suffixes, and explicit multi-word titles when splitting comma-delimited tags.
 const PROTECTED_TAG_COMMAS: Array<[RegExp, string]> = [
   [/(\d),(?=\d{3}\b)/g, '$1\u0000'],
   [/,\s*(?=(?:Inc\.|Ltd\.|LLC|Jr\.|Sr\.)(?:\s*(?:,|$)))/gi, '\u0000 '],
@@ -320,20 +322,10 @@ export function normalize(s: string): string {
   return (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
-const DISNEY_INHERENT_PREFIX_RE =
-  /^Disney(?:'s|s)?\s+(?:Infinity|Magical World|Magic Castle|Magical Park|Princess(?:e|es|as)?|Prinzessinnen|Sing It|Sports|Universe|Classic Games|Afternoon|Tsum Tsum|Illusion|Fairies|Party|Hide and Sneak|Kitchen|Channel|Guilty Party|Think|2-Pack|Two Pack|Game \+ TV)\b/i;
-
-const NICKELODEON_INHERENT_PREFIX_RE =
-  /^Nickelodeon(?:'s)?\s+(?:All-Star Brawl|Kart Racers|Party Blast|Dance|Fit|GUTS|Splat Pack|Super Brawl|Nicktoons)\b/i;
-
-const DREAMWORKS_INHERENT_PREFIX_RE =
-  /^DreamWorks(?:'s)?\s+(?:2-in-1|Super Star Kartz)\b/i;
-
-/**
- * Strips known creator, studio, and classic reissue prefixes from game titles or tags.
- */
-export function stripCreatorPrefix(s: string): string {
-  let res = s
+// Safe regex boundary: strips explicit creator/publisher banners ("Tom Clancy's", "Sid Meier's",
+// "Disney-Pixar") rather than using brittle sub-series allowlists to guess Disney/Nickelodeon IPs.
+function stripCreatorBannerOnly(s: string): string {
+  return s
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/^Sid Meier's\s+/i, '')
     .replace(/^Tom Clancy's\s+/i, '')
@@ -349,18 +341,21 @@ export function stripCreatorPrefix(s: string): string {
     .replace(/^Disney(?:'s|s)?[\s/-]+Pixar(?:'s)?\s+/i, '')
     .replace(/^Disney Presents\s+/i, '')
     .replace(/^DreamWorks & Aardman\s+/i, '');
-
-  if (!DISNEY_INHERENT_PREFIX_RE.test(res)) {
-    res = res.replace(/^Disney(?:'s|s)?\s+/i, '');
-  }
-  if (!DREAMWORKS_INHERENT_PREFIX_RE.test(res)) {
-    res = res.replace(/^DreamWorks(?:'s)?\s+/i, '');
-  }
-  if (!NICKELODEON_INHERENT_PREFIX_RE.test(res)) {
-    res = res.replace(/^Nickelodeon(?:'s)?\s+/i, '');
-  }
-  return res;
 }
+
+/**
+ * Strips known creator, studio, network umbrella, and classic reissue prefixes
+ * from game titles or tags so IP comparison resolves to the underlying franchise.
+ */
+export function stripCreatorPrefix(s: string): string {
+  return stripCreatorBannerOnly(s)
+    .replace(/^Disney(?:'s|s)?\s+/i, '')
+    .replace(/^DreamWorks(?:'s)?\s+/i, '')
+    .replace(/^Nickelodeon(?:'s)?\s+/i, '');
+}
+
+// Safe regex boundary: matches grammatical trailing sequence markers (Vol./Part/Episode + number
+// or Roman numerals I..XVI) and Arabic sequel digits rather than classifying compilation entities.
 
 function shouldPreserveTrailingNumber(before: string): boolean {
   const trimmed = before.trimEnd();
@@ -509,6 +504,7 @@ function computeGameCanonicalSeriesInternal(
   game: GameMetadata,
   out: { source: CanonicalSeriesSource },
 ): string {
+  const rawBannerCleanTitle = stripCreatorBannerOnly(game.title || '');
   const cleanTitle = stripCreatorPrefix(game.title || '');
   const titleLower = cleanTitle.toLowerCase();
   const rawCollections = resolveStructuredOrCommaTags(
@@ -518,12 +514,16 @@ function computeGameCanonicalSeriesInternal(
     'collections_list',
   );
 
+  const cleanCollectionTag = (t: string) =>
+    stripCreatorBannerOnly(t.replace(/\([^)]*\)/g, '').trim());
   const cleanTag = (t: string) =>
     stripCreatorPrefix(t.replace(/\([^)]*\)/g, '').trim());
 
   const seriesRaw = rawCollections
     .filter((s) => getSpinoffRedirect(s) !== null)
-    .map((s: string) => (getSpinoffRedirect(s) !== undefined ? s : cleanTag(s)))
+    .map((s: string) =>
+      getSpinoffRedirect(s) !== undefined ? s : cleanCollectionTag(s),
+    )
     .filter((s) => s && getSpinoffRedirect(s) !== null);
   const franchisesRaw = resolveStructuredOrCommaTags(
     game.franchises,
@@ -586,7 +586,10 @@ function computeGameCanonicalSeriesInternal(
   if (titleLower.startsWith('ghost of tsushima')) {
     return 'Ghost of Tsushima';
   }
-  if (titleLower.startsWith('disney infinity')) {
+  if (
+    rawBannerCleanTitle.toLowerCase().startsWith('disney infinity') ||
+    titleLower.startsWith('disney infinity')
+  ) {
     return 'Disney Infinity';
   }
   if (titleLower.startsWith('scribblenauts')) {
@@ -955,6 +958,7 @@ function computeGameCanonicalSeriesInternal(
     titleLower.includes('mario lemieux') ||
     titleLower.startsWith('ssx on tour') ||
     titleLower.startsWith('nba street');
+  // Safe regex boundary: character-word matchers partitioning Mario/Luigi/Yoshi/Wario sub-series.
   const MARIO_WORD_RE = /\b(?:mario(?:'s)?|mariowa)\b/i;
   const LUIGI_WORD_RE = /\bluigi(?:'s)?\b/i;
   const YOSHI_WORD_RE = /\byoshi(?:'s)?\b/i;
@@ -1272,11 +1276,37 @@ function computeGameCanonicalSeriesInternal(
       )
     : rawCandidates;
 
+  let hasStructuralCompilationMeta = false;
+  if (game.metadata_json) {
+    try {
+      const metaParsed = JSON.parse(game.metadata_json) as {
+        game_type?: number | null;
+        igdb_version_parent_id?: number | null;
+        version_parent_igdb_id?: number | null;
+        constituent_games?: unknown[];
+      };
+      if (
+        (Array.isArray(metaParsed?.constituent_games) &&
+          metaParsed.constituent_games.length >= 2) ||
+        (metaParsed?.game_type === 3 &&
+          metaParsed?.igdb_version_parent_id == null &&
+          metaParsed?.version_parent_igdb_id == null)
+      ) {
+        hasStructuralCompilationMeta = true;
+      }
+    } catch {
+      // Ignore malformed metadata_json
+    }
+  }
+  // Safe regex boundary: stop-word scoring guard only prevents arbitrary 1-franchise tie-breaking
+  // on volume/anthology titles when structured IGDB/bundle metadata is absent.
   const isCompilationOrVolumeTitle =
+    hasStructuralCompilationMeta ||
     /\b(collection|classics|anthology|compilation|mega pack|triple pack|double pack|combo pack|bundle|best of|vol\.?|volume)\b/i.test(
       cleanTitle,
     );
   const normTitle = normalize(cleanTitle);
+  const rawNormTitle = normalize(rawBannerCleanTitle);
   const STOP_WORDS = new Set([
     'the',
     'and',
@@ -1317,14 +1347,18 @@ function computeGameCanonicalSeriesInternal(
         (x) => normalize(stripTrailingNumbers(x)) === normCand,
       );
 
-      const isExact = Boolean(normCand) && normTitle === normCand;
+      const isExact =
+        Boolean(normCand) &&
+        (normTitle === normCand || rawNormTitle === normCand);
       const isPrefix =
-        Boolean(normCand) && !isExact && normTitle.startsWith(normCand);
+        Boolean(normCand) &&
+        !isExact &&
+        (normTitle.startsWith(normCand) || rawNormTitle.startsWith(normCand));
       const isSubstring =
         Boolean(normCand) &&
         !isExact &&
         !isPrefix &&
-        normTitle.includes(normCand);
+        (normTitle.includes(normCand) || rawNormTitle.includes(normCand));
       const candWords = cand
         .toLowerCase()
         .split(/[^a-z0-9]+/)
@@ -1359,10 +1393,14 @@ function computeGameCanonicalSeriesInternal(
       // First token match boost (e.g. "Crash" in "Crash Nitro Kart" matching first word of "Crash Bandicoot")
       const candFirstWord = (cand.split(/\s+/)[0] || '').toLowerCase();
       const titleFirstWord = (cleanTitle.split(/\s+/)[0] || '').toLowerCase();
+      const rawTitleFirstWord = (
+        rawBannerCleanTitle.split(/\s+/)[0] || ''
+      ).toLowerCase();
       const hasFirstWordMatch =
         !isCompilationOrVolumeTitle &&
         candFirstWord.length >= 3 &&
-        candFirstWord === titleFirstWord;
+        (candFirstWord === titleFirstWord ||
+          candFirstWord === rawTitleFirstWord);
       if (hasFirstWordMatch) {
         score += 12;
       }
@@ -1418,9 +1456,11 @@ function computeGameCanonicalSeriesInternal(
 
   // FALLBACK
   out.source = 'title_fallback';
-  const prefix = stripTrailingNumbers(
-    stripCreatorPrefix(cleanTitle.split(':')[0].trim()),
-  );
+  const fallbackBase =
+    nonBrandFranchises.length >= 2
+      ? stripCreatorBannerOnly((game.title || '').split(':')[0].trim())
+      : stripCreatorPrefix(cleanTitle.split(':')[0].trim());
+  const prefix = stripTrailingNumbers(fallbackBase);
   const prefixRedir = getSpinoffRedirect(prefix);
   if (prefixRedir) {
     return prefixRedir;
