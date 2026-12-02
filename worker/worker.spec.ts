@@ -16,6 +16,7 @@ import worker, {
   Env,
   type WorkerCanonicalMergeRow,
   CATALOG_CHUNKS_DIRTY_KEY,
+  MAINTENANCE_PAUSE_CRONS_KEY,
   DAILY_CATALOG_WRITE_BUDGET,
   FREE_TIER_TAILER_SLICE_LIMIT,
   FREE_TIER_TAILER_TICK_WRITE_BUDGET,
@@ -65,6 +66,7 @@ import worker, {
   syncWorkerLaunchDayNotifications,
   syncWorkerNsCollectors,
   syncWorkerPs5Db,
+  syncWorkerPsVitaDb,
   syncWorkerRetailBackCatalog,
   syncWorkerRetailDeals,
   syncWorkerRetailPreOrders,
@@ -5966,10 +5968,12 @@ describe('Worker API Logic', () => {
         };
 
         db.exec(`
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, source)
+          VALUES (93010, 1, 'Doom II', 'doom2', 'USA', 'Doom II (USA).gba', 'dat');
           INSERT INTO games (stable_id, id, title, platform_id, canonical_series, igdb_id)
           VALUES (9301, 'doom-ii-gba', 'Doom II', 1, 'Doom II', NULL);
-          INSERT INTO game_releases (id, game_id, region)
-          VALUES ('doom-ii-gba-usa', 9301, 'USA');
+          INSERT INTO game_releases (id, game_id, region, rom_name, canonical_release_id, verified_source)
+          VALUES ('doom-ii-gba-usa', 9301, 'USA', 'Doom II (USA).gba', 93010, 'dat');
           INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored)
           VALUES (1, 'series', 'Doom', 4, 'home', 0);
         `);
@@ -6025,11 +6029,16 @@ describe('Worker API Logic', () => {
             (9311, 'hollow-knight-switch', 'Hollow Knight', 26, NULL, 'Hollow Knight', 14593),
             (9312, 'hollow-knight-silksong-switch', 'Hollow Knight: Silksong', 26, 'Hollow Knight', 'Hollow Knight', NULL),
             (9313, 'doom-eternal-switch', 'Doom Eternal', 26, 'Doom', 'Doom Eternal', NULL);
-          INSERT INTO game_releases (id, game_id, region)
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source)
           VALUES
-            ('hollow-knight-switch-usa', 9311, 'USA'),
-            ('hollow-knight-silksong-switch-usa', 9312, 'USA'),
-            ('doom-eternal-switch-usa', 9313, 'USA');
+            (93110, 26, 'Hollow Knight', 'hollowknight', 'USA', 'nintendo_revised'),
+            (93120, 26, 'Hollow Knight: Silksong', 'hollowknightsilksong', 'USA', 'nintendo_revised'),
+            (93130, 26, 'Doom Eternal', 'doometernal', 'USA', 'nintendo_revised');
+          INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source)
+          VALUES
+            ('hollow-knight-switch-usa', 9311, 'USA', 93110, 'nintendo_revised'),
+            ('hollow-knight-silksong-switch-usa', 9312, 'USA', 93120, 'nintendo_revised'),
+            ('doom-eternal-switch-usa', 9313, 'USA', 93130, 'nintendo_revised');
           INSERT INTO user_game_releases (user_id, release_id, ownership_status)
           VALUES (1, 'hollow-knight-switch-usa', 1);
           INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored)
@@ -6126,12 +6135,14 @@ describe('Worker API Logic', () => {
 
         db.exec(`
           UPDATE platforms SET igdb_id = 130, launch_date = '2017-03-03' WHERE id = 26;
+          INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source)
+          VALUES (94010, 26, 'Steady State Game', 'steadystategame', 'USA', 'nintendo_revised');
           INSERT INTO games (stable_id, id, title, platform_id, collections, canonical_series, igdb_id)
           VALUES (9401, 'steady-state-switch', 'Steady State Game', 26, 'Steady', 'Steady', 77001);
-          INSERT INTO game_releases (id, game_id, region, release_date)
+          INSERT INTO game_releases (id, game_id, region, release_date, canonical_release_id, verified_source)
           VALUES
-            ('steady-usa', 9401, 'USA', NULL),
-            ('steady-jpn', 9401, 'Japan', '2020-01-01');
+            ('steady-usa', 9401, 'USA', NULL, 94010, 'nintendo_revised'),
+            ('steady-jpn', 9401, 'Japan', '2020-01-01', NULL, NULL);
           INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored)
           VALUES (1, 'series', 'Steady', 2, 'home', 0);
         `);
@@ -8581,6 +8592,8 @@ describe('Worker API Logic', () => {
       };
 
       let tokenShouldFail = false;
+      let tokenSubClaim = 'sub-r2-admin';
+      let tokenEmailClaim = 'admin@example.com';
       let activeNonce = '';
       const fetchSpy = vi
         .spyOn(globalThis, 'fetch')
@@ -8602,12 +8615,12 @@ describe('Worker API Logic', () => {
             const jwtPayload = b64UrlStr(
               JSON.stringify({
                 iss: 'https://id.example.com',
-                sub: 'sub-r2-admin',
+                sub: tokenSubClaim,
                 aud: 'collection-tracker',
                 exp: nowSec + 600,
                 iat: nowSec,
                 nonce: activeNonce,
-                email: 'admin@example.com',
+                email: tokenEmailClaim,
                 email_verified: true,
                 preferred_username: 'alice',
                 role: 'admin',
@@ -8695,6 +8708,30 @@ describe('Worker API Logic', () => {
         expect(silentCbRes.headers.get('Location')).toBe(
           'https://collection-tracker.example.com/?sso=checked',
         );
+
+        // D1: Non-numeric OIDC sub under degraded D1 + missing R2 returns HTTP 503 instead of admin user id 1
+        tokenShouldFail = false;
+        tokenSubClaim = 'oidc-nonnumeric-unknown-user';
+        tokenEmailClaim = 'unknown@example.com';
+        const degradedLoginRes = await worker.fetch(
+          new Request('https://collection-tracker.example.com/api/auth/login'),
+          { ...degradedEnv, BACKUP_BUCKET: undefined },
+        );
+        const degradedUrl = new URL(degradedLoginRes.headers.get('Location')!);
+        const degradedState = degradedUrl.searchParams.get('state')!;
+        activeNonce = degradedUrl.searchParams.get('nonce')!;
+        const degradedCookie = degradedLoginRes.headers
+          .getSetCookie()
+          .find((c) => c.startsWith(`${HOST_OIDC_STATE_COOKIE}=`))!;
+        const degraded503Res = await worker.fetch(
+          new Request(
+            `https://collection-tracker.example.com/api/auth/callback?code=c-degraded-503&state=${encodeURIComponent(degradedState)}`,
+            { headers: { Cookie: degradedCookie.split(';')[0] } },
+          ),
+          { ...degradedEnv, BACKUP_BUCKET: undefined },
+        );
+        expect(degraded503Res.status).toBe(503);
+        expect(degraded503Res.headers.get('Set-Cookie')).toBeNull();
       } finally {
         fetchSpy.mockRestore();
         if (prevCaches === undefined) {
@@ -9970,7 +10007,13 @@ describe('Worker API Logic', () => {
               title: 'Metroid Prime 4',
               platformName: 'Nintendo Switch',
               gameSlug: 'metroid-1',
-              releases: [{ id: 'metroid-1-rel', region: 'USA' }],
+              releases: [
+                {
+                  id: 'metroid-1-rel',
+                  region: 'USA',
+                  isSourceVerified: true,
+                },
+              ],
             },
             {
               stableId: 702,
@@ -9980,7 +10023,13 @@ describe('Worker API Logic', () => {
               title: 'Metroid Dread',
               platformName: 'Nintendo Switch',
               gameSlug: 'metroid-2',
-              releases: [{ id: 'metroid-2-rel', region: 'USA' }],
+              releases: [
+                {
+                  id: 'metroid-2-rel',
+                  region: 'USA',
+                  isSourceVerified: true,
+                },
+              ],
             },
           ],
           { notifySubscribers: true },
@@ -10020,7 +10069,13 @@ describe('Worker API Logic', () => {
             seriesTrackable: true,
             title: `Metroid Part ${idx + 3}`,
             gameSlug: `m-${idx + 3}`,
-            releases: [{ id: `m-${idx + 3}-rel`, region: 'USA' }],
+            releases: [
+              {
+                id: `m-${idx + 3}-rel`,
+                region: 'USA',
+                canonicalReleaseId: 900 + idx,
+              },
+            ],
           })),
           { notifySubscribers: true },
         );
@@ -10253,10 +10308,40 @@ describe('Worker API Logic', () => {
             canonicalSeries: 'Metroid',
             seriesTrackable: true,
             title: 'Metroid Dread',
-            releases: [{ id: '1-1', region: 'USA' }],
+            releases: [
+              {
+                id: '1-1',
+                region: 'USA',
+                canonicalReleaseId: 5001,
+                isSourceVerified: true,
+              },
+            ],
           },
         ]);
         expect(added).toBe(1);
+
+        // D3: Unverified releases without canonical_release_id or rom_name must NOT be auto-wishlisted
+        const blockedUnverified = await evaluateTrackingRulesForNewGames(
+          legacyEnv,
+          [
+            {
+              stableId: 2,
+              platformId: 26,
+              canonicalSeries: 'Metroid',
+              seriesTrackable: true,
+              title: 'Unverified Metroid Stub',
+              releases: [
+                {
+                  id: '2-1',
+                  region: 'USA',
+                  canonicalReleaseId: null,
+                  romName: null,
+                },
+              ],
+            },
+          ],
+        );
+        expect(blockedUnverified).toBe(0);
       } finally {
         legacyDb.close();
       }
@@ -12205,6 +12290,304 @@ describe('Worker API Logic', () => {
       } finally {
         rateLimitSpy.mockRestore();
       }
+    });
+
+    it('syncWorkerPsVitaDb is SHA-256 hash-gated, links Vita physical releases, sets dirty flags, and runs at 03:00 UTC', async () => {
+      db.exec(`
+        INSERT INTO platforms (id, name, display_name) VALUES (33, 'vita', 'PlayStation Vita') ON CONFLICT DO NOTHING;
+        INSERT INTO games (stable_id, id, title, platform_id) VALUES (8501, '8501', 'Persona 4 Golden', 33);
+        INSERT INTO game_releases (id, game_id, region, canonical_release_id) VALUES ('8501-1', 8501, 'USA', NULL);
+      `);
+      const vitaCsv = [
+        'Title,NA Availability,EU Availability,Asia Availability,JA Availability,Unreleased',
+        'Persona 4 Golden,PCSE-00120,,,,',
+      ].join('\n');
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) => {
+          const url = String(input);
+          if (url.includes('10jyD1_ysg2Q97YQe1vl9iTpf6IfvoQbZJ5ddP18R-_w')) {
+            return new Response(vitaCsv, { status: 200 });
+          }
+          return new Response(
+            'Title,Physical Publisher,Limited,ESRB SKU,PEGI Rating\n',
+            {
+              status: 200,
+            },
+          );
+        });
+
+      try {
+        const res1 = await syncWorkerPsVitaDb(mockEnv);
+        expect(res1.checked).toBe(true);
+        expect(res1.hashMatch).toBe(false);
+        expect(res1.addedCanonical).toBe(1);
+        expect(res1.linkedReleases).toBe(1);
+
+        const rel = db
+          .prepare(
+            `SELECT canonical_release_id, serial_code, verified_source FROM game_releases WHERE id = '8501-1'`,
+          )
+          .get() as {
+          canonical_release_id: number | null;
+          serial_code: string | null;
+          verified_source: string | null;
+        };
+        expect(rel.canonical_release_id).toBeTruthy();
+        expect(rel.serial_code).toBe('PCSE-00120');
+        expect(rel.verified_source).toBe('psvitadb');
+
+        const hashRow = db
+          .prepare(
+            `SELECT value FROM sync_state WHERE key = 'psvitadb_sync_hash'`,
+          )
+          .get() as { value: string } | undefined;
+        expect(hashRow?.value).toBeTruthy();
+
+        const res2 = await syncWorkerPsVitaDb(mockEnv);
+        expect(res2.hashMatch).toBe(true);
+        expect(res2.writesUsed).toBe(0);
+
+        const seenUrls: string[] = [];
+        fetchSpy.mockImplementation(async (input) => {
+          seenUrls.push(String(input));
+          return new Response(vitaCsv, { status: 200 });
+        });
+        await worker.scheduled(
+          {
+            cron: '0 * * * *',
+            scheduledTime: Date.parse('2026-12-01T03:00:00Z'),
+          } as unknown as ScheduledEvent,
+          mockEnv,
+          {} as ExecutionContext,
+        );
+        expect(
+          seenUrls.some((u) =>
+            u.includes('10jyD1_ysg2Q97YQe1vl9iTpf6IfvoQbZJ5ddP18R-_w'),
+          ),
+        ).toBe(true);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('syncWorkerSerialStation bisects poisoned pages (100 -> 4x25), bypasses 100%-poisoned pages via canary probe, holds on total outage, and enriches missing serials', async () => {
+      db.exec(`
+        INSERT INTO sync_state (key, value) VALUES ('serialstation_cursor_offset', '3700');
+        INSERT INTO games (stable_id, id, title, platform_id) VALUES (8601, '8601', 'Slime Rancher: Deluxe Edition', 34);
+        INSERT INTO game_releases (id, game_id, region, canonical_release_id) VALUES ('8601-1', 8601, 'USA', NULL);
+      `);
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) => {
+          const url = new URL(String(input));
+          const nameParam = url.searchParams.get('name');
+          const off = Number(url.searchParams.get('offset') ?? '0');
+          const lim = Number(url.searchParams.get('limit') ?? '100');
+
+          if (nameParam) {
+            return Response.json({
+              count: 1,
+              items: [
+                {
+                  name: 'Slime Rancher',
+                  regions: ['America'],
+                  title_id: 'CUSA19121',
+                  edition: 'Deluxe Edition',
+                  release_type: 'PHYSICAL',
+                  barcode: '811949032249',
+                },
+              ],
+            });
+          }
+          if (off === 3700 && lim === 100) {
+            return new Response('Internal Server Error', { status: 500 });
+          }
+          if (lim === 25 && off === 3725) {
+            return new Response('Internal Server Error', { status: 500 });
+          }
+          if (lim === 25 && off >= 3700 && off < 3800) {
+            return Response.json({
+              count: 5000,
+              items: [
+                {
+                  name: `Bisect PS4 ${off}`,
+                  regions: ['America'],
+                  title_id: `CUSA${String(30000 + off).slice(-5)}`,
+                  edition: 'Original',
+                  release_type: 'PHYSICAL',
+                },
+              ],
+            });
+          }
+          return Response.json({
+            count: 5000,
+            items: Array.from({ length: 100 }, (_, i) => ({
+              name: `PS3 Skip ${off + i}`,
+              regions: ['America'],
+              title_id: `BLUS${String(10000 + off + i)}`,
+              edition: 'Original',
+              release_type: 'PHYSICAL',
+            })),
+          });
+        });
+
+      try {
+        const res = await syncWorkerSerialStation(mockEnv, {
+          force: true,
+          maxPages: 2,
+          bisectPoisonedPages: true,
+          targetedUnenrichedLimit: 2,
+        });
+        expect(res.error).toBeUndefined();
+        expect(res.pagesFetched).toBe(2);
+        expect(res.nextOffset).toBe(3900);
+        expect(res.addedCanonical).toBeGreaterThanOrEqual(4);
+
+        const slime = db
+          .prepare(
+            `SELECT serial_code, barcode, verified_source FROM game_releases WHERE id = '8601-1'`,
+          )
+          .get() as {
+          serial_code: string | null;
+          barcode: string | null;
+          verified_source: string | null;
+        };
+        expect(slime).toEqual({
+          serial_code: 'CUSA19121',
+          barcode: '811949032249',
+          verified_source: 'serialstation',
+        });
+
+        // Verify canary advances cursor when all 4x25 sub-slices fail while API root offset=0 responds 200
+        db.prepare(
+          `UPDATE sync_state SET value = '4100' WHERE key = 'serialstation_cursor_offset'`,
+        ).run();
+        fetchSpy.mockImplementation(async (input) => {
+          const url = new URL(String(input));
+          const off = Number(url.searchParams.get('offset') ?? '0');
+          const lim = Number(url.searchParams.get('limit') ?? '100');
+          if (off === 0 && lim === 1) {
+            return Response.json({ count: 5000, items: [] });
+          }
+          return new Response('Internal Server Error', { status: 500 });
+        });
+        const canaryAdv = await syncWorkerSerialStation(mockEnv, {
+          force: true,
+          maxPages: 1,
+          bisectPoisonedPages: true,
+        });
+        expect(canaryAdv.error).toBeUndefined();
+        expect(canaryAdv.nextOffset).toBe(4200);
+
+        // Verify cursor holds when even canary offset=0&limit=1 fails (total outage)
+        fetchSpy.mockResolvedValue(
+          new Response('Service Unavailable', { status: 503 }),
+        );
+        const outage = await syncWorkerSerialStation(mockEnv, {
+          force: true,
+          maxPages: 1,
+          bisectPoisonedPages: true,
+        });
+        expect(outage.error).toContain('503');
+        expect(outage.nextOffset).toBe(4200);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('worker.scheduled skips execution when maintenance_pause_crons = 1', async () => {
+      db.prepare(
+        `INSERT INTO sync_state (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = '1'`,
+      ).run(MAINTENANCE_PAUSE_CRONS_KEY);
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response('', { status: 500 }));
+      try {
+        await worker.scheduled(
+          {
+            cron: '0 * * * *',
+            scheduledTime: Date.parse('2026-12-01T03:00:00Z'),
+          } as unknown as ScheduledEvent,
+          mockEnv,
+          {} as ExecutionContext,
+        );
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(
+          logSpy.mock.calls.some((args) =>
+            args.some(
+              (a) =>
+                typeof a === 'object' &&
+                a !== null &&
+                (a as Record<string, unknown>)['job_name'] === 'scheduled' &&
+                (a as Record<string, unknown>)['status'] === 'SKIPPED',
+            ),
+          ),
+        ).toBe(true);
+      } finally {
+        logSpy.mockRestore();
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('applyWorkerCanonicalHierarchyMerge keeps unvarianted storefront embedded-edition titles distinct from Tier-1 base releases', async () => {
+      db.exec(`
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, rom_crc, source)
+        VALUES (8701, 34, 'Borderlands 3 (USA)', 'borderlands3', 'USA', NULL, 'ABCD1234', 'dat');
+      `);
+      const existingRows = db
+        .prepare(
+          `SELECT id, platform_id, raw_title, normalized_title, region, variants, rom_name, rom_crc, serial_code, barcode, publisher, source FROM canonical_releases WHERE platform_id = 34 AND normalized_title = 'borderlands3'`,
+        )
+        .all() as WorkerCanonicalMergeRow[];
+
+      const mergeRes = await applyWorkerCanonicalHierarchyMerge(
+        mockEnv,
+        [
+          {
+            platform_id: 34,
+            raw_title: 'Borderlands 3 Deluxe',
+            normalized_title: 'borderlands3deluxe',
+            region: 'USA',
+            variants: null,
+            rom_name: null,
+            rom_crc: null,
+            serial_code: null,
+            barcode: '810105679999',
+            publisher: 'PNP Games',
+            source: 'retail_catalog',
+          },
+        ],
+        existingRows,
+        {
+          touchedPlatforms: [34],
+          maxWriteBudget: 500,
+          loadPostInsertRows: async () => [],
+        },
+      );
+
+      expect(mergeRes.addedCanonical).toBe(1);
+      expect(mergeRes.enrichedCanonical).toBe(0);
+      const inserted = db
+        .prepare(
+          `SELECT raw_title, variants, source FROM canonical_releases WHERE normalized_title = 'borderlands3deluxe'`,
+        )
+        .all() as Array<{
+        raw_title: string;
+        variants: string | null;
+        source: string;
+      }>;
+      expect(inserted).toEqual([
+        {
+          raw_title: 'Borderlands 3 Deluxe',
+          variants: null,
+          source: 'retail_catalog',
+        },
+      ]);
     });
   });
 
@@ -16148,6 +16531,228 @@ describe('Worker API Logic', () => {
           )
           .all();
         expect(persistedKeys).toEqual([]);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('C1 disambiguates dated pre-order listings between exact base game and subtitle/edition sibling', async () => {
+      db.exec(`
+        DELETE FROM sync_state WHERE key = 'retail_preorders_hash';
+        INSERT OR IGNORE INTO platforms (id, name, display_name) VALUES (26, 'nintendo-switch', 'Switch');
+        INSERT INTO games (stable_id, id, title, platform_id) VALUES
+          (57049, '57049', 'Romancing SaGa 3', 26),
+          (62096, '62096', 'Romancing SaGa 3: Destinies United', 26);
+        INSERT INTO game_releases (id, game_id, region, release_date, canonical_release_id) VALUES
+          ('57049-1', 57049, 'USA', '2019-11-11', NULL),
+          ('62096-1', 62096, 'USA', '2027-02-04', NULL);
+      `);
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) => {
+          const urlStr = String(input);
+          if (urlStr.includes('open.er-api.com')) {
+            return Response.json({ rates: { USD: 0.75 } });
+          }
+          if (
+            urlStr.includes('pnpgamesonline.com') &&
+            urlStr.includes('13767')
+          ) {
+            return Response.json([
+              {
+                id: 88001,
+                name: 'Romancing Saga 3 - Switch PREORDER - ESTIMATED SHIP DATE FEB 4 2027',
+                permalink: 'https://pnpgamesonline.com/product/rs3-2027/',
+                sku: 'PNP-RS3-2027',
+                on_sale: false,
+                is_in_stock: true,
+                short_description: '<p>ESTIMATED SHIP DATE FEB 4 2027</p>',
+                prices: {
+                  price: '6999',
+                  regular_price: '6999',
+                  sale_price: '6999',
+                  currency_minor_unit: 2,
+                },
+                attributes: [
+                  {
+                    taxonomy: 'pa_platform',
+                    terms: [{ name: 'Switch' }],
+                  },
+                ],
+              },
+            ]);
+          }
+          return Response.json([]);
+        });
+
+      try {
+        await syncWorkerRetailPreOrders(mockEnv);
+        const oldRow = db
+          .prepare(
+            `SELECT verified_source, retail_url FROM games g JOIN game_releases r ON r.game_id = g.stable_id WHERE g.stable_id = 57049`,
+          )
+          .get() as {
+          verified_source: string | null;
+          retail_url: string | null;
+        };
+        const newRow = db
+          .prepare(
+            `SELECT verified_source, retail_url FROM games g JOIN game_releases r ON r.game_id = g.stable_id WHERE g.stable_id = 62096`,
+          )
+          .get() as {
+          verified_source: string | null;
+          retail_url: string | null;
+        };
+        expect(oldRow.verified_source).toBeNull();
+        expect(oldRow.retail_url).toBeNull();
+        expect(newRow.verified_source).toBe('retail_catalog');
+        expect(newRow.retail_url).toBe(
+          'https://pnpgamesonline.com/product/rs3-2027/',
+        );
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('D2 verifies existing catalog games for sold-out boutique listings without rewriting retail_url or notifying', async () => {
+      db.exec(`
+        DELETE FROM sync_state WHERE key = 'boutique_feed_hash';
+        INSERT OR IGNORE INTO platforms (id, name, display_name) VALUES (33, 'ps-vita', 'PlayStation Vita');
+        INSERT INTO games (stable_id, id, title, platform_id, retail_url) VALUES
+          (88101, '88101', 'Sold Out Boutique Game', 33, 'https://existing.example.com/item');
+        INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source) VALUES
+          ('88101-1', 88101, 'USA', NULL, NULL);
+      `);
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) => {
+          const urlStr = String(input);
+          if (
+            urlStr.includes('limitedrungames.com/collections/all/products.json')
+          ) {
+            return Response.json({
+              products: [
+                {
+                  id: 77881,
+                  title: 'Limited Run #999: Sold Out Boutique Game (Vita)',
+                  handle: 'sold-out-boutique-game-vita',
+                  tags: ['Vita'],
+                  variants: [
+                    {
+                      title: 'Default Title',
+                      price: '29.99',
+                      available: false,
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          if (urlStr.includes('limitedgamenews.com')) {
+            return Response.json([]);
+          }
+          if (urlStr.includes('/products.json')) {
+            return Response.json({ products: [] });
+          }
+          return Response.json([]);
+        });
+
+      try {
+        await syncWorkerBoutiquePreOrders(mockEnv);
+        const rel = db
+          .prepare(
+            `SELECT verified_source, canonical_release_id FROM game_releases WHERE id = '88101-1'`,
+          )
+          .get() as {
+          verified_source: string | null;
+          canonical_release_id: number | null;
+        };
+        const game = db
+          .prepare(`SELECT retail_url FROM games WHERE stable_id = 88101`)
+          .get() as { retail_url: string | null };
+        expect(rel.verified_source).toBe('retail_catalog');
+        expect(rel.canonical_release_id).not.toBeNull();
+        expect(game.retail_url).toBe('https://existing.example.com/item');
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('D9 retains Multimedia/Applications DAT entries only when matched to IGDB-cataloged games and B6 scores psvitadb/curated_physical without future-date fallback', async () => {
+      db.exec(`
+        DELETE FROM user_game_releases;
+        DELETE FROM game_releases;
+        DELETE FROM games;
+        INSERT OR IGNORE INTO platforms (id, name, display_name) VALUES
+          (30, 'ps2', 'PlayStation 2'),
+          (26, 'nintendo-switch', 'Switch'),
+          (33, 'ps-vita', 'PlayStation Vita'),
+          (49, 'xbox-one', 'Xbox One');
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id) VALUES
+          (42557, '42557', 'The Document of Metal Gear Solid 2', 30, 42557),
+          (99401, '99401', 'Future Unverified Stub', 26, NULL),
+          (99402, '99402', 'Vita Physical Verified', 33, 99402),
+          (99403, '99403', 'Curated Physical Verified', 49, 99403);
+        INSERT INTO game_releases (id, game_id, region, release_date, canonical_release_id, verified_source) VALUES
+          ('42557-2', 42557, 'USA', '2002-09-12', NULL, NULL),
+          ('99401-1', 99401, 'USA', '2099-12-31', NULL, NULL),
+          ('99402-1', 99402, 'USA', '2016-01-01', NULL, 'psvitadb'),
+          ('99403-1', 99403, 'USA', '2020-05-26', NULL, 'curated_physical');
+      `);
+
+      const ps2Dat = `<?xml version="1.0"?>
+<datafile>
+  <header><name>Sony - PlayStation 2</name></header>
+  <game name="Document of Metal Gear Solid 2, The (USA)">
+    <category>Multimedia</category>
+    <rom name="Document of Metal Gear Solid 2, The (USA).iso" size="1024" crc="aa11aa11"/>
+  </game>
+  <game name="Uncataloged Demo Utility (USA)">
+    <category>Applications</category>
+    <rom name="Uncataloged Demo Utility (USA).iso" size="1024" crc="bb22bb22"/>
+  </game>
+  <game name="Magazine Demo Disc (USA)">
+    <category>Demos</category>
+    <rom name="Magazine Demo Disc (USA).iso" size="1024" crc="cc33cc33"/>
+  </game>
+</datafile>`;
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const url = String(input);
+          if (url.includes('redump.info/datfile/')) {
+            if (init?.method === 'HEAD') {
+              return new Response(null, { status: 200 });
+            }
+            return new Response(ps2Dat, {
+              status: 200,
+              headers: { ETag: '"ps2-d9-v1"' },
+            });
+          }
+          return new Response('', { status: 404 });
+        });
+
+      try {
+        await syncWorkerDats(mockEnv, { targetSlugs: ['ps2'], force: true });
+        const keptRows = db
+          .prepare(
+            `SELECT raw_title, rom_name FROM canonical_releases WHERE platform_id = 30 AND source = 'dat'`,
+          )
+          .all() as Array<{ raw_title: string; rom_name: string | null }>;
+        expect(keptRows.map((r) => r.raw_title)).toEqual([
+          'The Document of Metal Gear Solid 2',
+        ]);
+        expect(keptRows.map((r) => r.rom_name)).toEqual([
+          'Document of Metal Gear Solid 2, The (USA).iso',
+        ]);
+
+        const stats = await recomputeCatalogCoverageStats(mockEnv);
+        // Verified releases: 42557-2 (linked by D9 dat sync), 99402-1 (psvitadb), 99403-1 (curated_physical); 99401-1 future unverified excluded
+        expect(stats.verifiedReleases).toBe(3);
+        expect(stats.totalReleases).toBe(4);
       } finally {
         fetchSpy.mockRestore();
       }

@@ -481,13 +481,14 @@ describe('ItemDetailComponent', () => {
     expect(igdbLink.getAttribute('target')).toBe('_blank');
   });
 
-  it('should display Nintendo Revised attribution pill for Switch 1 & Switch 2 games', async () => {
+  it('should display Nintendo Revised attribution pill only when verified by nintendo_revised', async () => {
     vi.spyOn(collectionService, 'getGameById').mockReturnValue(
       of({
         ...mockGame,
         platform_id: 26,
         platform: 'Nintendo Switch',
         title: 'Super Mario Odyssey',
+        source: 'nintendo_revised',
       }),
     );
     paramMapSubject.next(convertToParamMap({ id: '1', type: 'game' }));
@@ -502,6 +503,34 @@ describe('ItemDetailComponent', () => {
       'docs.google.com/spreadsheets/d/1CEABCBrPv1tWf89hSZqUunK0JW-sQo8XpxuvZhdtHQs',
     );
     expect(sheetLink.textContent).toContain('Nintendo Revised Sheet');
+
+    vi.spyOn(collectionService, 'getGameById').mockReturnValue(
+      of({
+        ...mockGame,
+        platform_id: 26,
+        platform: 'Nintendo Switch',
+        title: 'Unrevised Switch Release',
+        source: 'nscollectors',
+        releases: [
+          {
+            id: 'rel-unrevised',
+            game_id: 1,
+            region: 'USA',
+            source: 'nscollectors',
+            has_media: 0,
+            ownership_status: 2,
+          },
+        ],
+      }),
+    );
+    paramMapSubject.next(convertToParamMap({ id: '2', type: 'game' }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).not.toContain(
+      'Nintendo Revised Sheet',
+    );
   });
 
   it('should display Switch revision variant, serial code, and sheet comments without raw filename or CRC32', async () => {

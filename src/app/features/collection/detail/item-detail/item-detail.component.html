@@ -90,7 +90,7 @@
                 <span>IGDB Linked ({{ constituentGames().length }} Games)</span>
               </div>
             }
-            @if (g.platform_id === 26 || g.platform_id === 27) {
+            @if (hasNintendoRevisedVerification(g)) {
               <a
                 href="https://docs.google.com/spreadsheets/d/1CEABCBrPv1tWf89hSZqUunK0JW-sQo8XpxuvZhdtHQs/edit?gid=0#gid=0"
                 target="_blank"
@@ -130,29 +130,36 @@
               </div>
             }
             @if (getPrimaryVerificationLink(g); as verifyLink) {
-              @if (verifyLink.url) {
-                <a
-                  [href]="verifyLink.url"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="stat-pill active physical interactive"
-                  data-testid="primary-verification-link"
-                  [title]="verifyLink.tooltip"
-                >
-                  <span class="icon"><app-icon name="link" [size]="14" /></span>
-                  <span>{{ verifyLink.label }} ↗</span>
-                </a>
-              } @else {
-                <span
-                  class="stat-pill active physical"
-                  data-testid="primary-verification-badge"
-                  [title]="verifyLink.tooltip"
-                >
-                  <span class="icon"
-                    ><app-icon name="verified-badge" [size]="14"
-                  /></span>
-                  <span>{{ verifyLink.label }}</span>
-                </span>
+              @if (
+                !hasNintendoRevisedVerification(g) ||
+                verifyLink.source !== 'nintendo_revised'
+              ) {
+                @if (verifyLink.url) {
+                  <a
+                    [href]="verifyLink.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="stat-pill active physical interactive"
+                    data-testid="primary-verification-link"
+                    [title]="verifyLink.tooltip"
+                  >
+                    <span class="icon"
+                      ><app-icon name="link" [size]="14"
+                    /></span>
+                    <span>{{ verifyLink.label }} ↗</span>
+                  </a>
+                } @else {
+                  <span
+                    class="stat-pill active physical"
+                    data-testid="primary-verification-badge"
+                    [title]="verifyLink.tooltip"
+                  >
+                    <span class="icon"
+                      ><app-icon name="verified-badge" [size]="14"
+                    /></span>
+                    <span>{{ verifyLink.label }}</span>
+                  </span>
+                }
               }
             }
           </div>

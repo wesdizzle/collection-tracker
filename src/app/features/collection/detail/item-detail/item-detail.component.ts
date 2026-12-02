@@ -1061,6 +1061,18 @@ export class ItemDetailComponent {
     return isDisc ? 'Single Disc' : 'Single Cartridge';
   }
 
+  public hasNintendoRevisedVerification(game: Game): boolean {
+    if (game.platform_id !== 26 && game.platform_id !== 27) {
+      return false;
+    }
+    const isNintendoRevised = (src: string | null | undefined): boolean =>
+      (src || '').trim().toLowerCase() === 'nintendo_revised';
+    if (isNintendoRevised(game.source)) {
+      return true;
+    }
+    return Boolean(game.releases?.some((rel) => isNintendoRevised(rel.source)));
+  }
+
   public getReleaseVerificationLink(
     game: Game,
     release: GameRelease,

@@ -1332,10 +1332,7 @@ export class CollectionService implements OnDestroy {
       rom_name: phase1Match.rom_name ?? overlaid.rom_name,
       is_source_verified:
         phase1Match.is_source_verified !== undefined
-          ? Math.max(
-              Number(overlaid.is_source_verified ?? 0),
-              Number(phase1Match.is_source_verified ?? 0),
-            )
+          ? Number(phase1Match.is_source_verified ?? 0)
           : overlaid.is_source_verified,
       canonical_series:
         phase1Match.canonical_series || overlaid.canonical_series,

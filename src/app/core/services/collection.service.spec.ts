@@ -2155,6 +2155,142 @@ describe('CollectionService', () => {
       expect(persisted?.canonical_release_id).toBe(9001);
     });
 
+    it('clears stale cached is_source_verified = 1 when live Phase 1 reports is_source_verified = 0 (D8)', async () => {
+      const storeMap = new Map<
+        number,
+        {
+          state: { games: Game[]; catalogVersion?: string | null };
+          updatedAt: number;
+        }
+      >();
+      const staleCachedRow: Game = {
+        id: '50200-1',
+        game_id: 'revoked-game',
+        stable_id: 50200,
+        title: 'Revoked Game',
+        platform_id: 49,
+        platform: 'Xbox One',
+        ownership_status: 2,
+        play_status: 0,
+        has_media: 0,
+        is_source_verified: 1,
+        canonical_release_id: 9999,
+        source: 'retail_catalog',
+        serial_code: null,
+      } as Game;
+      storeMap.set(1, {
+        state: {
+          catalogVersion: 'v2026-11-23:v2',
+          games: [staleCachedRow],
+        },
+        updatedAt: 1000,
+      });
+
+      const internal = service as unknown as {
+        offlineStore: {
+          getStoredState: (uid: number) => Promise<unknown>;
+          saveStateLocally: (
+            state: {
+              games: Game[];
+              toys: unknown[];
+              platforms: unknown[];
+              journalEntries: unknown[];
+              catalogVersion?: string | null;
+            },
+            updatedAtMs: number,
+            pendingSync: boolean,
+            uid: number,
+          ) => Promise<void>;
+        };
+      };
+      vi.spyOn(internal.offlineStore, 'getStoredState').mockImplementation(
+        async (uid: number) => storeMap.get(uid) ?? null,
+      );
+      vi.spyOn(internal.offlineStore, 'saveStateLocally').mockImplementation(
+        async (state, updatedAt, _pending, uid) => {
+          storeMap.set(uid, {
+            state: {
+              games: state.games,
+              catalogVersion: state.catalogVersion ?? null,
+            },
+            updatedAt,
+          });
+        },
+      );
+
+      service.setCurrentUserForTesting({
+        id: 1,
+        email: 'alice@example.com',
+        username: 'alice',
+        role: 'admin',
+        isPublic: false,
+        homeRegion: 'USA',
+        displayName: 'Alice',
+        bio: null,
+      });
+
+      const pRefresh = service.refreshAll();
+      httpMock.expectOne('/api/games').flush(
+        [
+          {
+            ...staleCachedRow,
+            is_source_verified: 0,
+            canonical_release_id: null,
+            source: null,
+          },
+        ],
+        { headers: { 'X-Catalog-Partial': '1' } },
+      );
+      httpMock.expectOne('/api/toys').flush([]);
+      httpMock.expectOne('/api/platforms').flush([]);
+      await pRefresh;
+      httpMock
+        .match('/api/prices/cached?sync=1')
+        .forEach((r) =>
+          r.flush({ configured: false, prices: {}, overrides: {} }),
+        );
+
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      httpMock.expectOne('/api/catalog/games?manifest=1').flush({
+        version: 'v2026-11-23:v2',
+        timestamp: '2026-11-23T12:00:00Z',
+        totalRows: 1,
+        chunkSize: 3500,
+        chunkCount: 1,
+        maxStableId: 50200,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      httpMock
+        .expectOne('/api/user/collection-overlay?since_stable_id=50200')
+        .flush({
+          version: 'v2026-11-23:v2',
+          timestamp: '2026-11-23T12:00:00Z',
+          maxStableId: 50200,
+          ugr: [
+            {
+              release_id: '50200-1',
+              ownership_status: 2,
+              has_media: 0,
+              has_case: 0,
+              has_manual: 0,
+            },
+          ],
+          ug: [],
+          deltaGames: [],
+        });
+
+      await service.ensureFullCatalogLoaded();
+      const merged = service.games().find((g) => g.id === '50200-1');
+      expect(merged?.is_source_verified).toBe(0);
+      expect(merged?.canonical_release_id).toBeNull();
+      expect(merged?.source).toBeNull();
+
+      const persisted = storeMap
+        .get(1)
+        ?.state.games.find((g) => g.id === '50200-1');
+      expect(persisted?.is_source_verified).toBe(0);
+    });
+
     it('retries catalog manifest and chunk fetch once when worker responds 410 Catalog version expired', async () => {
       const pRefresh = service.refreshAll();
       httpMock
