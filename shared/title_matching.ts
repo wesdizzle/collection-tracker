@@ -1078,8 +1078,16 @@ export function stripLgnPlatformPipeTrailer(title: string): string {
     .trim();
 }
 
+function buildTrailingPlatformPattern(bareSwitchPattern: string): string {
+  return `(?:(?:\\((?:PS[1-5]|PSV|PSVR2?|XB1|XSX|NSW2?)\\)\\s*)?(?:Sony\\s+PlayStation\\s*VR2?|PlayStation\\s*VR2|PSVR2|PlayStation\\s*VR|PSVR|Play(?:Station|sation)\\s*[12345]|PS[12345]|PlayStation\\s*Vita|PS\\s*Vita|Vita|PlayStation\\s*Portable|PSP|New\\s+(?:Nintendo\\s+)?3DS(?:\\s*(?:&|and|/|,)\\s*(?:New\\s+)?2DS)?(?:\\s+Systems)?|Nintendo\\s*Switch\\s*2?|${bareSwitchPattern}|NSW2?|Nintendo\\s*3DS|3DS|Nintendo\\s*DS|NDS|DS|Wii\\s*U|Nintendo\\s*Wii|Wii|Game\\s*Boy\\s*Color|GBC|Game\\s*Boy\\s*Advance|GBA|Xbox\\s*Serie[sx]\\s*[XS](?:\\|[XS])?|XSX|Xbox\\s*One|XB1|Xbox\\s*360|Sega\\s*Dreamcast|Dreamcast))`;
+}
+
 const RETAIL_TRAILING_PLATFORM_PATTERN =
-  '(?:(?:\\((?:PS[1-5]|PSV|PSVR2?|XB1|XSX|NSW2?)\\)\\s*)?(?:Sony\\s+PlayStation\\s*VR2?|PlayStation\\s*VR2|PSVR2|PlayStation\\s*VR|PSVR|Play(?:Station|sation)\\s*[12345]|PS[12345]|PlayStation\\s*Vita|PS\\s*Vita|Vita|PlayStation\\s*Portable|PSP|New\\s+(?:Nintendo\\s+)?3DS(?:\\s*(?:&|and|/|,)\\s*(?:New\\s+)?2DS)?(?:\\s+Systems)?|Nintendo\\s*Switch\\s*2?|Switch\\s*2?|NSW2?|Nintendo\\s*3DS|3DS|Nintendo\\s*DS|NDS|DS|Wii\\s*U|Nintendo\\s*Wii|Wii|Game\\s*Boy\\s*Color|GBC|Game\\s*Boy\\s*Advance|GBA|Xbox\\s*Series\\s*[XS](?:\\|[XS])?|XSX|Xbox\\s*One|XB1|Xbox\\s*360|Sega\\s*Dreamcast|Dreamcast))';
+  buildTrailingPlatformPattern('Switch\\s*2?');
+// Protects legitimate game titles ending in "Switch" (`Double Switch`, `Block & Switch`) from bare suffix stripping while keeping explicit Switch 2 / Nintendo Switch and delimited trailers intact.
+const RETAIL_BARE_PLATFORM_PATTERN = buildTrailingPlatformPattern(
+  '(?:Switch\\s*2|(?<!\\b(?:Double|Kill|Block\\s*(?:&|and)|Bait\\s*(?:&|and)|Flip\\s+the|Gravity|Hyper|Mind|Time|Color|Light|For)\\s)Switch)',
+);
 
 // Safe regex boundary: precompiled delimited trailing hardware platform stripper from closed platform list.
 const RETAIL_DELIMITED_PLATFORM_TRAILER_RE = new RegExp(
@@ -1096,9 +1104,9 @@ const RETAIL_PAREN_PLATFORM_TRAILER_RE = new RegExp(
   `\\s*\\(${RETAIL_TRAILING_PLATFORM_PATTERN}\\)\\s*$`,
   'i',
 );
-// Safe regex boundary: precompiled un-delimited trailing hardware platform stripper from closed platform list.
+// Safe regex boundary: precompiled un-delimited trailing hardware platform stripper using bare-Switch protection pattern.
 const RETAIL_BARE_PLATFORM_TRAILER_RE = new RegExp(
-  `^(.{3,}?)\\s+${RETAIL_TRAILING_PLATFORM_PATTERN}$`,
+  `^(.{3,}?)\\s+${RETAIL_BARE_PLATFORM_PATTERN}$`,
   'i',
 );
 
@@ -1154,7 +1162,7 @@ export function normalizeInvertedArticle(title: string): string {
  */
 // Safe regex boundary: closed storefront shipping/condition/region/compatibility metadata tokens inside balanced brackets.
 const METADATA_BRACKET_INNER_RE =
-  /\b(?:free\s*shipping|coming\s+soon|pre-?order|pre-?owned|used|new|sealed|cib|loose|disc\s+only|import|jpim|multi-?lan(?:g|guage|ugage)?|multi-?region|english|no\s+english|plays\s+in\s+english|bilingual|usa|us|can|esrb?|pegi|pal|eur(?:ope)?|jpn|japan|asia(?:n)?|mse|uae|eu\/na|eu\/us|asim|standard(?:\s+edition)?|retail(?:\s+version|\s+edition)?|extra(?:\s+elite)?\s+edition|limited(?:\s+edition)?|collector'?s?\s+edition|special\s+edition|deluxe\s+edition|retro\s+edition|steelbook|exclusive|backorder|eta\b|only\s+ships|only\s+works|compatible\s+with|requires|cart\s+revision|cart\s+type|game-key\s+card|physical\s+cart|version|unboxing|limited\s+run|lrg|srg|slg|lgn|limited\s+game\s+news|vgny|strictly\s+limited|super\s+rare|red\s+art|special\s+reserve|premium\s+edition|iam8bit|fangamer|play-asia|ps[1-5]|psv|psvr2?|xb1|xsx|nsw2?|switch(?:\s*2)?(?:\s+physical)?|3ds|nds|wii\s*u?|xbox|vita)\b/i;
+  /\b(?:free\s*shipping|coming\s+soon|play\s+exclusives?|pre-?order|pre-?owned|used|new|sealed|cib|loose|disc\s+only|import|jpim|multi-?lan(?:g|guage|ugage)?|multi-?region|english|no\s+english|plays\s+in\s+english|bilingual|usa|us|can|esrb?|pegi|pal|eur(?:ope)?|jpn|japan|asia(?:n)?|mse|uae|eu\/na|eu\/us|asim|standard(?:\s+edition)?|retail(?:\s+version|\s+edition)?|extra(?:\s+elite)?\s+edition|limited(?:\s+edition)?|collector'?s?\s+edition|special\s+edition|deluxe\s+edition|retro\s+edition|steelbook|exclusive|backorder|eta\b|only\s+ships|only\s+works|compatible\s+with|requires|cart\s+revision|cart\s+type|game-key\s+card|physical\s+cart|version|unboxing|limited\s+run|lrg|srg|slg|lgn|limited\s+game\s+news|vgny|strictly\s+limited|super\s+rare|red\s+art|special\s+reserve|premium\s+edition|iam8bit|fangamer|play-asia|ps[1-5]|psv|psvr2?|xb1|xsx|nsw2?|switch(?:\s*2)?(?:\s+physical)?|3ds|nds|wii\s*u?|xbox|vita)\b/i;
 
 // Safe regex boundary: closed trailing retail condition/region/edition storefront tags at end of title (including Game Over typo `IMPOROT` and `NEW/SEALED`).
 const TRAILING_STORE_TAG_RE =

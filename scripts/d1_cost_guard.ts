@@ -615,15 +615,19 @@ export function runCollectionStaticSchemaCostGuard(
     }
   }
 
-  const workerTsPath = path.join(rootDir, 'worker', 'worker.ts');
-  if (fs.existsSync(workerTsPath)) {
-    const workerSrc = fs.readFileSync(workerTsPath, 'utf8');
-    // Safe regex boundary: static SQL audit rejecting wrong MAX(ownership_status) precedence across worker queries.
-    if (/MAX\s*\(\s*(?:ugr\.)?ownership_status\s*\)/i.test(workerSrc)) {
-      result.passed = false;
-      result.errors.push(
-        'worker/worker.ts uses MAX(ownership_status), which ranks Seeking (2) above Owned (1). Use precedence CASE (1 > 3 > 4 > 2 > 0).',
-      );
+  const workerDir = path.join(rootDir, 'worker');
+  if (fs.existsSync(workerDir)) {
+    for (const fileName of fs.readdirSync(workerDir)) {
+      if (!fileName.endsWith('.ts') || fileName.endsWith('.spec.ts')) continue;
+      const workerFilePath = path.join(workerDir, fileName);
+      const workerSrc = fs.readFileSync(workerFilePath, 'utf8');
+      // Safe regex boundary: static SQL audit rejecting wrong MAX(ownership_status) precedence across worker queries.
+      if (/MAX\s*\(\s*(?:ugr\.)?ownership_status\s*\)/i.test(workerSrc)) {
+        result.passed = false;
+        result.errors.push(
+          `worker/${fileName} uses MAX(ownership_status), which ranks Seeking (2) above Owned (1). Use precedence CASE (1 > 3 > 4 > 2 > 0).`,
+        );
+      }
     }
   }
 

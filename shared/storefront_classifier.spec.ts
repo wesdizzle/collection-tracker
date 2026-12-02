@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildStorefrontCanonicalCandidate,
   classifyStorefrontProduct,
+  cleanStorefrontTitle,
   decodeHtmlEntities,
   isCanonicalNoiseTitle,
   isPositiveGameProductType,
@@ -2295,6 +2296,27 @@ describe('storefront_classifier', () => {
           productType: '-XB1:USED',
         })?.raw_title,
       ).toBe('Streets of Rage 4');
+
+      expect(cleanStorefrontTitle('Double Switch').cleanTitle).toBe(
+        'Double Switch',
+      );
+      expect(
+        cleanStorefrontTitle('Super Price Series: Block & Switch').cleanTitle,
+      ).toBe('Super Price Series: Block & Switch');
+      expect(
+        cleanStorefrontTitle('Beast Of Reincarnation - Xbox Seriex X')
+          .cleanTitle,
+      ).toBe('Beast Of Reincarnation');
+
+      const playExclusive = buildStorefrontCanonicalCandidate({
+        store: 'VGP',
+        source: 'retail_catalog',
+        platformId: 33,
+        rawTitle: 'Indigo 7: Quest for Love - PS VITA [PLAY EXCLUSIVES]',
+        tags: ['USA', 'PS Vita'],
+      });
+      expect(playExclusive?.raw_title).toBe('Indigo 7: Quest for Love');
+      expect(playExclusive?.region).toBe('Asia');
     });
   });
 });

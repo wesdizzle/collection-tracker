@@ -30,6 +30,7 @@ import {
   parseComboCartConstituentTitles,
   generateEditionSplitCandidates,
   resolveEditionSplitWithCatalog,
+  stripStructuralStoreFraming,
 } from './title_matching.js';
 
 describe('Title Normalization', () => {
@@ -2222,6 +2223,29 @@ describe('Title Matching Strategies', () => {
           },
         ),
       ).toBe(false);
+    });
+
+    it('preserves real Switch-ending titles while stripping Xbox Seriex X typos and Play Exclusives brackets', () => {
+      expect(stripStructuralStoreFraming('Double Switch')).toBe(
+        'Double Switch',
+      );
+      expect(
+        stripStructuralStoreFraming('Super Price Series: Block & Switch'),
+      ).toBe('Super Price Series: Block & Switch');
+      expect(
+        stripStructuralStoreFraming('Arise : A Simple Story - SWITCH'),
+      ).toBe('Arise : A Simple Story');
+      expect(stripStructuralStoreFraming('Metroid Dread Nintendo Switch')).toBe(
+        'Metroid Dread',
+      );
+      expect(
+        stripStructuralStoreFraming('Beast Of Reincarnation - Xbox Seriex X'),
+      ).toBe('Beast Of Reincarnation');
+      expect(
+        stripStructuralStoreFraming(
+          'Indigo 7: Quest for Love - PS VITA [PLAY EXCLUSIVES]',
+        ),
+      ).toBe('Indigo 7: Quest for Love');
     });
   });
 });

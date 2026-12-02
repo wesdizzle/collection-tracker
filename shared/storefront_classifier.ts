@@ -422,9 +422,9 @@ const EXPLICIT_TITLE_IMPORT_EUROPE_RE =
 // Safe regex boundary: closed unambiguous title-level Japan import markers (including Game Over typo `IMPOROT`) strong enough to override boilerplate `USA` tags.
 const EXPLICIT_TITLE_IMPORT_JAPAN_RE =
   /\b(?:japanese\s+imporo?t|japan\s+imporo?t|jp\s+imporo?t|jpim)\b|\(\s*(?:jp|jpn|japan)\s*\)|\[[^\]]*\b(?:jpn?|japan)\b[^\]]*\]/i;
-// Safe regex boundary: closed unambiguous title-level Asia-English import markers strong enough to override boilerplate `USA` tags.
+// Safe regex boundary: closed unambiguous title-level Asia-English import and Play-Asia Play Exclusives markers strong enough to override boilerplate `USA` tags.
 const EXPLICIT_TITLE_IMPORT_ASIA_RE =
-  /\b(?:asian?\s+import|asian?\s+english(?:\s+import)?|mse)\b|\(\s*asia\s*\)|\[[^\]]*\basia(?:n)?\b[^\]]*\]/i;
+  /\b(?:asian?\s+import|asian?\s+english(?:\s+import)?|mse)\b|\(\s*asia\s*\)|\[[^\]]*(?:\basia(?:n)?\b|\bplay\s+exclusives?\b)[^\]]*\]/i;
 
 function resolveRegionFromStructuredAndTitle(
   rawTitle: string,
