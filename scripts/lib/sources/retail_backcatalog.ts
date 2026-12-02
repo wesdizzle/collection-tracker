@@ -467,19 +467,13 @@ export function parseRetailBackCatalog(
       }),
     );
     const extracted = extractPhysicalEditionForVariant(cleanedTitle);
-    const baseTitle = extracted.baseTitle || cleanedTitle;
-    const normTitle = normalizeTitleForMatching(baseTitle);
+    const variants = extracted.edition || item.edition || null;
+    const normTitle = normalizeTitleForMatching(cleanedTitle);
     const platformId = item.platformId
       ? normalizeLegacyPlatformId(item.platformId)
       : null;
-    if (!baseTitle || !normTitle || !platformId) continue;
-    if (
-      isCanonicalNoiseTitle(
-        baseTitle,
-        platformId,
-        item.edition || extracted.edition,
-      )
-    ) {
+    if (!cleanedTitle || !normTitle || !platformId) continue;
+    if (isCanonicalNoiseTitle(cleanedTitle, platformId, variants)) {
       continue;
     }
     addRelease({
@@ -487,7 +481,7 @@ export function parseRetailBackCatalog(
       raw_title: cleanedTitle,
       normalized_title: normTitle,
       region: item.region || 'USA',
-      variants: null,
+      variants,
       rom_name: null,
       rom_crc: null,
       serial_code: null,
@@ -513,10 +507,10 @@ export function parseRetailBackCatalog(
       stripBoutiqueCatalogPrefix(item.name, { stripPreOrderPrefix: true }),
     );
     const extracted = extractPhysicalEditionForVariant(cleanTitle);
-    const baseTitle = extracted.baseTitle || cleanTitle;
-    const normTitle = normalizeTitleForMatching(baseTitle);
-    if (!baseTitle || !normTitle) continue;
-    if (isCanonicalNoiseTitle(cleanTitle, platformId)) continue;
+    const variants = extracted.edition || null;
+    const normTitle = normalizeTitleForMatching(cleanTitle);
+    if (!cleanTitle || !normTitle) continue;
+    if (isCanonicalNoiseTitle(cleanTitle, platformId, variants)) continue;
     // Safe regex boundary: extracts closed retail import region tags (PAL/PEGI/UK/EU, JPN/JPIM, Asia-English/MSE).
     const region =
       /\b(PAL(?:\s+IMPORT)?|PEGI|UK(?:\s+IMPORT)?|EUR(?:OPE)?(?:\s+IMPORT)?|EU\s+IMPORT)\b/i.test(
@@ -536,7 +530,7 @@ export function parseRetailBackCatalog(
       raw_title: cleanTitle,
       normalized_title: normTitle,
       region,
-      variants: null,
+      variants,
       rom_name: null,
       rom_crc: null,
       serial_code: null,
@@ -547,6 +541,53 @@ export function parseRetailBackCatalog(
   }
 
   return results;
+}
+
+/**
+ * Extracts normalized listing release dates (`platformId::normalizedTitle::region`)
+ * in memory from a retail back-catalog snapshot without mutating the D1 schema (`C1`).
+ */
+export function parseRetailBackCatalogReleaseDates(
+  snapshot: RetailBackCatalogSnapshot,
+): Map<string, string> {
+  const releaseDates = new Map<string, string>();
+  for (const item of snapshot.retail || []) {
+    if (!item.releaseDate || !item.releaseDate.trim()) continue;
+    if (
+      isStandaloneToyListing(item) ||
+      isNonGameRetailTitle(item.name, item.productType ?? null)
+    ) {
+      continue;
+    }
+    const rawPlatformId = resolveRetailPlatformId(item.platform, item.name);
+    const platformId = rawPlatformId
+      ? normalizeLegacyPlatformId(rawPlatformId)
+      : undefined;
+    if (!platformId) continue;
+    const cleanTitle = cleanRetailTitle(
+      stripBoutiqueCatalogPrefix(item.name, { stripPreOrderPrefix: true }),
+    );
+    const normTitle = normalizeTitleForMatching(cleanTitle);
+    if (!cleanTitle || !normTitle) continue;
+    // Safe regex boundary: extracts closed retail import region tags when building in-memory date lookup keys.
+    const region =
+      /\b(PAL(?:\s+IMPORT)?|PEGI|UK(?:\s+IMPORT)?|EUR(?:OPE)?(?:\s+IMPORT)?|EU\s+IMPORT)\b/i.test(
+        item.name,
+      )
+        ? 'Europe'
+        : /\b(JPN(?:\s+IMPORT)?|JPIM|JAPAN(?:\s+IMPORT)?|JP\s+IMPORT)\b/i.test(
+              item.name,
+            )
+          ? 'Japan'
+          : /\b(ASIA(?:N)?(?:\s+ENGLISH)?(?:\s+IMPORT)?|MSE)\b/i.test(item.name)
+            ? 'Asia'
+            : 'USA';
+    const key = `${platformId}::${normTitle}::${region}`;
+    if (!releaseDates.has(key)) {
+      releaseDates.set(key, item.releaseDate.trim());
+    }
+  }
+  return releaseDates;
 }
 
 const EXTRA_BOUTIQUE_BACKCATALOG_CONFIGS: BoutiqueFeedConfig[] = [

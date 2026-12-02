@@ -136,7 +136,7 @@ describe('coverage_report', () => {
     }
   });
 
-  it('treats future non-CIAB releases as verified upcoming while leaving future CIAB releases unverified', () => {
+  it('does not treat unverified future-dated releases as verified without a source match', () => {
     const db = new Database(':memory:');
     try {
       const schemaSql = fs.readFileSync(
@@ -145,21 +145,26 @@ describe('coverage_report', () => {
       );
       db.exec(schemaSql);
       db.exec(`
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source)
+        VALUES (20, 26, 'Verified Future Game', 'verifiedfuturegame', 'USA', 'nscollectors_upcoming');
+
         INSERT INTO games (stable_id, id, title, platform_id)
         VALUES
           (201, '201', 'Romancing SaGa 3: Destinies United', 26),
-          (202, '202', 'Future Code In A Box', 26);
+          (202, '202', 'Future Code In A Box', 26),
+          (203, '203', 'Verified Future Game', 26);
 
         INSERT INTO game_releases (id, game_id, region, release_date, variants, canonical_release_id)
         VALUES
           ('201-1', 201, 'USA', '2099-12-31', NULL, NULL),
-          ('202-1', 202, 'USA', '2099-12-31', 'Code in a Box (Download Only)', NULL);
+          ('202-1', 202, 'USA', '2099-12-31', 'Code in a Box (Download Only)', NULL),
+          ('203-1', 203, 'USA', '2099-12-31', NULL, 20);
       `);
 
       const report = generateCoverageReport(db);
-      expect(report.overall.totalReleases).toBe(2);
+      expect(report.overall.totalReleases).toBe(3);
       expect(report.overall.verifiedReleases).toBe(1);
-      expect(report.overall.unverifiedReleases).toBe(1);
+      expect(report.overall.unverifiedReleases).toBe(2);
     } finally {
       db.close();
     }

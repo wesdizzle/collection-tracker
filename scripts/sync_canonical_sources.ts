@@ -27,8 +27,10 @@ import { findDatFilesForPlatform, PlatformRecord } from './lib/dat_cache.js';
 import {
   CanonicalLinkingExclusivityGuard,
   CanonicalRelease,
+  cleanTitleWithoutParentheticals,
   deduplicateDatReleases,
   getCanonicalSourcePriority,
+  hasEmbeddedEditionMismatchOnNullVariants,
   isCoarseReleaseSubsumedByExisting,
   isStorefrontExistenceSource,
   regionsOverlap,
@@ -50,6 +52,8 @@ import {
   areCanonicalTitlesSequelCompatible,
   buildCanonicalLinkerMatchKeys,
   extractPhysicalEditionForVariant,
+  isStructuralCompilationOrBundle,
+  normalizeInvertedArticle,
   normalizeTitleForMatching,
   stripBoutiqueCatalogPrefix,
   stripLgnPlatformPipeTrailer,
@@ -58,6 +62,7 @@ import { runWithD1CostGuard } from './d1_cost_guard.js';
 import { loadNeoGeoReleases } from './lib/sources/neogeo.js';
 import { loadNsCollectorsReleases } from './lib/sources/nscollectors_sync.js';
 import { loadPs5DbReleases } from './lib/sources/ps5db.js';
+import { loadPsVitaDbReleases } from './lib/sources/psvitadb.js';
 import { loadSerialStationReleases } from './lib/sources/serialstation.js';
 import { loadRetailBackCatalogReleases } from './lib/sources/retail_backcatalog.js';
 
@@ -66,6 +71,7 @@ export type SyncSourceFilter =
   | 'neogeo'
   | 'nscollectors'
   | 'ps5db'
+  | 'psvitadb'
   | 'serialstation'
   | 'retail'
   | 'all';
@@ -75,6 +81,7 @@ const VALID_SYNC_SOURCES = new Set<SyncSourceFilter>([
   'neogeo',
   'nscollectors',
   'ps5db',
+  'psvitadb',
   'serialstation',
   'retail',
   'all',
@@ -91,7 +98,7 @@ export function parseSyncSourceFilterArg(raw?: string): SyncSourceFilter[] {
   for (const t of tokens) {
     if (!VALID_SYNC_SOURCES.has(t as SyncSourceFilter)) {
       throw new Error(
-        `Unknown sync source "${t}". Valid values: dats, neogeo, nscollectors, ps5db, serialstation, retail, all`,
+        `Unknown sync source "${t}". Valid values: dats, neogeo, nscollectors, ps5db, psvitadb, serialstation, retail, all`,
       );
     }
     if (!out.includes(t as SyncSourceFilter)) {
@@ -110,6 +117,7 @@ export interface SyncCanonicalOptions {
   targetPlatformFilter?: string;
   dryRun?: boolean;
   skipReconcile?: boolean;
+  skipLinkNonDat?: boolean;
   pushRemote?: boolean;
   maxWrites?: number;
   sqlOutputPath?: string;
@@ -141,6 +149,32 @@ function sqlNullableEquals(
   return val === null || val === undefined
     ? `${col} IS NULL`
     : `${col} = ${escapeSql(val)}`;
+}
+
+/**
+ * Extracts validated `alternative_names` entries from a persisted `games.metadata_json` blob.
+ */
+function parseMetadataAlternativeNames(
+  metadataJson: string | null | undefined,
+): Array<{ name: string; comment?: string }> {
+  if (!metadataJson) return [];
+  try {
+    const parsed = JSON.parse(metadataJson) as {
+      alternative_names?: Array<{ name?: string; comment?: string }>;
+    };
+    const out: Array<{ name: string; comment?: string }> = [];
+    for (const alt of parsed.alternative_names || []) {
+      const name = typeof alt?.name === 'string' ? alt.name.trim() : '';
+      if (!name) continue;
+      out.push({
+        name,
+        comment: typeof alt?.comment === 'string' ? alt.comment : undefined,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 export async function syncCanonicalSources(
@@ -233,6 +267,49 @@ export async function syncCanonicalSources(
       }
     } catch {
       // Unpopulated DB
+    }
+
+    const igdbCatalogNormalizedTitlesByPlat = new Map<number, Set<string>>();
+    try {
+      const gameCols = new Set(
+        (db.pragma('table_info(games)') as Array<{ name: string }>).map(
+          (c) => c.name,
+        ),
+      );
+      if (gameCols.has('igdb_id')) {
+        const igdbRows = db
+          .prepare(
+            `SELECT platform_id, title, ${gameCols.has('metadata_json') ? 'metadata_json' : 'NULL AS metadata_json'}
+             FROM games
+             WHERE igdb_id IS NOT NULL`,
+          )
+          .all() as Array<{
+          platform_id: number;
+          title: string;
+          metadata_json: string | null;
+        }>;
+        for (const row of igdbRows) {
+          let set = igdbCatalogNormalizedTitlesByPlat.get(row.platform_id);
+          if (!set) {
+            set = new Set<string>();
+            igdbCatalogNormalizedTitlesByPlat.set(row.platform_id, set);
+          }
+          for (const candidate of [
+            row.title,
+            cleanTitleWithoutParentheticals(row.title),
+            normalizeInvertedArticle(row.title),
+          ]) {
+            const norm = normalizeTitleForMatching(candidate);
+            if (norm) set.add(norm);
+          }
+          for (const alt of parseMetadataAlternativeNames(row.metadata_json)) {
+            const altNorm = normalizeTitleForMatching(alt.name);
+            if (altNorm) set.add(altNorm);
+          }
+        }
+      }
+    } catch {
+      // Unpopulated or partial test DB
     }
 
     const existingStmt = db.prepare(`
@@ -351,6 +428,9 @@ export async function syncCanonicalSources(
     if (runAllSources || selectedSources.has('ps5db')) {
       nonDatReleases.push(...loadPs5DbReleases(sourcesDir));
     }
+    if (runAllSources || selectedSources.has('psvitadb')) {
+      nonDatReleases.push(...loadPsVitaDbReleases(sourcesDir));
+    }
     if (runAllSources || selectedSources.has('serialstation')) {
       nonDatReleases.push(...loadSerialStationReleases(sourcesDir));
     }
@@ -371,7 +451,11 @@ export async function syncCanonicalSources(
       const rawCount = rawDatReleases.length;
       totalRawCount += rawCount;
 
-      const deduplicated = deduplicateDatReleases(plat.id, rawDatReleases);
+      const deduplicated = deduplicateDatReleases(plat.id, rawDatReleases, {
+        igdbCatalogNormalizedTitles: igdbCatalogNormalizedTitlesByPlat.get(
+          plat.id,
+        ),
+      });
       totalDeduplicatedCount += deduplicated.length;
 
       for (const rel of deduplicated) {
@@ -866,6 +950,16 @@ export async function syncCanonicalSources(
               if (cand.source === excludeSource) continue;
               if ((cand.variants || null) !== relVar) continue;
               if (
+                hasEmbeddedEditionMismatchOnNullVariants(
+                  cand.raw_title,
+                  cand.variants,
+                  rel.raw_title,
+                  relVar,
+                )
+              ) {
+                continue;
+              }
+              if (
                 cand.serial_code &&
                 rel.serial_code &&
                 !serialCodesOverlap(cand.serial_code, rel.serial_code)
@@ -954,11 +1048,44 @@ export async function syncCanonicalSources(
             ? db.prepare(
                 `UPDATE game_releases
                  SET canonical_release_id = ?, verified_source = ?, serial_code = ?, canonical_title = ?, publisher = ?
-                 WHERE canonical_release_id = ?`,
+                 WHERE canonical_release_id = ?
+                   AND NOT EXISTS (
+                     SELECT 1 FROM game_releases gr2
+                     WHERE gr2.game_id = game_releases.game_id
+                       AND gr2.canonical_release_id = ?
+                       AND gr2.id != game_releases.id
+                   )`,
               )
             : db.prepare(
-                `UPDATE game_releases SET canonical_release_id = ? WHERE canonical_release_id = ?`,
+                `UPDATE game_releases
+                 SET canonical_release_id = ?
+                 WHERE canonical_release_id = ?
+                   AND NOT EXISTS (
+                     SELECT 1 FROM game_releases gr2
+                     WHERE gr2.game_id = game_releases.game_id
+                       AND gr2.canonical_release_id = ?
+                       AND gr2.id != game_releases.id
+                   )`,
               );
+        const unlinkCollidingUntrackedOnTargetStmt = isDryRun
+          ? null
+          : db.prepare(
+              `UPDATE game_releases
+               SET ${unlinkSetSql}
+               WHERE canonical_release_id = ?
+                 AND EXISTS (
+                   SELECT 1 FROM game_releases gr_obs
+                   JOIN user_game_releases ugr_obs ON ugr_obs.release_id = gr_obs.id AND ugr_obs.ownership_status > 0
+                   WHERE gr_obs.game_id = game_releases.game_id
+                     AND gr_obs.canonical_release_id = ?
+                     AND gr_obs.id != game_releases.id
+                 )
+                 AND NOT EXISTS (
+                   SELECT 1 FROM user_game_releases ugr_self
+                   WHERE ugr_self.release_id = game_releases.id
+                     AND (ugr_self.ownership_status > 0 OR ugr_self.has_media = 1 OR ugr_self.has_case = 1 OR ugr_self.has_manual = 1)
+                 )`,
+            );
         const propagateLinkedDenormStmt =
           isDryRun || !hasDenormalizedCols
             ? null
@@ -1329,30 +1456,52 @@ export async function syncCanonicalSources(
 
             const hasLinks = Boolean(hasLinkedReleaseStmt.get(obsolete.id));
             if (repointTarget) {
-              if (hasLinks && repointReleaseStmt && repointTarget.id > 0) {
-                if (hasDenormalizedCols) {
-                  repointReleaseStmt.run(
+              if (hasLinks && repointTarget.id > 0) {
+                if (unlinkCollidingUntrackedOnTargetStmt) {
+                  unlinkCollidingUntrackedOnTargetStmt.run(
                     repointTarget.id,
-                    repointTarget.source,
-                    repointTarget.serial_code,
-                    repointTarget.raw_title,
-                    repointTarget.publisher,
                     obsolete.id,
                   );
-                } else {
-                  repointReleaseStmt.run(repointTarget.id, obsolete.id);
+                }
+                if (repointReleaseStmt) {
+                  if (hasDenormalizedCols) {
+                    repointReleaseStmt.run(
+                      repointTarget.id,
+                      repointTarget.source,
+                      repointTarget.serial_code,
+                      repointTarget.raw_title,
+                      repointTarget.publisher,
+                      obsolete.id,
+                      repointTarget.id,
+                    );
+                  } else {
+                    repointReleaseStmt.run(
+                      repointTarget.id,
+                      obsolete.id,
+                      repointTarget.id,
+                    );
+                  }
+                }
+                if (
+                  hasLinkedReleaseStmt.get(obsolete.id) &&
+                  unlinkReleaseStmt
+                ) {
+                  unlinkReleaseStmt.run(obsolete.id);
                 }
               }
               const targetWhere = buildCanonicalNaturalWhere(repointTarget);
               if (hasDenormalizedCols) {
                 sqlStatements.push(
-                  `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE ${targetWhere} ORDER BY id ASC LIMIT 1), verified_source = ${escapeSql(repointTarget.source)}, serial_code = ${escapeSql(repointTarget.serial_code)}, canonical_title = ${escapeSql(repointTarget.raw_title)}, publisher = ${escapeSql(repointTarget.publisher)} WHERE canonical_release_id IN (SELECT id FROM canonical_releases WHERE ${obsoleteWhere});`,
+                  `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE ${targetWhere} ORDER BY id ASC LIMIT 1), verified_source = ${escapeSql(repointTarget.source)}, serial_code = ${escapeSql(repointTarget.serial_code)}, canonical_title = ${escapeSql(repointTarget.raw_title)}, publisher = ${escapeSql(repointTarget.publisher)} WHERE canonical_release_id IN (SELECT id FROM canonical_releases WHERE ${obsoleteWhere}) AND NOT EXISTS (SELECT 1 FROM game_releases gr2 WHERE gr2.game_id = game_releases.game_id AND gr2.canonical_release_id = (SELECT id FROM canonical_releases WHERE ${targetWhere} ORDER BY id ASC LIMIT 1) AND gr2.id != game_releases.id);`,
                 );
               } else {
                 sqlStatements.push(
-                  `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE ${targetWhere} ORDER BY id ASC LIMIT 1) WHERE canonical_release_id IN (SELECT id FROM canonical_releases WHERE ${obsoleteWhere});`,
+                  `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE ${targetWhere} ORDER BY id ASC LIMIT 1) WHERE canonical_release_id IN (SELECT id FROM canonical_releases WHERE ${obsoleteWhere}) AND NOT EXISTS (SELECT 1 FROM game_releases gr2 WHERE gr2.game_id = game_releases.game_id AND gr2.canonical_release_id = (SELECT id FROM canonical_releases WHERE ${targetWhere} ORDER BY id ASC LIMIT 1) AND gr2.id != game_releases.id);`,
                 );
               }
+              sqlStatements.push(
+                `UPDATE game_releases SET ${unlinkSetSql} WHERE canonical_release_id IN (SELECT id FROM canonical_releases WHERE ${obsoleteWhere});`,
+              );
             } else {
               if (hasLinks && unlinkReleaseStmt) {
                 unlinkReleaseStmt.run(obsolete.id);
@@ -1385,7 +1534,7 @@ export async function syncCanonicalSources(
         }
 
         // Link existing unlinked game_releases on newly synced verified non-DAT platforms
-        if (syncedNonDatPlatforms.size > 0) {
+        if (!options.skipLinkNonDat && syncedNonDatPlatforms.size > 0) {
           type LinkCandidateRow = {
             id: number;
             platform_id: number;
@@ -1493,7 +1642,8 @@ export async function syncCanonicalSources(
             .prepare(
               `SELECT gr.id, gr.game_id, gr.region, gr.variants, gr.barcode, g.title, g.platform_id,
                       ${hasSyncIgdb ? 'g.igdb_id' : 'NULL AS igdb_id'},
-                      ${hasSyncBundle ? 'g.bundle_parent_id' : 'NULL AS bundle_parent_id'}
+                      ${hasSyncBundle ? 'g.bundle_parent_id' : 'NULL AS bundle_parent_id'},
+                      ${hasSyncMeta ? 'g.metadata_json' : 'NULL AS metadata_json'}
                FROM game_releases gr
                JOIN games g ON g.stable_id = gr.game_id
                WHERE gr.canonical_release_id IS NULL
@@ -1509,6 +1659,7 @@ export async function syncCanonicalSources(
             platform_id: number;
             igdb_id: number | null;
             bundle_parent_id: number | null;
+            metadata_json: string | null;
           }>;
 
           const usedCanonicalByGame = new Map<number, Set<number>>();
@@ -1624,14 +1775,59 @@ export async function syncCanonicalSources(
                 );
 
           for (const gr of unlinkedReleases) {
+            const parsedAlts = parseMetadataAlternativeNames(gr.metadata_json);
             const gameDescriptor = {
               stable_id: gr.game_id,
               platform_id: gr.platform_id,
               title: gr.title,
               igdb_id: gr.igdb_id,
               bundle_parent_id: gr.bundle_parent_id,
+              metadata_json: gr.metadata_json,
+              alternative_names: parsedAlts,
             };
-            const lookupKeys = buildCanonicalLinkerMatchKeys(gr.title);
+            const isGameComp =
+              exclusivityGuard.isCompilationContainerGame(gameDescriptor);
+            const lookupKeys = new Set<string>(
+              buildCanonicalLinkerMatchKeys(gr.title),
+            );
+            for (const alt of parsedAlts) {
+              const altName = alt.name;
+              if (altName.length < 4) continue;
+              const commentLower = (alt.comment || '').toLowerCase();
+              if (
+                commentLower.includes('acronym') ||
+                commentLower.includes('working title') ||
+                commentLower.includes('executable') ||
+                commentLower.includes('short')
+              ) {
+                continue;
+              }
+              // Safe regex boundary: splits whitespace-delimited words to permit only >=3-word descriptive abbreviations (C5).
+              const altWords = altName.split(/\s+/).filter(Boolean).length;
+              if (commentLower.includes('abbreviation') && altWords < 3) {
+                continue;
+              }
+              if (
+                !isGameComp &&
+                (isStructuralCompilationOrBundle({
+                  title: altName,
+                  platform_id: gr.platform_id,
+                  hasStandaloneGame: (candTitle) =>
+                    exclusivityGuard.hasEntity(gr.platform_id, candTitle),
+                }) ||
+                  exclusivityGuard.hasVerbatimOwnerOnPlatform(
+                    gr.platform_id,
+                    altName,
+                    gr.game_id,
+                    gr.igdb_id,
+                  ))
+              ) {
+                continue;
+              }
+              for (const lk of buildCanonicalLinkerMatchKeys(altName)) {
+                lookupKeys.add(lk);
+              }
+            }
             const seenCand = new Set<LinkCandidateRow>();
             const candidates: LinkCandidateRow[] = [];
             for (const lk of lookupKeys) {
@@ -1641,7 +1837,16 @@ export async function syncCanonicalSources(
                 if (seenCand.has(cand)) continue;
                 seenCand.add(cand);
                 if (
-                  !areCanonicalTitlesSequelCompatible(gr.title, cand.raw_title)
+                  !exclusivityGuard.validateMatchSequelAndAlias(
+                    gameDescriptor,
+                    {
+                      id: cand.id > 0 ? cand.id : null,
+                      platform_id: cand.platform_id,
+                      raw_title: cand.raw_title,
+                      variants: cand.variants,
+                      region: cand.region,
+                    },
+                  ).valid
                 ) {
                   continue;
                 }
@@ -1657,7 +1862,14 @@ export async function syncCanonicalSources(
                 }
                 const existingVerifiedForGame =
                   existingVerifiedByGame.get(gr.game_id) || [];
+                const hasExactVariantPair = Boolean(
+                  gr.variants &&
+                  cand.variants &&
+                  gr.variants.trim().toLowerCase() ===
+                    cand.variants.trim().toLowerCase(),
+                );
                 if (
+                  !hasExactVariantPair &&
                   isCoarseReleaseSubsumedByExisting(existingVerifiedForGame, {
                     region: cand.region,
                     variants: cand.variants,
@@ -1941,7 +2153,7 @@ Usage:
   npx tsx scripts/sync_canonical_sources.ts [options]
 
 Options:
-  --source=<list>       Comma-separated sources: dats,neogeo,nscollectors,ps5db,serialstation,retail,all (default: all)
+  --source=<list>       Comma-separated sources: dats,neogeo,nscollectors,ps5db,psvitadb,serialstation,retail,all (default: all)
   --sources-dir=<path>  Directory containing fetched non-DAT artifacts (default: data/sources)
   --platform=<id|name>  Sync only the specified platform (e.g. --platform=vita or --platform=19)
   --dry-run             Analyze source files and calculate D1 quota impact without modifying database

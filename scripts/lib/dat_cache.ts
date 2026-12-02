@@ -147,12 +147,13 @@ export function findDatFilesForPlatform(
     return a.localeCompare(b);
   });
 
-  // Platforms whose physical library spans multiple distinct DAT sets (e.g., cart + CD, BW + Color, SNES + Sufami Turbo, DS + DSi, TG16 + SuperGrafx)
+  // Platforms whose physical library spans multiple distinct DAT sets (e.g., cart + CD, BW + Color, SNES + Sufami Turbo, DS + DSi, PSVgameSD + BlackFinPSV, TG16 + SuperGrafx)
   const allowMultiDat =
     platformId === 6 ||
     platformId === 11 ||
     platformId === 15 ||
     platformId === 21 ||
+    platformId === 33 ||
     platformId === 45;
   const matched: Array<{ filePath: string; platform: PlatformRecord }> = [];
   const seenNormalizedHeaders = new Set<string>();

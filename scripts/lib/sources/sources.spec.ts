@@ -449,6 +449,58 @@ describe('Offline Canonical Source Adapters', () => {
       expect(resumed.parsedCount).toBe(3);
       expect(fs.existsSync(partialPath)).toBe(false);
     });
+
+    it('subdivides failing 100-item slices via adaptive bisection (100 -> 25 -> 5 -> 1) to isolate poisoned records without stopping early', async () => {
+      const makeItem = (idx: number) => ({
+        name: `PS4 Title ${idx}`,
+        regions: ['America'],
+        title_id: `CUSA${String(10000 + idx).padStart(5, '0')}`,
+        edition: 'Original',
+        release_type: 'PHYSICAL',
+      });
+
+      const requestedSlices: Array<{ offset: number; limit: number }> = [];
+      const mockFetch = async (input: string | URL | Request) => {
+        const url = new URL(String(input));
+        const offset = Number(url.searchParams.get('offset'));
+        const limit = Number(url.searchParams.get('limit'));
+        requestedSlices.push({ offset, limit });
+
+        // Poisoned upstream record at index 112: any slice covering 112 fails with HTTP 500.
+        if (offset <= 112 && offset + limit > 112) {
+          return new Response('Internal Server Error', { status: 500 });
+        }
+
+        const items = [];
+        const end = Math.min(250, offset + limit);
+        for (let i = offset; i < end; i++) {
+          items.push(makeItem(i));
+        }
+        return new Response(JSON.stringify({ count: 250, items }), {
+          status: 200,
+        });
+      };
+
+      const res = await fetchSerialStationSources(tmpDir, {
+        maxPages: 10,
+        delayMs: 0,
+        cooldownBaseMs: 0,
+        bisectOnFailure: true,
+        fetchFn: mockFetch as typeof fetch,
+      });
+
+      expect(res.skippedPages).toBe(1);
+      expect(res.releasesCount).toBe(249);
+      expect(res.parsedCount).toBe(249);
+      expect(
+        fs.existsSync(path.join(tmpDir, 'serialstation_releases.partial.json')),
+      ).toBe(false);
+      // Proves bisection drilled 100 -> 25 -> 5 -> 1 on page 1 and continued to page 2 (offset=200)
+      expect(requestedSlices).toContainEqual({ offset: 100, limit: 25 });
+      expect(requestedSlices).toContainEqual({ offset: 110, limit: 5 });
+      expect(requestedSlices).toContainEqual({ offset: 112, limit: 1 });
+      expect(requestedSlices).toContainEqual({ offset: 200, limit: 100 });
+    });
   });
 
   describe('retail_backcatalog & lgn', () => {
@@ -939,6 +991,42 @@ describe('Offline Canonical Source Adapters', () => {
       ).toBeDefined();
       expect(releases.some((r) => r.raw_title.includes('Vinyl'))).toBe(false);
       expect(releases.some((r) => r.raw_title.includes('Sleeve'))).toBe(false);
+    });
+
+    it('preserves SerialStation edition titles in normalized_title and skips missing release_type or ? names (A1, A2)', () => {
+      const ssRecords = parseSerialStationRecords([
+        {
+          name: 'Slime Rancher',
+          regions: ['America'],
+          title_id: 'CUSA19121',
+          edition: 'Deluxe Edition',
+          release_type: 'PHYSICAL',
+          barcode: null,
+        },
+        {
+          name: '?',
+          regions: ['America'],
+          title_id: 'CUSA99999',
+          edition: null,
+          release_type: 'PHYSICAL',
+          barcode: null,
+        },
+        {
+          name: 'Missing Type Digital Title',
+          regions: ['America'],
+          title_id: 'CUSA88888',
+          edition: null,
+          release_type: null,
+          barcode: null,
+        },
+      ]);
+      expect(ssRecords).toHaveLength(1);
+      expect(ssRecords[0]).toMatchObject({
+        raw_title: 'Slime Rancher Deluxe Edition',
+        normalized_title: 'slimerancherdeluxe',
+        variants: 'Deluxe Edition',
+        serial_code: 'CUSA19121',
+      });
     });
   });
 });

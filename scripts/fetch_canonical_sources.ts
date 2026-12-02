@@ -23,6 +23,7 @@ import { fileURLToPath } from 'url';
 import { fetchNeoGeoSources } from './lib/sources/neogeo.js';
 import { fetchNsCollectorsSources } from './lib/sources/nscollectors_sync.js';
 import { fetchPs5DbSource } from './lib/sources/ps5db.js';
+import { fetchPsVitaDbSource } from './lib/sources/psvitadb.js';
 import { fetchSerialStationSources } from './lib/sources/serialstation.js';
 import { fetchRetailBackCatalogSources } from './lib/sources/retail_backcatalog.js';
 
@@ -238,7 +239,7 @@ export async function downloadNoIntroDat(
   const finalDestination = path.join(destinationDir, canonicalName);
   fs.mkdirSync(destinationDir, { recursive: true });
 
-  if (target.name === 'PlayStation Vita') {
+  if (target.platformId === 33) {
     // Safe regex boundary: strips optional `.xml`/`.dat` filename extension from Spludlow target name.
     const rawBaseName = target.spludlowName.replace(/\.(?:xml|dat)$/i, '');
     const spludlowUrl = getNoIntroSpludlowUrl(target);
@@ -860,6 +861,7 @@ export type CanonicalSourceFilter =
   | 'neogeo'
   | 'nscollectors'
   | 'ps5db'
+  | 'psvitadb'
   | 'serialstation'
   | 'retail'
   | 'all';
@@ -869,6 +871,7 @@ const VALID_FETCH_SOURCES = new Set<CanonicalSourceFilter>([
   'neogeo',
   'nscollectors',
   'ps5db',
+  'psvitadb',
   'serialstation',
   'retail',
   'all',
@@ -885,7 +888,7 @@ export function parseSourceFilterArg(raw?: string): CanonicalSourceFilter[] {
   for (const token of tokens) {
     if (!VALID_FETCH_SOURCES.has(token as CanonicalSourceFilter)) {
       throw new Error(
-        `Unknown source "${token}". Valid values: dats, neogeo, nscollectors, ps5db, serialstation, retail, all`,
+        `Unknown source "${token}". Valid values: dats, neogeo, nscollectors, ps5db, psvitadb, serialstation, retail, all`,
       );
     }
     if (!resolved.includes(token as CanonicalSourceFilter)) {
@@ -952,9 +955,27 @@ export async function fetchCanonicalSources(
     fetchedSources.push('ps5db');
   }
 
+  if (runAll || selected.has('psvitadb')) {
+    const res = await fetchPsVitaDbSource(sourcesDir, fetchFn);
+    console.log(
+      `💾 [PSVitaDB] Saved psvitadb.csv (${(res.bytes / 1024).toFixed(0)} KB, ${res.count} Vita releases)`,
+    );
+    fetchedSources.push('psvitadb');
+  }
+
   if (runAll || selected.has('serialstation')) {
+    const isLiveFetch = !options.fetchFn;
     const res = await fetchSerialStationSources(sourcesDir, {
       maxPages: options.maxPages,
+      ...(isLiveFetch
+        ? {
+            delayMs: 750,
+            timeoutMs: 35000,
+            maxRetries: 0,
+            cooldownBaseMs: 5000,
+            bisectOnFailure: true,
+          }
+        : {}),
       fetchFn,
     });
     console.log(
@@ -988,7 +1009,7 @@ Usage:
   npx tsx scripts/fetch_canonical_sources.ts [options]
 
 Options:
-  --source=<list>       Comma-separated sources: dats,neogeo,nscollectors,ps5db,serialstation,retail,all (default: all)
+  --source=<list>       Comma-separated sources: dats,neogeo,nscollectors,ps5db,psvitadb,serialstation,retail,all (default: all)
   --sources-dir=<path>  Directory for fetched non-DAT artifacts (default: data/sources)
   --max-pages=<N>       Optional pagination cap for SerialStation & retail catalogs
   --help, -h            Show this help message

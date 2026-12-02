@@ -155,7 +155,7 @@ describe('Canonical Sources Fetcher', () => {
     vi.stubGlobal('fetch', mockFetch);
 
     const vitaTarget = NO_INTRO_TARGETS.find(
-      (t) => t.name === 'PlayStation Vita',
+      (t) => t.name === 'PlayStation Vita (PSVgameSD)',
     )!;
     expect(vitaTarget).toBeDefined();
 
@@ -183,7 +183,7 @@ describe('Canonical Sources Fetcher', () => {
     vi.stubGlobal('fetch', mockFetch);
 
     const vitaTarget = NO_INTRO_TARGETS.find(
-      (t) => t.name === 'PlayStation Vita',
+      (t) => t.name === 'PlayStation Vita (PSVgameSD)',
     )!;
 
     const preExistingPath = path.join(
@@ -349,7 +349,7 @@ describe('Canonical Sources Fetcher', () => {
     vi.stubGlobal('fetch', mockFetch);
 
     const vitaTarget = NO_INTRO_TARGETS.find(
-      (t) => t.name === 'PlayStation Vita',
+      (t) => t.name === 'PlayStation Vita (PSVgameSD)',
     )!;
     expect(vitaTarget).toBeDefined();
 
@@ -373,7 +373,7 @@ describe('Canonical Sources Fetcher', () => {
     vi.stubGlobal('fetch', mockFetch);
 
     const vitaTarget = NO_INTRO_TARGETS.find(
-      (t) => t.name === 'PlayStation Vita',
+      (t) => t.name === 'PlayStation Vita (PSVgameSD)',
     )!;
     const preExistingPath = path.join(
       tempTestDir,
@@ -575,7 +575,9 @@ describe('Canonical Sources Fetcher', () => {
         'https://data.spludlow.co.uk/no-intro/no-intro/Nintendo%20-%20Game%20Boy%20Advance.xml',
       );
 
-      const vita = NO_INTRO_TARGETS.find((t) => t.name === 'PlayStation Vita')!;
+      const vita = NO_INTRO_TARGETS.find(
+        (t) => t.name === 'PlayStation Vita (PSVgameSD)',
+      )!;
       expect(getNoIntroSpludlowUrl(vita)).toBe(
         'https://data.spludlow.co.uk/no-intro/unofficial/Unofficial%20-%20Sony%20-%20PlayStation%20Vita%20(PSVgameSD).xml',
       );

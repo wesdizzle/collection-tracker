@@ -279,21 +279,13 @@ export function generateCoverageReport(db: Database.Database): CoverageReport {
     Array<(typeof releaseRows)[number]>
   >();
 
-  const todayIso = new Date().toISOString().slice(0, 10);
-
   for (const r of releaseRows) {
     if (r.canonical_release_id != null) {
       linkedCanonicalIds.add(r.canonical_release_id);
     }
     const tier = getCanonicalSourceTier(r.effective_source);
     const hasRom = Boolean(r.rom_name);
-    // Safe regex boundary: checks closed CIAB variant tag strings when computing upcoming coverage statistics.
-    const isCiabRelease = /\b(?:code\s+in\s+a\s+box|ciab)\b/i.test(
-      r.variants || '',
-    );
-    const isUpcomingPhysical =
-      Boolean(r.release_date && r.release_date > todayIso) && !isCiabRelease;
-    const isVerified = tier > 0 || hasRom || isUpcomingPhysical;
+    const isVerified = tier > 0 || hasRom;
     const st = ensurePlatStats(r.platform_id);
 
     st.totalReleases++;
@@ -312,8 +304,7 @@ export function generateCoverageReport(db: Database.Database): CoverageReport {
       if (tier === 1) st.tier1Count++;
       else if (tier === 2) st.tier2Count++;
       else if (tier === 3) st.tier3Count++;
-      else if (tier === 4 || (tier === 0 && !hasRom && isUpcomingPhysical))
-        st.tier4Count++;
+      else if (tier === 4) st.tier4Count++;
       else st.romOnlyCount++;
     } else {
       st.unverifiedCount++;

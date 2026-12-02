@@ -104,6 +104,160 @@ async function fetchPageWithCooldown<T>(
   return { ok: false, retryable: true, errorMsg: lastError };
 }
 
+async function fetchSliceForBisection<T>(
+  url: string,
+  timeoutMs: number,
+  cooldownBaseMs: number,
+  fetchFn: typeof fetch,
+): Promise<
+  | { ok: true; items: T[]; count?: number }
+  | { ok: false; retryable: boolean; errorMsg: string }
+> {
+  const retryStatuses = new Set([429, 502, 503, 504]);
+  let lastError = 'Unknown fetch error';
+
+  for (let attempt = 0; attempt <= 1; attempt++) {
+    try {
+      const res = await fetchFn(url, {
+        headers: {
+          'User-Agent': 'CollectionTracker/2.0 (SerialStationSourceFetch)',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) {
+        lastError = `SerialStation request failed (${res.status} ${res.statusText}): ${url}`;
+        if (attempt === 0 && retryStatuses.has(res.status)) {
+          if (cooldownBaseMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, cooldownBaseMs));
+          }
+          continue;
+        }
+        const retryable = res.status === 429 || res.status >= 500;
+        return { ok: false, retryable, errorMsg: lastError };
+      }
+      const payload = (await res.json()) as { items?: T[]; count?: number };
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      const count =
+        typeof payload.count === 'number' ? payload.count : undefined;
+      return { ok: true, items, count };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      // Do not retry timeouts/500s on the same slice; let bisection subdivide immediately.
+      return { ok: false, retryable: true, errorMsg: lastError };
+    }
+  }
+
+  return { ok: false, retryable: true, errorMsg: lastError };
+}
+
+async function fetchSliceWithBisection<T>(
+  baseUrl: string,
+  sep: string,
+  extraParams: string,
+  offset: number,
+  limit: number,
+  knownTotalCount: number | undefined,
+  cfg: {
+    timeoutMs: number;
+    delayMs: number;
+    cooldownBaseMs: number;
+    fetchFn: typeof fetch;
+  },
+): Promise<{
+  items: T[];
+  count?: number;
+  skippedCount: number;
+  anySucceeded: boolean;
+}> {
+  if (limit < SERIALSTATION_PAGE_LIMIT) {
+    const subDelayMs = Math.min(cfg.delayMs, 400);
+    if (subDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, subDelayMs));
+    }
+  }
+
+  const sliceTimeoutMs = cfg.timeoutMs;
+  const url = `${baseUrl}${sep}${extraParams}&limit=${limit}&offset=${offset}`;
+  const res = await fetchSliceForBisection<T>(
+    url,
+    sliceTimeoutMs,
+    cfg.cooldownBaseMs,
+    cfg.fetchFn,
+  );
+  if (res.ok) {
+    return {
+      items: res.items,
+      count: res.count,
+      skippedCount: 0,
+      anySucceeded: true,
+    };
+  }
+  if (!res.retryable) {
+    throw new Error(res.errorMsg);
+  }
+  if (limit <= 1) {
+    console.warn(
+      `[SerialStation] Skipped poisoned record at offset=${offset}: ${res.errorMsg}`,
+    );
+    return {
+      items: [],
+      count: undefined,
+      skippedCount: 1,
+      anySucceeded: false,
+    };
+  }
+
+  let subLimits: number[];
+  if (limit === 100) {
+    subLimits = [25, 25, 25, 25];
+  } else if (limit === 25) {
+    subLimits = [5, 5, 5, 5, 5];
+  } else if (limit === 5) {
+    subLimits = [1, 1, 1, 1, 1];
+  } else {
+    const firstHalf = Math.ceil(limit / 2);
+    subLimits = [firstHalf, limit - firstHalf];
+  }
+
+  let subOffset = offset;
+  const collected: T[] = [];
+  let latestCount = knownTotalCount;
+  let totalSkipped = 0;
+  let anySucceeded = false;
+
+  for (const subLimit of subLimits) {
+    if (latestCount !== undefined && subOffset >= latestCount) {
+      break;
+    }
+    const subRes = await fetchSliceWithBisection<T>(
+      baseUrl,
+      sep,
+      extraParams,
+      subOffset,
+      subLimit,
+      latestCount,
+      cfg,
+    );
+    if (subRes.count !== undefined) {
+      latestCount = subRes.count;
+    }
+    collected.push(...subRes.items);
+    totalSkipped += subRes.skippedCount;
+    if (subRes.anySucceeded) {
+      anySucceeded = true;
+    }
+    subOffset += subLimit;
+  }
+
+  return {
+    items: collected,
+    count: latestCount,
+    skippedCount: totalSkipped,
+    anySucceeded,
+  };
+}
+
 async function fetchPaginatedEndpoint<T>(
   baseUrl: string,
   extraParams: string,
@@ -115,12 +269,18 @@ async function fetchPaginatedEndpoint<T>(
     maxRetries?: number;
     cooldownBaseMs?: number;
     checkpointPath?: string;
+    bisectOnFailure?: boolean;
   },
 ): Promise<{ items: T[]; skippedPages: number }> {
-  const timeoutMs = options?.timeoutMs ?? 15000;
-  const maxRetries = options?.maxRetries ?? 3;
-  const cooldownBaseMs = options?.cooldownBaseMs ?? 15000;
+  const bisectOnFailure = options?.bisectOnFailure ?? false;
+  const timeoutMs = options?.timeoutMs ?? (bisectOnFailure ? 35000 : 15000);
+  const maxRetries = options?.maxRetries ?? (bisectOnFailure ? 0 : 3);
+  const cooldownBaseMs =
+    options?.cooldownBaseMs ?? (bisectOnFailure ? 5000 : 15000);
   const checkpointPath = options?.checkpointPath;
+  const checkpointInterval = bisectOnFailure
+    ? 1
+    : CHECKPOINT_WRITE_INTERVAL_PAGES;
 
   let startPage = 0;
   let totalCount: number | undefined;
@@ -169,48 +329,87 @@ async function fetchPaginatedEndpoint<T>(
     }
 
     const offset = page * SERIALSTATION_PAGE_LIMIT;
-    const url = `${baseUrl}${sep}${extraParams}&limit=${SERIALSTATION_PAGE_LIMIT}&offset=${offset}`;
-    const pageRes = await fetchPageWithCooldown<T>(
-      url,
-      timeoutMs,
-      maxRetries,
-      cooldownBaseMs,
-      fetchFn,
-    );
+    let pageItems: T[];
+    let isDone: boolean;
 
-    if (!pageRes.ok) {
-      if (!pageRes.retryable) {
-        throw new Error(pageRes.errorMsg);
-      }
-      skippedPages++;
-      consecutiveFailures++;
-      console.warn(
-        `[SerialStation] Skipped page ${page} (offset=${offset}) after ${maxRetries + 1} attempts: ${pageRes.errorMsg}`,
+    if (bisectOnFailure) {
+      const sliceRes = await fetchSliceWithBisection<T>(
+        baseUrl,
+        sep,
+        extraParams,
+        offset,
+        SERIALSTATION_PAGE_LIMIT,
+        totalCount,
+        { timeoutMs, delayMs, cooldownBaseMs, fetchFn },
       );
-      if (consecutiveFailures >= SERIALSTATION_MAX_CONSECUTIVE_FAILURES) {
-        throw new Error(
-          `SerialStation aborted after ${consecutiveFailures} consecutive page failures`,
-        );
+      skippedPages += sliceRes.skippedCount;
+      if (sliceRes.count !== undefined) {
+        totalCount = sliceRes.count;
       }
-      continue;
+      if (sliceRes.anySucceeded) {
+        consecutiveFailures = 0;
+      } else {
+        consecutiveFailures++;
+        if (consecutiveFailures >= SERIALSTATION_MAX_CONSECUTIVE_FAILURES) {
+          throw new Error(
+            `SerialStation aborted after ${consecutiveFailures} consecutive page failures`,
+          );
+        }
+      }
+      pageItems = sliceRes.items;
+      if (sliceRes.skippedCount === 0 && pageItems.length === 0) {
+        break;
+      }
+      allItems.push(...pageItems);
+
+      const isShortUnpoisonedTail =
+        sliceRes.skippedCount === 0 &&
+        pageItems.length < SERIALSTATION_PAGE_LIMIT;
+      const reachedTotalCount =
+        totalCount !== undefined &&
+        offset + SERIALSTATION_PAGE_LIMIT >= totalCount;
+      isDone = isShortUnpoisonedTail || reachedTotalCount;
+    } else {
+      const url = `${baseUrl}${sep}${extraParams}&limit=${SERIALSTATION_PAGE_LIMIT}&offset=${offset}`;
+      const pageRes = await fetchPageWithCooldown<T>(
+        url,
+        timeoutMs,
+        maxRetries,
+        cooldownBaseMs,
+        fetchFn,
+      );
+
+      if (!pageRes.ok) {
+        if (!pageRes.retryable) {
+          throw new Error(pageRes.errorMsg);
+        }
+        skippedPages++;
+        consecutiveFailures++;
+        console.warn(
+          `[SerialStation] Skipped page ${page} (offset=${offset}) after ${maxRetries + 1} attempts: ${pageRes.errorMsg}`,
+        );
+        if (consecutiveFailures >= SERIALSTATION_MAX_CONSECUTIVE_FAILURES) {
+          throw new Error(
+            `SerialStation aborted after ${consecutiveFailures} consecutive page failures`,
+          );
+        }
+        continue;
+      }
+
+      consecutiveFailures = 0;
+      if (pageRes.count !== undefined) {
+        totalCount = pageRes.count;
+      }
+      if (pageRes.items.length === 0) break;
+      pageItems = pageRes.items;
+      allItems.push(...pageItems);
+
+      isDone =
+        pageItems.length < SERIALSTATION_PAGE_LIMIT ||
+        (totalCount !== undefined && offset + pageItems.length >= totalCount);
     }
 
-    consecutiveFailures = 0;
-    if (pageRes.count !== undefined) {
-      totalCount = pageRes.count;
-    }
-    if (pageRes.items.length === 0) break;
-    allItems.push(...pageRes.items);
-
-    const isDone =
-      pageRes.items.length < SERIALSTATION_PAGE_LIMIT ||
-      (totalCount !== undefined && offset + pageRes.items.length >= totalCount);
-
-    if (
-      checkpointPath &&
-      !isDone &&
-      (page + 1) % CHECKPOINT_WRITE_INTERVAL_PAGES === 0
-    ) {
+    if (checkpointPath && !isDone && (page + 1) % checkpointInterval === 0) {
       writeCheckpointAtomic(checkpointPath, {
         nextPage: page + 1,
         totalCount,
@@ -222,9 +421,9 @@ async function fetchPaginatedEndpoint<T>(
       totalCount !== undefined
         ? Math.min(maxPages, Math.ceil(totalCount / SERIALSTATION_PAGE_LIMIT))
         : undefined;
-    if ((page + 1) % CHECKPOINT_WRITE_INTERVAL_PAGES === 0 || isDone) {
+    if ((page + 1) % checkpointInterval === 0 || isDone) {
       console.log(
-        `[SerialStation] Progress: page ${page + 1}/${totalPagesEst ?? '?'} (${allItems.length} items, ${skippedPages} skipped pages)`,
+        `[SerialStation] Progress: page ${page + 1}/${totalPagesEst ?? '?'} (${allItems.length} items, ${skippedPages} skipped ${bisectOnFailure ? 'records' : 'pages'})`,
       );
     }
 
@@ -248,6 +447,7 @@ export async function fetchSerialStationSources(
     timeoutMs?: number;
     maxRetries?: number;
     cooldownBaseMs?: number;
+    bisectOnFailure?: boolean;
     fetchFn?: typeof fetch;
     includeTmdb?: boolean;
     allowedPlatformIds?: Set<number>;
@@ -284,6 +484,7 @@ export async function fetchSerialStationSources(
       timeoutMs: options?.timeoutMs,
       maxRetries: options?.maxRetries,
       cooldownBaseMs: options?.cooldownBaseMs,
+      bisectOnFailure: options?.bisectOnFailure,
       checkpointPath: releasesCheckpointPath,
     },
   );
@@ -298,6 +499,7 @@ export async function fetchSerialStationSources(
           timeoutMs: options?.timeoutMs,
           maxRetries: options?.maxRetries,
           cooldownBaseMs: options?.cooldownBaseMs,
+          bisectOnFailure: options?.bisectOnFailure,
           checkpointPath: tmdbCheckpointPath,
         },
       )

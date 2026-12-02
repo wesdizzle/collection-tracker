@@ -284,20 +284,19 @@ function parseMetadataAlternatives(
 export function isRomValidForGame(
   game: GameRomValidationTarget,
   candidate: CandidateRomValidationInput,
+  options?: { isTitleOwnedByOtherGame?: (candidateTitle: string) => boolean },
 ): boolean {
   const rawInput = (candidate.raw_title || candidate.rom_name || '').trim();
   if (!rawInput) return false;
 
-  if (
-    isStructuralCompilationOrBundle({
-      title: game.title,
-      platform_id: game.platform_id,
-      igdb_id: game.igdb_id,
-      metadata_json: game.metadata_json,
-      bundle_parent_id: game.bundle_parent_id,
-    }) ||
-    parseComboCartConstituentTitles(rawInput).length >= 2
-  ) {
+  const isCompGame = isStructuralCompilationOrBundle({
+    title: game.title,
+    platform_id: game.platform_id,
+    igdb_id: game.igdb_id,
+    metadata_json: game.metadata_json,
+    bundle_parent_id: game.bundle_parent_id,
+  });
+  if (isCompGame || parseComboCartConstituentTitles(rawInput).length >= 2) {
     return true;
   }
 
@@ -309,6 +308,10 @@ export function isRomValidForGame(
     game.metadata_json,
     candidate.also_released_as,
   );
+  const matchOptions = {
+    isCompilationGame: false,
+    isTitleOwnedByOtherGame: options?.isTitleOwnedByOtherGame,
+  };
 
   if (
     gameMatchesReleaseWithAlternatives(
@@ -318,6 +321,7 @@ export function isRomValidForGame(
       game.platform_id,
       alternativeNames,
       candidate.region,
+      matchOptions,
     )
   ) {
     return true;
@@ -334,6 +338,7 @@ export function isRomValidForGame(
       game.platform_id,
       alternativeNames,
       candidate.region,
+      matchOptions,
     )
   ) {
     return true;
@@ -350,6 +355,7 @@ export function isRomValidForGame(
       game.platform_id,
       alternativeNames,
       candidate.region,
+      matchOptions,
     )
   ) {
     return true;
@@ -1065,7 +1071,7 @@ export function reconcileGameReleasesWithCanonical(
     // Minimal test mocks
   }
 
-  const reconcileGames = db
+  const reconcileGamesRaw = db
     .prepare(
       `SELECT stable_id, platform_id, title,
               ${hasReconcileGameIgdb ? 'igdb_id' : 'NULL AS igdb_id'},
@@ -1082,6 +1088,10 @@ export function reconcileGameReleasesWithCanonical(
     bundle_parent_id: number | null;
     metadata_json: string | null;
   }>;
+  const reconcileGames = reconcileGamesRaw.map((g) => ({
+    ...g,
+    alternative_names: parseMetadataAlternatives(g.metadata_json, null),
+  }));
   const reconcileGameById = new Map(
     reconcileGames.map((g) => [g.stable_id, g]),
   );
@@ -1285,6 +1295,15 @@ export function reconcileGameReleasesWithCanonical(
               rom_name: match.rom_name,
               region: match.region || gr.region,
               also_released_as: match.also_released_as,
+            },
+            {
+              isTitleOwnedByOtherGame: (cand) =>
+                reconcileExclusivityGuard.hasVerbatimOwnerOnPlatform(
+                  gr.platform_id,
+                  cand,
+                  gr.game_id,
+                  grDesc.igdb_id,
+                ),
             },
           )
         ) {
@@ -1647,6 +1666,8 @@ export function reconcileGameReleasesWithCanonical(
       title: rel.title,
       igdb_id: null,
       bundle_parent_id: null,
+      metadata_json: rel.metadata_json,
+      alternative_names: parseMetadataAlternatives(rel.metadata_json, null),
     };
 
     const filterOwnedByOther = (
@@ -1658,7 +1679,9 @@ export function reconcileGameReleasesWithCanonical(
             relGameDesc,
             c.raw_title,
             c.platform_id,
-          ),
+          ) &&
+          reconcileExclusivityGuard.validateMatchSequelAndAlias(relGameDesc, c)
+            .valid,
       );
 
     // Helper to search a specific norm + linker map
@@ -1750,6 +1773,15 @@ export function reconcileGameReleasesWithCanonical(
                     rom_name: c.rom_name,
                     region: c.region,
                     also_released_as: c.also_released_as,
+                  },
+                  {
+                    isTitleOwnedByOtherGame: (cand) =>
+                      reconcileExclusivityGuard.hasVerbatimOwnerOnPlatform(
+                        rel.platform_id,
+                        cand,
+                        rel.game_id,
+                        relGameDesc.igdb_id,
+                      ),
                   },
                 )
               ) {

@@ -634,4 +634,64 @@ describe('syncCanonicalSources (Multi-Source Adapter Integration)', () => {
     expect(getCanId('5003-1')).toBeNull();
     expect(getCanId('5004-1')).not.toBeNull();
   });
+
+  it('keeps unvarianted retail edition titles like Borderlands 3 Deluxe separate from unvarianted DAT base releases', async () => {
+    db.exec(`
+      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, serial_code, publisher, source)
+      VALUES (725806, 34, 'Borderlands 3', 'borderlands3', 'USA, Japan', NULL, 'CUSA-07823', '2K', 'dat');
+      INSERT INTO games (stable_id, id, title, platform_id) VALUES (2770, '2770', 'Borderlands 3', 34);
+      INSERT INTO game_releases (id, game_id, region, variants)
+      VALUES
+        ('2770-1', 2770, 'USA, Japan', NULL),
+        ('63973-1', 2770, 'USA', 'Deluxe Edition');
+    `);
+    fs.writeFileSync(
+      path.join(sourcesDir, 'retail_backcatalog.json'),
+      JSON.stringify({
+        fetchedAt: '2026-12-01T00:00:00Z',
+        boutique: [],
+        lgn: [],
+        retail: [
+          {
+            store: 'PNP Games',
+            sku: 'BL-3-DELUXE-P4-N',
+            name: 'Borderlands 3 Deluxe - PlayStation 4 PS4',
+            regularPrice: 43.79,
+            salePrice: 43.79,
+            onSale: false,
+            percentSavings: 0,
+            url: 'https://example.invalid/bl3-deluxe',
+            platform: 'PlayStation 4',
+            onlineAvailability: true,
+            categoryHint: 'game',
+          },
+        ],
+      }),
+      'utf8',
+    );
+
+    const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(tmpDir);
+    try {
+      await syncCanonicalSources({
+        db,
+        sources: ['retail'],
+        sourcesDir,
+        dryRun: false,
+        skipReconcile: true,
+        sqlOutputPath,
+      });
+    } finally {
+      cwdSpy.mockRestore();
+    }
+
+    const retailDeluxe = db
+      .prepare(
+        `SELECT id, raw_title, publisher FROM canonical_releases WHERE source = 'retail_catalog' AND lower(raw_title) LIKE '%deluxe%'`,
+      )
+      .get() as
+      | { id: number; raw_title: string; publisher: string }
+      | undefined;
+    expect(retailDeluxe).toBeDefined();
+    expect(retailDeluxe?.raw_title).toBe('Borderlands 3 Deluxe');
+  });
 });

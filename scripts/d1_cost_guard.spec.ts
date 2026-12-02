@@ -11,6 +11,7 @@ import {
   extractTargetTable,
   isSecondaryIndexOrigin,
   runCollectionStaticSchemaCostGuard,
+  runWithD1CostGuard,
   SCHEMA_SQL_PATH,
   splitSqlStatements,
 } from './d1_cost_guard.js';
@@ -280,7 +281,9 @@ describe('d1_cost_guard', () => {
       allowOwnershipLoss: true,
     });
     expect(journalCheck.passed).toBe(false);
-    expect(journalCheck.errors[0]).toContain('Orphaned 1 journal_entries');
+    expect(
+      journalCheck.errors.some((e) => e.includes('Orphaned 1 journal_entries')),
+    ).toBe(true);
 
     // 5. Allows clean ownership transfer & orphan stub delete
     fs.writeFileSync(
@@ -291,5 +294,141 @@ describe('d1_cost_guard', () => {
     const cleanCheck = auditSqlDataInvariants(sqlPath, baselinePath);
     expect(cleanCheck.passed).toBe(true);
     expect(cleanCheck.errors).toEqual([]);
+
+    // 6. Guards Seeking (2), has_media = 1, and journal deletions unless explicitly allowlisted
+    const baseline2 = new Database(baselinePath);
+    baseline2.exec(`
+      INSERT INTO games (stable_id, id, title, platform_id) VALUES (12, '12', 'Wishlist Game', 49);
+      INSERT INTO game_releases (id, game_id) VALUES ('12-1', 12);
+      INSERT INTO user_game_releases (user_id, release_id, ownership_status, has_media)
+        VALUES (1, '12-1', 2, 1);
+    `);
+    baseline2.close();
+
+    fs.writeFileSync(
+      sqlPath,
+      `DELETE FROM user_game_releases WHERE release_id = '12-1'; DELETE FROM game_releases WHERE id = '12-1';`,
+      'utf8',
+    );
+    const blockedWishlistLoss = auditSqlDataInvariants(sqlPath, baselinePath);
+    expect(blockedWishlistLoss.passed).toBe(false);
+    expect(
+      blockedWishlistLoss.errors.some((e) =>
+        e.includes('Wishlist/Ordered/PrioritySeeking regression'),
+      ),
+    ).toBe(true);
+    expect(
+      blockedWishlistLoss.errors.some((e) =>
+        e.includes('Media part (has_media = 1) regression'),
+      ),
+    ).toBe(true);
+
+    const allowedWishlistLoss = auditSqlDataInvariants(sqlPath, baselinePath, {
+      allowReleaseStateRemoval: ['12-1'],
+    });
+    expect(allowedWishlistLoss.passed).toBe(true);
+
+    // 7. Blocks direct journal deletion
+    fs.writeFileSync(
+      sqlPath,
+      `DELETE FROM journal_entries WHERE id = 100;`,
+      'utf8',
+    );
+    const blockedJournalDelete = auditSqlDataInvariants(sqlPath, baselinePath);
+    expect(blockedJournalDelete.passed).toBe(false);
+    expect(
+      blockedJournalDelete.errors.some((e) =>
+        e.includes('Deleted 1 journal_entries'),
+      ),
+    ).toBe(true);
+
+    // 8. Validates Option 2A seed script executes cleanly and passes cost & invariant guards
+    const option2aDbPath = createTempPath('option2a_schema', '.db');
+    const option2aDb = new Database(option2aDbPath);
+    option2aDb.exec(fs.readFileSync(SCHEMA_SQL_PATH, 'utf8'));
+    option2aDb.close();
+    const option2aSeedPath = path.resolve(
+      process.cwd(),
+      'migrations',
+      'seed_undumped_physical_releases.sql',
+    );
+    const option2aReport = auditSqlCost(option2aSeedPath, 50, option2aDbPath);
+    expect(option2aReport.isWithinBudget).toBe(true);
+    const option2aInv = auditSqlDataInvariants(
+      option2aSeedPath,
+      option2aDbPath,
+    );
+    expect(option2aInv.passed).toBe(true);
+  });
+
+  it('executes remote-mode SQL in byte-bounded batches, syncs baselineDb per batch, and cleans up temp batch files without touching data/', () => {
+    const baselinePath = createTempPath('batch_baseline', '.db');
+    const sqlPath = createTempPath('batch_migration', '.sql');
+    const logPath = createTempPath('batch_migrations_log', '.json');
+
+    const db = new Database(baselinePath);
+    db.exec(`
+      CREATE TABLE sync_state (
+        key TEXT PRIMARY KEY,
+        value TEXT,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      ) WITHOUT ROWID;
+    `);
+    db.close();
+
+    // Generate enough INSERT statements (~6KB) so batchBytes=4096 splits into >= 2 batches
+    const stmts: string[] = [];
+    for (let i = 0; i < 60; i++) {
+      stmts.push(
+        `INSERT INTO sync_state (key, value) VALUES ('k_${String(i).padStart(3, '0')}', '${'x'.repeat(80)}');`,
+      );
+    }
+    fs.writeFileSync(sqlPath, stmts.join('\n'), 'utf8');
+
+    const observedBatches: Array<{
+      path: string;
+      idx: number;
+      total: number;
+      sizeBytes: number;
+    }> = [];
+    const report = runWithD1CostGuard({
+      sqlFilePath: sqlPath,
+      baselineDbPath: baselinePath,
+      migrationsLogPath: logPath,
+      maxWrites: 500,
+      confirm: true,
+      batchBytes: 4096,
+      execBatchFn: (batchSqlPath, idx, total) => {
+        expect(fs.existsSync(batchSqlPath)).toBe(true);
+        observedBatches.push({
+          path: batchSqlPath,
+          idx,
+          total,
+          sizeBytes: fs.statSync(batchSqlPath).size,
+        });
+      },
+    });
+
+    expect(report.totalRowsChanged).toBe(60);
+    expect(observedBatches.length).toBeGreaterThanOrEqual(2);
+    for (const b of observedBatches) {
+      expect(b.sizeBytes).toBeLessThanOrEqual(4096);
+      expect(fs.existsSync(b.path)).toBe(false);
+    }
+
+    const updatedDb = new Database(baselinePath, { readonly: true });
+    const countRow = updatedDb
+      .prepare('SELECT COUNT(*) AS cnt FROM sync_state')
+      .get() as { cnt: number };
+    updatedDb.close();
+    expect(countRow.cnt).toBe(60);
+
+    const logData = JSON.parse(fs.readFileSync(logPath, 'utf8')) as Array<{
+      batches?: number;
+      rowsChanged?: number;
+    }>;
+    expect(logData).toHaveLength(1);
+    expect(logData[0].rowsChanged).toBe(60);
+    expect(logData[0].batches).toBe(observedBatches.length);
   });
 });

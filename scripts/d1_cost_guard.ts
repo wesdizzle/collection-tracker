@@ -12,6 +12,7 @@
  */
 
 import Database from 'better-sqlite3';
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -79,11 +80,19 @@ export interface CostGuardOptions {
   sqlFilePath: string;
   maxWrites?: number;
   baselineDbPath?: string;
+  migrationsLogPath?: string;
   isDryRun?: boolean;
   confirm?: boolean;
   executeRemote?: boolean;
   remoteDbName?: string;
   allowOwnershipLoss?: boolean;
+  allowReleaseStateRemoval?: string[];
+  batchBytes?: number;
+  execBatchFn?: (
+    batchSqlPath: string,
+    batchIndex: number,
+    batchCount: number,
+  ) => void;
 }
 
 const __filename = fileURLToPath(import.meta.url);
@@ -633,8 +642,16 @@ export interface SqlDataInvariantResult {
 export function auditSqlDataInvariants(
   sqlFilePath: string,
   baselineDbPath = REMOTE_BASELINE_DB_PATH,
-  options?: { allowOwnershipLoss?: boolean },
+  options?: {
+    allowOwnershipLoss?: boolean;
+    allowReleaseStateRemoval?: string[];
+  },
 ): SqlDataInvariantResult {
+  const allowedReleaseRemovalSet = new Set(
+    (options?.allowReleaseStateRemoval || [])
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
   const errors: string[] = [];
   const rawSql = fs.readFileSync(sqlFilePath, 'utf8');
   const statements = splitSqlStatements(rawSql)
@@ -729,13 +746,101 @@ export function auditSqlDataInvariants(
         ).map((r) => r.id),
       );
 
+    const getSeekingOrderedRows = (): Array<{
+      key: string;
+      releaseId: string;
+    }> =>
+      (
+        db
+          .prepare(
+            `SELECT ugr.user_id || ':' || ugr.release_id AS k, ugr.release_id AS release_id
+             FROM user_game_releases ugr
+             WHERE ugr.ownership_status IN (2, 3, 4)`,
+          )
+          .all() as Array<{ k: string; release_id: string }>
+      ).map((r) => ({ key: r.k, releaseId: r.release_id }));
+
+    const getPresentReleaseStateKeys = (): Set<string> =>
+      new Set(
+        (
+          db
+            .prepare(
+              `SELECT user_id || ':' || release_id AS k
+               FROM user_game_releases
+               WHERE ownership_status IN (1, 2, 3, 4)`,
+            )
+            .all() as Array<{ k: string }>
+        ).map((r) => r.k),
+      );
+
+    const getMediaOwnedRows = (): Array<{ key: string; releaseId: string }> =>
+      (
+        db
+          .prepare(
+            `SELECT user_id || ':' || release_id AS k, release_id
+             FROM user_game_releases
+             WHERE has_media = 1`,
+          )
+          .all() as Array<{ k: string; release_id: string }>
+      ).map((r) => ({ key: r.k, releaseId: r.release_id }));
+
+    const getMediaOwnedKeys = (): Set<string> =>
+      new Set(getMediaOwnedRows().map((r) => r.key));
+
+    const getJournalRows = (): Array<{
+      id: number;
+      itemType: string;
+      itemId: string;
+    }> =>
+      (
+        db
+          .prepare(`SELECT id, item_type, item_id FROM journal_entries`)
+          .all() as Array<{ id: number; item_type: string; item_id: string }>
+      ).map((r) => ({ id: r.id, itemType: r.item_type, itemId: r.item_id }));
+
+    const getReleaseIdsByGameKey = (): Map<string, Set<string>> => {
+      const map = new Map<string, Set<string>>();
+      if (!tableNames.has('game_releases') || !tableNames.has('games')) {
+        return map;
+      }
+      const rows = db
+        .prepare(
+          `SELECT gr.id AS release_id, CAST(g.stable_id AS TEXT) AS stable_key, g.id AS slug_key
+           FROM game_releases gr
+           JOIN games g ON g.stable_id = gr.game_id`,
+        )
+        .all() as Array<{
+        release_id: string;
+        stable_key: string;
+        slug_key: string | null;
+      }>;
+      for (const row of rows) {
+        for (const k of [row.stable_key, row.slug_key]) {
+          if (!k) continue;
+          let set = map.get(k);
+          if (!set) {
+            set = new Set<string>();
+            map.set(k, set);
+          }
+          set.add(row.release_id);
+        }
+      }
+      return map;
+    };
+
     const ownedBefore = checkOwnership ? getOwnedKeys() : new Set<string>();
+    const seekingOrderedBefore = checkOwnership ? getSeekingOrderedRows() : [];
+    const mediaOwnedBefore = checkOwnership ? getMediaOwnedRows() : [];
     const invalidPartsBefore = checkOwnership
       ? getInvalidPartKeys()
       : new Set<string>();
     const orphanJournalsBefore = checkJournals
       ? getOrphanJournalIds()
       : new Set<number>();
+    const journalsBefore = checkJournals ? getJournalRows() : [];
+    const releaseIdsByGameBefore = checkJournals
+      ? getReleaseIdsByGameKey()
+      : new Map<string, Set<string>>();
 
     const tx = db.transaction(() => {
       for (const stmt of statements) {
@@ -757,6 +862,39 @@ export function auditSqlDataInvariants(
         }
       }
 
+      const presentStateAfter = getPresentReleaseStateKeys();
+      const lostSeekingOrdered = seekingOrderedBefore.filter(
+        (r) =>
+          !presentStateAfter.has(r.key) &&
+          !allowedReleaseRemovalSet.has(r.releaseId),
+      );
+      if (lostSeekingOrdered.length > 0) {
+        errors.push(
+          `Wishlist/Ordered/PrioritySeeking regression detected for ${lostSeekingOrdered.length} release(s): ${lostSeekingOrdered
+            .slice(0, 10)
+            .map((r) => r.key)
+            .join(
+              ', ',
+            )} (pass --allow-release-state-removal=<release_ids> to approve).`,
+        );
+      }
+
+      const mediaAfter = getMediaOwnedKeys();
+      const lostMedia = mediaOwnedBefore.filter(
+        (r) =>
+          !mediaAfter.has(r.key) && !allowedReleaseRemovalSet.has(r.releaseId),
+      );
+      if (lostMedia.length > 0) {
+        errors.push(
+          `Media part (has_media = 1) regression detected for ${lostMedia.length} release(s): ${lostMedia
+            .slice(0, 10)
+            .map((r) => r.key)
+            .join(
+              ', ',
+            )} (pass --allow-release-state-removal=<release_ids> to approve).`,
+        );
+      }
+
       const invalidPartsAfter = getInvalidPartKeys();
       const newInvalidParts = Array.from(invalidPartsAfter).filter(
         (k) => !invalidPartsBefore.has(k),
@@ -769,6 +907,27 @@ export function auditSqlDataInvariants(
     }
 
     if (checkJournals) {
+      const journalIdsAfter = new Set(getJournalRows().map((r) => r.id));
+      const deletedJournals = journalsBefore.filter((j) => {
+        if (journalIdsAfter.has(j.id)) return false;
+        if (j.itemType !== 'game') return true;
+        const gameReleases = releaseIdsByGameBefore.get(j.itemId);
+        if (!gameReleases || gameReleases.size === 0) return true;
+        return !Array.from(gameReleases).every((rid) =>
+          allowedReleaseRemovalSet.has(rid),
+        );
+      });
+      if (deletedJournals.length > 0) {
+        errors.push(
+          `Deleted ${deletedJournals.length} journal_entries row(s): IDs ${deletedJournals
+            .slice(0, 10)
+            .map((j) => j.id)
+            .join(
+              ', ',
+            )} (pass --allow-release-state-removal=<release_ids> only when deleting approved game releases).`,
+        );
+      }
+
       const orphanJournalsAfter = getOrphanJournalIds();
       const newOrphanJournals = Array.from(orphanJournalsAfter).filter(
         (id) => !orphanJournalsBefore.has(id),
@@ -808,8 +967,13 @@ export function auditSqlCost(
 
 export function runWithD1CostGuard(options: CostGuardOptions): CostGuardReport {
   const baselineDbPath = options.baselineDbPath || REMOTE_BASELINE_DB_PATH;
+  const migrationsLogPath =
+    options.migrationsLogPath || REMOTE_MIGRATIONS_LOG_PATH;
+  const maxWrites = options.maxWrites ?? 5000;
+  const remoteDbName = options.remoteDbName || 'collection-db';
   const inv = auditSqlDataInvariants(options.sqlFilePath, baselineDbPath, {
     allowOwnershipLoss: options.allowOwnershipLoss,
+    allowReleaseStateRemoval: options.allowReleaseStateRemoval,
   });
   if (!inv.passed) {
     throw new Error(
@@ -819,41 +983,199 @@ export function runWithD1CostGuard(options: CostGuardOptions): CostGuardReport {
   const executeRemote = Boolean(
     options.executeRemote || (options.confirm && !options.isDryRun),
   );
+  const patchWranglerConfig = <T>(fn: () => T): T => {
+    const wranglerPath = path.join(rootDir, 'wrangler.toml');
+    const env = loadDeployEnv(rootDir);
+    const d1DatabaseId = env['D1_DATABASE_ID']?.trim();
+    if (!d1DatabaseId || d1DatabaseId === 'local-dev-db') {
+      throw new Error(
+        '[CostGuard] D1_DATABASE_ID is required in .dev.vars or environment variables for remote execution.',
+      );
+    }
+    const originalWrangler = fs.readFileSync(wranglerPath, 'utf-8');
+    if (!originalWrangler.includes('database_id = "local-dev-db"')) {
+      throw new Error(
+        '[CostGuard] Expected placeholder database_id = "local-dev-db" in wrangler.toml.',
+      );
+    }
+    const patchedWrangler = originalWrangler.replace(
+      'database_id = "local-dev-db"',
+      `database_id = "${d1DatabaseId}"`,
+    );
+    try {
+      fs.writeFileSync(wranglerPath, patchedWrangler, 'utf-8');
+      return fn();
+    } finally {
+      fs.writeFileSync(wranglerPath, originalWrangler, 'utf-8');
+    }
+  };
+
+  if (
+    executeRemote &&
+    (options.batchBytes !== undefined || options.execBatchFn !== undefined)
+  ) {
+    const report = auditSqlCost(options.sqlFilePath, maxWrites, baselineDbPath);
+    printCostReport(report);
+    if (report.unindexedScans.length > 0) {
+      throw new Error(
+        `[CostGuard] Aborting: ${report.unindexedScans.length} unindexed table scan(s) detected.`,
+      );
+    }
+    if (report.totalBillableWrites > maxWrites) {
+      throw new Error(
+        `[CostGuard] Aborting: Estimated ${report.totalBillableWrites} billable writes exceeds budget of ${maxWrites}. Pass a higher --max-writes=<N> if intentional.`,
+      );
+    }
+    if (report.totalBillableWrites === 0 && !report.hasDdlStatements) {
+      console.log(
+        '[CostGuard] ✅ 0 rows changed against remote baseline and no DDL statements present. Skipping remote D1 execution entirely!',
+      );
+      return report;
+    }
+
+    const maxBatchBytes = Math.max(
+      4096,
+      Math.min(1_000_000, Math.floor(options.batchBytes ?? 250_000)),
+    );
+    const rawSql = fs.readFileSync(options.sqlFilePath, 'utf8');
+    const allStatements = splitSqlStatements(rawSql).filter((s) => {
+      const u = stripLeadingSqlComments(s).toUpperCase();
+      return (
+        !u.startsWith('BEGIN') &&
+        !u.startsWith('COMMIT') &&
+        !u.startsWith('ROLLBACK')
+      );
+    });
+    const batches: string[][] = [];
+    let currentBatch: string[] = [];
+    let currentBytes = 0;
+    for (const stmt of allStatements) {
+      const stmtWithSemi = `${stmt};`;
+      const byteLen = Buffer.byteLength(stmtWithSemi, 'utf8');
+      if (currentBatch.length > 0 && currentBytes + byteLen > maxBatchBytes) {
+        batches.push(currentBatch);
+        currentBatch = [];
+        currentBytes = 0;
+      }
+      currentBatch.push(stmtWithSemi);
+      currentBytes += byteLen + 1;
+    }
+    if (currentBatch.length > 0) {
+      batches.push(currentBatch);
+    }
+
+    console.log(
+      `[CostGuard] 🚀 Executing ${path.basename(options.sqlFilePath)} against remote D1 in ${batches.length} batch(es) (maxBatchBytes=${maxBatchBytes}, ${report.totalBillableWrites} billable writes)...`,
+    );
+
+    const execEnv: NodeJS.ProcessEnv = { ...process.env };
+    if (!process.env['CI']) {
+      delete execEnv['CLOUDFLARE_API_TOKEN'];
+    }
+
+    const runBatches = (): void => {
+      const baselineDb = new Database(baselineDbPath);
+      try {
+        for (let i = 0; i < batches.length; i++) {
+          const batchSql = batches[i].join('\n');
+          const batchPath = path.join(
+            os.tmpdir(),
+            `_remote_batch_${process.pid}_${Date.now()}_${i}.sql`,
+          );
+          fs.writeFileSync(batchPath, batchSql, 'utf8');
+          try {
+            if (batches.length > 1) {
+              console.log(
+                `[CostGuard]   -> Remote batch ${i + 1}/${batches.length} (${batches[i].length} statements, ${Buffer.byteLength(batchSql, 'utf8')} bytes)...`,
+              );
+            }
+            if (options.execBatchFn) {
+              options.execBatchFn(batchPath, i, batches.length);
+            } else {
+              execFileSync(
+                'npx',
+                [
+                  'wrangler',
+                  'd1',
+                  'execute',
+                  remoteDbName,
+                  '--remote',
+                  `--file=${batchPath}`,
+                  '--yes',
+                ],
+                {
+                  cwd: rootDir,
+                  stdio: 'inherit',
+                  shell: process.platform === 'win32',
+                  env: execEnv,
+                  timeout: 180_000,
+                },
+              );
+            }
+            baselineDb.exec('BEGIN TRANSACTION');
+            try {
+              baselineDb.exec(batchSql);
+              baselineDb.exec('COMMIT');
+            } catch (err) {
+              baselineDb.exec('ROLLBACK');
+              throw err;
+            }
+          } finally {
+            if (fs.existsSync(batchPath)) {
+              fs.unlinkSync(batchPath);
+            }
+          }
+        }
+      } finally {
+        baselineDb.close();
+      }
+    };
+
+    if (options.execBatchFn) {
+      runBatches();
+    } else {
+      patchWranglerConfig(runBatches);
+    }
+
+    let logEntries: Array<Record<string, unknown>> = [];
+    if (fs.existsSync(migrationsLogPath)) {
+      try {
+        const parsedLog = JSON.parse(
+          fs.readFileSync(migrationsLogPath, 'utf8'),
+        );
+        if (Array.isArray(parsedLog)) {
+          logEntries = parsedLog as Array<Record<string, unknown>>;
+        }
+      } catch {
+        logEntries = [];
+      }
+    }
+    logEntries.push({
+      timestamp: new Date().toISOString(),
+      sqlFile: path.basename(options.sqlFilePath),
+      rowsChanged: report.totalRowsChanged,
+      billableWrites: report.totalBillableWrites,
+      batches: batches.length,
+    });
+    fs.mkdirSync(path.dirname(migrationsLogPath), { recursive: true });
+    fs.writeFileSync(
+      migrationsLogPath,
+      JSON.stringify(logEntries, null, 2),
+      'utf8',
+    );
+    return report;
+  }
+
   return kitRunWithD1CostGuard({
     sqlFilePath: options.sqlFilePath,
-    maxWrites: options.maxWrites ?? 5000,
+    maxWrites,
     executeRemote,
-    remoteDbName: options.remoteDbName || 'collection-db',
+    remoteDbName,
     rootDir,
     baselineDbPath,
-    migrationsLogPath: REMOTE_MIGRATIONS_LOG_PATH,
+    migrationsLogPath,
     protectedTables: PROTECTED_TABLES,
-    patchWranglerConfig: <T>(fn: () => T): T => {
-      const wranglerPath = path.join(rootDir, 'wrangler.toml');
-      const env = loadDeployEnv(rootDir);
-      const d1DatabaseId = env['D1_DATABASE_ID']?.trim();
-      if (!d1DatabaseId || d1DatabaseId === 'local-dev-db') {
-        throw new Error(
-          '[CostGuard] D1_DATABASE_ID is required in .dev.vars or environment variables for remote execution.',
-        );
-      }
-      const originalWrangler = fs.readFileSync(wranglerPath, 'utf-8');
-      if (!originalWrangler.includes('database_id = "local-dev-db"')) {
-        throw new Error(
-          '[CostGuard] Expected placeholder database_id = "local-dev-db" in wrangler.toml.',
-        );
-      }
-      const patchedWrangler = originalWrangler.replace(
-        'database_id = "local-dev-db"',
-        `database_id = "${d1DatabaseId}"`,
-      );
-      try {
-        fs.writeFileSync(wranglerPath, patchedWrangler, 'utf-8');
-        return fn();
-      } finally {
-        fs.writeFileSync(wranglerPath, originalWrangler, 'utf-8');
-      }
-    },
+    patchWranglerConfig,
   });
 }
 
@@ -861,16 +1183,23 @@ function runCli(): void {
   const args = process.argv.slice(2);
   let sqlFilePath = '';
   let maxWrites = 5000;
+  let batchBytes: number | undefined;
   let confirm = false;
   let isDryRun = true;
   let diffMode = false;
   let allowOwnershipLoss = false;
+  let allowReleaseStateRemoval: string[] | undefined;
 
   for (const arg of args) {
     if (arg.startsWith('--file=')) {
       sqlFilePath = arg.slice(7);
     } else if (arg.startsWith('--max-writes=')) {
       maxWrites = parseInt(arg.slice(13), 10);
+    } else if (arg.startsWith('--batch-bytes=')) {
+      const parsed = parseInt(arg.slice('--batch-bytes='.length), 10);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        batchBytes = Math.max(4096, Math.min(1_000_000, parsed));
+      }
     } else if (arg === '--confirm') {
       confirm = true;
       isDryRun = false;
@@ -881,6 +1210,12 @@ function runCli(): void {
       diffMode = true;
     } else if (arg === '--allow-ownership-loss') {
       allowOwnershipLoss = true;
+    } else if (arg.startsWith('--allow-release-state-removal=')) {
+      allowReleaseStateRemoval = arg
+        .slice('--allow-release-state-removal='.length)
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean);
     }
   }
 
@@ -927,9 +1262,11 @@ function runCli(): void {
   runWithD1CostGuard({
     sqlFilePath,
     maxWrites,
+    batchBytes,
     confirm,
     isDryRun,
     allowOwnershipLoss,
+    allowReleaseStateRemoval,
   });
 }
 
