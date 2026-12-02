@@ -2111,5 +2111,368 @@ describe('Canonical Releases & Physical Verification Engine', () => {
       editionGuard.recordExistingLink(atariComp, atariCanon);
       expect(editionGuard.canClaim(atariExpanded, atariCanon)).toBe(false);
     });
+
+    it('extends Switch cart prefix to LP- (A6), removes Vita DAT publisher allowlist (B4), registers PSVitaDB/curated tiers (B6), retains IGDB-matched Applications DATs (D9), and enforces C4c sequel/alias guards', () => {
+      // A6: Switch 2 Game-Key Card LP- prefix
+      expect(normalizeSwitchCartProductCode('LP-AAACA-USA')).toBe('AAACA');
+      expect(normalizeSwitchCartProductCode('LA-H-AQ7PA-USA')).toBe('AQ7PA');
+
+      // B4: Vita DAT entries without allowlist publisher (PSVgameSD / BlackFinPSV) are retained
+      const vitaDeduped = deduplicateDatReleases(33, [
+        {
+          name: 'Oddworld: Stranger Wrath (USA)',
+          roms: [
+            { name: 'Oddworld - Stranger Wrath (USA).psv', crc: 'abcd1234' },
+          ],
+          publisher: 'Just Add Water',
+        },
+      ]);
+      expect(vitaDeduped).toHaveLength(1);
+      expect(vitaDeduped[0].platform_id).toBe(33);
+
+      // B6: Tiers & priorities for psvitadb (Tier 2) and curated_physical (Tier 3)
+      expect(getCanonicalSourceTier('psvitadb')).toBe(2);
+      expect(getCanonicalSourceTier('curated_physical')).toBe(3);
+      expect(CANONICAL_SOURCE_PRIORITY['psvitadb']).toBeLessThan(
+        CANONICAL_SOURCE_PRIORITY['ps5db'],
+      );
+      expect(getCanonicalSourcePriority('curated_physical')).toBeGreaterThan(
+        getCanonicalSourcePriority('nscollectors'),
+      );
+
+      // D9: Applications DAT retained when IGDB-cataloged on platform, dropped when uncataloged
+      const datInput = [
+        {
+          name: 'Mario Paint (Japan, USA)',
+          roms: [{ name: 'Mario Paint (Japan, USA).sfc', crc: '11223344' }],
+          category: 'Applications',
+        },
+        {
+          name: 'Uncataloged Utility Tool (USA)',
+          roms: [
+            { name: 'Uncataloged Utility Tool (USA).sfc', crc: '55667788' },
+          ],
+          category: 'Applications',
+        },
+      ];
+      expect(deduplicateDatReleases(15, datInput)).toHaveLength(0);
+      const catalogedOnly = deduplicateDatReleases(15, datInput, {
+        igdbCatalogNormalizedTitles: new Set(['mariopaint']),
+      });
+      expect(catalogedOnly).toHaveLength(1);
+      expect(catalogedOnly[0].raw_title).toBe('Mario Paint');
+      expect(catalogedOnly[0].rom_name).toBe('Mario Paint (Japan, USA).sfc');
+
+      // C4c: canClaim blocks I & II <-> III, compilation sequel conflict (#25546), working title (#22695-9), and verbatim-owned alias (#153-3)
+      const c4Guard = new CanonicalLinkingExclusivityGuard([
+        { stable_id: 3130, platform_id: 34, title: 'Shenmue III' },
+        {
+          stable_id: 25546,
+          platform_id: 26,
+          title: 'Dragon Quest I & II HD-2D Remake',
+          metadata_json: '{"game_type":3}',
+        },
+        {
+          stable_id: 153,
+          platform_id: 14,
+          title: 'Castlevania: The Adventure',
+          igdb_id: 280475,
+        },
+        {
+          stable_id: 66410,
+          platform_id: 14,
+          title: 'Konami GB Collection Vol. 1',
+          igdb_id: 66410,
+          metadata_json: '{"game_type":3}',
+        },
+        {
+          stable_id: 22695,
+          platform_id: 43,
+          title: 'Shenmue',
+          igdb_id: 22695,
+        },
+      ]);
+
+      expect(
+        c4Guard.canClaim(
+          { stable_id: 3130, platform_id: 34, title: 'Shenmue III' },
+          { id: 8001, platform_id: 34, raw_title: 'Shenmue I & II' },
+        ),
+      ).toBe(false);
+
+      expect(
+        c4Guard.canClaim(
+          {
+            stable_id: 25546,
+            platform_id: 26,
+            title: 'Dragon Quest I & II HD-2D Remake',
+            metadata_json: '{"game_type":3}',
+          },
+          {
+            id: 8002,
+            platform_id: 26,
+            raw_title: 'Dragon Quest III HD-2D Remake',
+          },
+        ),
+      ).toBe(false);
+
+      expect(
+        c4Guard.canClaim(
+          {
+            stable_id: 153,
+            platform_id: 14,
+            title: 'Castlevania: The Adventure',
+            igdb_id: 280475,
+            alternative_names: [
+              {
+                name: 'Konami GB Collection vol.1',
+                comment: 'Alternative title',
+              },
+            ],
+          },
+          {
+            id: 661342,
+            platform_id: 14,
+            raw_title: 'Konami GB Collection Vol.1 (Europe)',
+            rom_name: 'Konami GB Collection Vol.1 (Europe).gb',
+          },
+        ),
+      ).toBe(false);
+
+      expect(
+        c4Guard.canClaim(
+          {
+            stable_id: 22695,
+            platform_id: 43,
+            title: 'Shenmue',
+            igdb_id: 22695,
+            alternative_names: [
+              { name: 'Project Berkley', comment: 'Working title' },
+            ],
+          },
+          {
+            id: 735660,
+            platform_id: 43,
+            raw_title: 'Project Berkley (Japan)',
+            rom_name: 'Project Berkley (Japan).iso',
+          },
+        ),
+      ).toBe(false);
+
+      // Preserves Mega Man X: Legacy Collection (#57039-3) -> 1+2 and Balatro -> Special Edition
+      expect(
+        c4Guard.canClaim(
+          {
+            stable_id: 57039,
+            platform_id: 26,
+            title: 'Mega Man X: Legacy Collection',
+            metadata_json: '{"game_type":3}',
+          },
+          {
+            id: 8003,
+            platform_id: 26,
+            raw_title: 'Mega Man X Legacy Collection 1+2',
+          },
+        ),
+      ).toBe(true);
+      expect(
+        c4Guard.canClaim(
+          { stable_id: 9001, platform_id: 26, title: 'Balatro' },
+          { id: 8004, platform_id: 26, raw_title: 'Balatro: Special Edition' },
+        ),
+      ).toBe(true);
+
+      // C4d validateMatchSequelAndAlias: preserves Breakaway IV tilde match (#5-1),
+      // bonus discs (#735-1, #3804-2, #3820-2), DAT subtitles (Doom II), and retail romanization aliases
+      // (Persona 3 Dancing Moon Night) while blocking #64500-1 franchise collisions & sequel hijacks
+      const c4dGuard = new CanonicalLinkingExclusivityGuard([
+        {
+          stable_id: 5,
+          platform_id: 2,
+          title: 'Breakout',
+          alternative_names: [
+            { name: 'Breakaway IV', comment: 'Alternative title' },
+          ],
+        },
+        {
+          stable_id: 735,
+          platform_id: 20,
+          title: 'Pokémon Colosseum Bonus Disc',
+          alternative_names: null,
+        },
+        {
+          stable_id: 3820,
+          platform_id: 48,
+          title: 'Gears of War 2',
+          alternative_names: [{ name: 'Gears 2', comment: 'Other' }],
+        },
+        {
+          stable_id: 13682,
+          platform_id: 19,
+          title: 'Doom II: Hell on Earth',
+          alternative_names: [
+            { name: 'DOOM II: Hell on Earth', comment: 'Stylized title' },
+          ],
+        },
+        {
+          stable_id: 56287,
+          platform_id: 33,
+          title: 'Persona 3: Dancing in Moonlight',
+          alternative_names: [
+            {
+              name: 'Persona 3: Dancing Moon Night',
+              comment: 'Japanese title - romanization',
+            },
+          ],
+        },
+        {
+          stable_id: 57081,
+          platform_id: 26,
+          title:
+            'Secrets of Magic: The Book of Spells & Secrets of Magic 2: Witches and Wizards - Double Pack',
+          metadata_json: '{"game_type":3}',
+        },
+        {
+          stable_id: 64500,
+          platform_id: 26,
+          title: 'Star Wars: Hunters',
+          alternative_names: [],
+        },
+        {
+          stable_id: 64501,
+          platform_id: 26,
+          title: 'STAR WARS: Dark Forces Remaster',
+        },
+      ]);
+
+      expect(
+        c4dGuard.validateMatchSequelAndAlias(
+          {
+            stable_id: 5,
+            platform_id: 2,
+            title: 'Breakout',
+            alternative_names: [
+              { name: 'Breakaway IV', comment: 'Alternative title' },
+            ],
+          },
+          {
+            id: 901,
+            platform_id: 2,
+            raw_title: 'Breakout ~ Breakaway IV',
+            rom_name: 'Breakout ~ Breakaway IV (Japan, USA) (En).a26',
+            source: 'dat',
+          },
+        ).valid,
+      ).toBe(true);
+      expect(
+        c4dGuard.validateMatchSequelAndAlias(
+          {
+            stable_id: 735,
+            platform_id: 20,
+            title: 'Pokémon Colosseum Bonus Disc',
+            alternative_names: null,
+          },
+          {
+            id: 902,
+            platform_id: 20,
+            raw_title: 'Pokemon Colosseum',
+            variants: 'Bonus Disc',
+            rom_name: 'Pokemon Colosseum (USA) (Bonus Disc).iso',
+            source: 'dat',
+          },
+        ).valid,
+      ).toBe(true);
+      expect(
+        c4dGuard.validateMatchSequelAndAlias(
+          {
+            stable_id: 3820,
+            platform_id: 48,
+            title: 'Gears of War 2',
+            alternative_names: [],
+          },
+          {
+            id: 903,
+            platform_id: 48,
+            raw_title: 'Gears of War 2 - Limited Edition Bonus Disc',
+            rom_name:
+              'Gears of War 2 - Limited Edition Bonus Disc (USA, Europe).iso',
+            source: 'dat',
+          },
+        ).valid,
+      ).toBe(true);
+      expect(
+        c4dGuard.validateMatchSequelAndAlias(
+          {
+            stable_id: 13682,
+            platform_id: 19,
+            title: 'Doom II: Hell on Earth',
+            alternative_names: [],
+          },
+          {
+            id: 904,
+            platform_id: 19,
+            raw_title: 'Doom II',
+            rom_name: 'Doom II (USA).gba',
+            source: 'dat',
+          },
+        ).valid,
+      ).toBe(true);
+      expect(
+        c4dGuard.validateMatchSequelAndAlias(
+          {
+            stable_id: 56287,
+            platform_id: 33,
+            title: 'Persona 3: Dancing in Moonlight',
+            alternative_names: [
+              {
+                name: 'Persona 3: Dancing Moon Night',
+                comment: 'Japanese title - romanization',
+              },
+            ],
+          },
+          {
+            id: 905,
+            platform_id: 33,
+            raw_title: 'Persona 3: Dancing Moon Night',
+            region: 'USA',
+            source: 'retail_catalog',
+          },
+        ).valid,
+      ).toBe(true);
+      expect(
+        c4dGuard.validateMatchSequelAndAlias(
+          {
+            stable_id: 57081,
+            platform_id: 26,
+            title:
+              'Secrets of Magic: The Book of Spells & Secrets of Magic 2: Witches and Wizards - Double Pack',
+            metadata_json: '{"game_type":3}',
+          },
+          {
+            id: 906,
+            platform_id: 26,
+            raw_title: 'Secrets of Magic 1+2',
+            source: 'nintendo_revised',
+          },
+        ).valid,
+      ).toBe(true);
+      expect(
+        c4dGuard.validateMatchSequelAndAlias(
+          {
+            stable_id: 64500,
+            platform_id: 26,
+            title: 'Star Wars: Hunters',
+            alternative_names: [],
+          },
+          {
+            id: 907,
+            platform_id: 26,
+            raw_title: 'STAR WARS: Dark Forces Remaster VHS Edition',
+            region: 'USA',
+            source: 'retail_catalog',
+          },
+        ).valid,
+      ).toBe(false);
+    });
   });
 });

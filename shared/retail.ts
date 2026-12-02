@@ -104,6 +104,7 @@ export const RETAIL_TO_TRACKER_PLATFORM: Record<string, number> = {
   'Nintendo Switch 2': 27,
   'Switch 2': 27,
   NSW2: 27,
+  NS2: 27,
   'Philips CD-i': 28,
   'CD-i': 28,
   PlayStation: 29,

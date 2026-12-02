@@ -5,6 +5,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  normalizeTypography,
   normalizeTitleForMatching,
   normalizeForIgdbMatch,
   normalizeInvertedArticle,
@@ -14,6 +15,7 @@ import {
   buildIgdbMatchVariants,
   buildDetailedIgdbMatchVariants,
   titlesMatch,
+  findMatchingReleaseTitleWithAlternatives,
   gameMatchesReleaseWithAlternatives,
   parseMetadataGameType,
   hasMetadataConstituentGames,
@@ -1488,6 +1490,62 @@ describe('Title Matching Strategies', () => {
           'Persona 5 (Royal Edition)',
         ),
       ).toBe(false);
+      // Standardized compilation/budget/Day-1 sequel normalization
+      expect(
+        areCanonicalTitlesSequelCompatible(
+          '101-in-1 Explosive Megamix',
+          '101 in 1 Explosive Megamix',
+        ),
+      ).toBe(true);
+      expect(
+        areCanonicalTitlesSequelCompatible(
+          '1500DS Spirits Vol. 10: Igo',
+          '1500 DS Spirits Vol. 10 - Igo',
+        ),
+      ).toBe(true);
+      expect(
+        areCanonicalTitlesSequelCompatible('Cuisineer', 'Cuisineer D1 Edition'),
+      ).toBe(true);
+      expect(
+        areCanonicalTitlesSequelCompatible(
+          'Dragon Quest 1, 2, 3 Collection',
+          'Dragon Quest 1+2+3 Collection',
+        ),
+      ).toBe(true);
+      expect(
+        areCanonicalTitlesSequelCompatible(
+          'Inazuma Eleven 1, 2, 3!! Endou Mamoru Densetsu',
+          'Inazuma Eleven 1-2-3!! - Endou Mamoru Densetsu',
+        ),
+      ).toBe(true);
+      // Retail packaging/bonus/platform keys for entity-guarded canonical linking
+      expect(
+        buildCanonicalLinkerMatchKeys('Minecraft Dungeons II Deluxe Edition'),
+      ).toContain('minecraftdungeonsii');
+      expect(
+        buildCanonicalLinkerMatchKeys(
+          'Harvest Moon: Light of Hope Special Edition',
+        ),
+      ).toContain('harvestmonlighthope');
+      expect(
+        buildCanonicalLinkerMatchKeys('Biohazard Revelations Unveiled Edition'),
+      ).toContain('residentevilrevelations');
+      expect(buildCanonicalLinkerMatchKeys('Borderlands 3 Deluxe')).toContain(
+        'borderlands3',
+      );
+      expect(
+        buildCanonicalLinkerMatchKeys(
+          'BioShock Infinite: The Complete Edition - 360',
+        ),
+      ).toContain('bioshockinfinitecomplete');
+      expect(
+        buildCanonicalLinkerMatchKeys(
+          'BioShock Infinite - The Complete Edition - Bonus Content Disc',
+        ),
+      ).toContain('bioshockinfinitecomplete');
+      expect(
+        buildCanonicalLinkerMatchKeys('Star Harbor - Bonus Disc'),
+      ).not.toContain('starharbor');
     });
 
     it('extracts physical retail/packaging editions for variants while protecting non-English, platform-only, and retro Special titles', () => {
@@ -2014,6 +2072,156 @@ describe('Title Matching Strategies', () => {
         'F1 Manager 24',
       ).map((v) => v.title);
       expect(sportsVariants).toContain('F1 Manager 2024');
+    });
+
+    it('separates Roman conjunction/range pairs (C4a), strips trademarks before NFKC (C2), and fixes sequel boundary tokenization (C4b)', () => {
+      // C2: strip ™/®/©/℠ before NFKC so R², ½, Ⅱ normalize cleanly without turning ™ into TM
+      expect(normalizeTypography('Rendering Ranger: R²™')).toBe(
+        'Rendering Ranger: R2',
+      );
+      expect(normalizeTypography('Ranma ½')).toBe('Ranma 1⁄2');
+      expect(normalizeTypography('Koumajou Remilia Ⅱ')).toBe(
+        'Koumajou Remilia II',
+      );
+
+      // C4a: prevent I & II / I-II from colliding with III while preserving Warhammer 40,000, NFL Blitz 20-02, V.I.P., X/X-2, Watch_Dogs
+      expect(normalizeTitleForMatching('Shenmue I & II')).toBe('shenmuei_ii');
+      expect(normalizeTitleForMatching('Shenmue III')).toBe('shenmueiii');
+      expect(normalizeTitleForMatching('Shenmue I & II')).not.toBe(
+        normalizeTitleForMatching('Shenmue III'),
+      );
+      expect(
+        normalizeTitleForMatching('Dragon Quest I & II HD-2D Remake'),
+      ).not.toBe(normalizeTitleForMatching('Dragon Quest III HD-2D Remake'));
+      expect(normalizeTitleForMatching('Final Fantasy X/X-2 HD Remaster')).toBe(
+        'finalfantasyxfinalfantasyx2finalfantasyxx2hdremaster',
+      );
+      expect(
+        normalizeTitleForMatching('Final Fantasy Pixel Remaster Collection'),
+      ).toBe('finalfantasyi_vipixelremastercollection');
+
+      // C4b: mechanical token-boundary fixes across 92k linked pairs
+      expect(areCanonicalTitlesSequelCompatible('MotoGP4', 'MotoGP 4')).toBe(
+        true,
+      );
+      expect(
+        areCanonicalTitlesSequelCompatible('Pac-Land 3-D', 'Pac-Land 3D'),
+      ).toBe(true);
+      expect(
+        areCanonicalTitlesSequelCompatible(
+          'Warhammer 40,000',
+          'Warhammer 40000',
+        ),
+      ).toBe(true);
+      expect(
+        areCanonicalTitlesSequelCompatible('NFL Blitz 20-02', 'NFL Blitz 2002'),
+      ).toBe(true);
+      expect(
+        areCanonicalTitlesSequelCompatible(
+          'beatmania IIDX: 2ndRemix',
+          'beatmania IIDX: 2nd Remix',
+        ),
+      ).toBe(true);
+      expect(areCanonicalTitlesSequelCompatible('17bit', '17 Bit')).toBe(true);
+      expect(areCanonicalTitlesSequelCompatible('11eyes', '11 Eyes')).toBe(
+        true,
+      );
+      expect(
+        areCanonicalTitlesSequelCompatible(
+          'Hatsune Miku Mega39',
+          "Hatsune Miku MEGA 39's",
+        ),
+      ).toBe(true);
+      expect(
+        areCanonicalTitlesSequelCompatible(
+          'Shantae Volume. I',
+          'Shantae Volume 1',
+        ),
+      ).toBe(true);
+      expect(
+        areCanonicalTitlesSequelCompatible(
+          'Final Fantasy I, II Advance',
+          'Final Fantasy III',
+        ),
+      ).toBe(false);
+      expect(
+        areCanonicalTitlesSequelCompatible(
+          'Game Hits! 4 Games in 1',
+          'Game Hits!',
+        ),
+      ).toBe(true);
+      expect(
+        areCanonicalTitlesSequelCompatible('SimCopter 64', 'SimCopter'),
+      ).toBe(true);
+    });
+
+    it('allows 3+-word Abbreviation aliases (C5) while blocking working titles, acronyms, and verbatim-owned compilation aliases (C4c)', () => {
+      const runnerMatch = findMatchingReleaseTitleWithAlternatives(
+        'Bit.Trip Presents... Runner2: Future Legend of Rhythm Alien',
+        'Runner 2: Future Legend of Rhythm Alien',
+        'Runner 2 - Future Legend of Rhythm Alien (USA)',
+        33,
+        [
+          {
+            name: 'Runner 2: Future Legend of Rhythm Alien',
+            comment: 'Abbreviation',
+          },
+        ],
+        'USA',
+        { isCompilationGame: false },
+      );
+      expect(runnerMatch).toEqual({
+        matched: true,
+        matchedTitle: 'Runner 2: Future Legend of Rhythm Alien',
+        viaAlternative: true,
+      });
+
+      // Short < 3-word abbreviation remains blocked
+      expect(
+        gameMatchesReleaseWithAlternatives(
+          'King of Fighters 98',
+          'KOF 98',
+          'KOF 98',
+          9,
+          [{ name: 'KOF 98', comment: 'Abbreviation' }],
+        ),
+      ).toBe(false);
+
+      // Working title alias (#22695-9 Shenmue -> Project Berkley) remains blocked
+      expect(
+        gameMatchesReleaseWithAlternatives(
+          'Shenmue',
+          'Project Berkley',
+          'Project Berkley (Japan)',
+          43,
+          [{ name: 'Project Berkley', comment: 'Working title' }],
+          'Japan',
+          { isCompilationGame: false },
+        ),
+      ).toBe(false);
+
+      // Compilation alias owned verbatim by another game (#153-3 Castlevania -> Konami GB Collection Vol. 1) is blocked
+      expect(
+        gameMatchesReleaseWithAlternatives(
+          'Castlevania: The Adventure',
+          'Konami GB Collection Vol.1',
+          'Konami GB Collection Vol.1 (Europe)',
+          14,
+          [
+            {
+              name: 'Konami GB Collection vol.1',
+              comment: 'Alternative title',
+            },
+          ],
+          'Europe',
+          {
+            isCompilationGame: false,
+            isTitleOwnedByOtherGame: (cand) =>
+              normalizeTitleForMatching(cand) ===
+              normalizeTitleForMatching('Konami GB Collection Vol. 1'),
+          },
+        ),
+      ).toBe(false);
     });
   });
 });

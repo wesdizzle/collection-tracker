@@ -50,7 +50,7 @@ describe('Switch Revisions & nxdumptool Matching Engine', () => {
 
     it('should detect Game Key Cards on Switch 2', () => {
       expect(formatSwitchRevisionVariant('-', '-', 'Key', 'LP-AAACA-USA')).toBe(
-        'Game Key Card',
+        'Game-Key Card',
       );
     });
   });

@@ -399,10 +399,19 @@ export const NO_INTRO_TARGETS: NoIntroPlatformTarget[] = [
   // mapping them onto platformId 44 (Tiger Game.com) pollutes Tiger Game.com.
   {
     platformId: 33,
-    name: 'PlayStation Vita',
+    name: 'PlayStation Vita (PSVgameSD)',
     spludlowName: 'Unofficial - Sony - PlayStation Vita (PSVgameSD)',
     canonicalFileName: 'Sony - PlayStation Vita (PSVgameSD).dat',
-    pattern: /^(?:Unofficial\s*-\s*)?Sony\s*-\s*PlayStation Vita/i,
+    pattern:
+      /^(?:Unofficial\s*-\s*)?Sony\s*-\s*PlayStation Vita\s*\(PSVgameSD\)/i,
+  },
+  {
+    platformId: 33,
+    name: 'PlayStation Vita (BlackFinPSV)',
+    spludlowName: 'Unofficial - Sony - PlayStation Vita (BlackFinPSV)',
+    canonicalFileName: 'Sony - PlayStation Vita (BlackFinPSV).dat',
+    pattern:
+      /^(?:Unofficial\s*-\s*)?Sony\s*-\s*PlayStation Vita\s*\(BlackFinPSV\)/i,
   },
   {
     platformId: 36,

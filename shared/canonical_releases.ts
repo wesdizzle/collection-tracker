@@ -10,12 +10,17 @@
 
 import {
   areCanonicalTitlesSequelCompatible,
+  buildCanonicalLinkerMatchKeys,
+  extractPhysicalEditionForVariant,
+  extractTitleSequelSignature,
+  findMatchingReleaseTitleWithAlternatives,
+  gameMatchesReleaseWithAlternatives,
   generateEditionSplitCandidates,
   hasMetadataConstituentGames,
   isStructuralCompilationOrBundle,
   normalizeTitleForMatching,
   parseComboCartConstituentTitles,
-  gameMatchesReleaseWithAlternatives,
+  titlesMatch,
 } from './title_matching.js';
 import {
   extractDiscLabel,
@@ -58,6 +63,8 @@ export interface CanonicalRelease {
     | 'nscollectors_upcoming'
     | 'serialstation'
     | 'ps5db'
+    | 'psvitadb'
+    | 'curated_physical'
     | 'mame'
     | 'neogeo_x'
     | 'lgn'
@@ -698,6 +705,7 @@ export function deduplicateDatReleases(
     publisher?: string | null;
     serial?: string | null;
   }>,
+  options?: { igdbCatalogNormalizedTitles?: ReadonlySet<string> },
 ): CanonicalRelease[] {
   const baseGroupBuckets = new Map<
     string,
@@ -711,13 +719,20 @@ export function deduplicateDatReleases(
 
     const romName = primaryRom.name;
 
-    if (isIgnoredFormatRelease(rel.name, romName, platformId, rel.category)) {
-      continue;
-    }
-
     const cleanBase = cleanTitleWithoutParentheticals(rel.name);
     const normalized = normalizeTitleForMatching(cleanBase);
     if (!normalized) continue;
+
+    const allowConditionalCategories = Boolean(
+      options?.igdbCatalogNormalizedTitles?.has(normalized),
+    );
+    if (
+      isIgnoredFormatRelease(rel.name, romName, platformId, rel.category, {
+        allowConditionalCategories,
+      })
+    ) {
+      continue;
+    }
 
     const region = extractRegions(rel.name);
     const variants = extractVariants(rel.name, platformId);
@@ -734,18 +749,11 @@ export function deduplicateDatReleases(
       extractLanguageTuple(romName) || extractLanguageTuple(rel.name) || '';
 
     // Skip digital-only / non-physical DAT entries before writing to canonical_releases.
+    // Both PSVgameSD and BlackFinPSV (platform 33) store physical Vita cartridge dumps as `.psv` images.
     let isPhysical = true;
     if (platformId === 33) {
-      if (romName.toLowerCase().endsWith('.psv')) {
-        isPhysical = true;
-      } else {
-        const isKnownPublisher = rel.publisher
-          ? Array.from(PHYSICAL_PUBLISHERS_ALLOWLIST).some((p) =>
-              rel.publisher!.toLowerCase().includes(p),
-            )
-          : false;
-        isPhysical = isKnownPublisher;
-      }
+      // Safe regex boundary: accepts verified `.psv` physical cartridge dumps and excludes digital PSN `.zip`/`.vpk` packages.
+      isPhysical = /\.psv$/i.test(romName);
     } else if (platformId === 34 || platformId === 35) {
       // Redump optical Blu-ray dumps (.iso/.cue/.bin) represent pressed physical discs.
       // Safe regex boundary: checks standardized Redump optical image file extensions only.
@@ -1166,8 +1174,12 @@ const STOREFRONT_EXISTENCE_SOURCES = new Set<string>(['retail_catalog', 'lgn']);
 const STANDARD_PLACEHOLDER_VARIANT_RE =
   /^standard(?:\s+(?:edition|physical))?$/i;
 
-// Safe regex boundary: matches standardized Nintendo Switch cartridge product codes (`LA-H-XXXXX`, `LN-XXXXX`).
-const SWITCH_CART_PRODUCT_CODE_RE = /\bL[AN]-(?:[A-Z]-)?([A-Z0-9]{5})\b/i;
+// Safe regex boundary: matches standardized Nintendo Switch / Switch 2 cartridge product codes (`LA-H-XXXXX`, `LN-XXXXX`, `LP-XXXXX`).
+const SWITCH_CART_PRODUCT_CODE_RE = /\bL[ANP]-(?:[A-Z]-)?([A-Z0-9]{5})\b/i;
+
+// Safe regex boundary: closed list of retail edition keywords keeping unvarianted storefront edition listings (`Borderlands 3 Deluxe`) distinct from unvarianted Tier-1 base releases (`Borderlands 3`).
+const UNEXTRACTED_EDITION_TOKEN_RE =
+  /\b(?:deluxe|special|collector'?s?|complete|definitive|ultimate|gold|limited|unveiled|legacy|encore|signature|tarnished|goty)\b/i;
 
 /** Returns true for storefront listing sources that only attest regional existence. */
 export function isStorefrontExistenceSource(
@@ -1190,6 +1202,25 @@ export function normalizeSwitchCartProductCode(
   if (!serial) return null;
   const m = SWITCH_CART_PRODUCT_CODE_RE.exec(serial.trim());
   return m ? m[1].toUpperCase() : null;
+}
+
+/**
+ * Prevents cross-source matching from collapsing unvarianted storefront titles carrying
+ * embedded edition descriptors (e.g. `Borderlands 3 Deluxe`) onto unvarianted base releases.
+ */
+export function hasEmbeddedEditionMismatchOnNullVariants(
+  rawTitleA: string | null | undefined,
+  variantsA: string | null | undefined,
+  rawTitleB: string | null | undefined,
+  variantsB: string | null | undefined,
+): boolean {
+  if ((variantsA || null) !== null || (variantsB || null) !== null) {
+    return false;
+  }
+  return (
+    UNEXTRACTED_EDITION_TOKEN_RE.test(rawTitleA || '') !==
+    UNEXTRACTED_EDITION_TOKEN_RE.test(rawTitleB || '')
+  );
 }
 
 /**
@@ -1507,9 +1538,11 @@ export const CANONICAL_SOURCE_PRIORITY: Record<string, number> = {
   mame: 20,
   nintendo_revised: 30,
   serialstation: 40,
+  psvitadb: 45,
   ps5db: 50,
   nscollectors: 60,
   neogeo_x: 70,
+  curated_physical: 80,
   retail_catalog: 90,
   lgn: 100,
   nscollectors_upcoming: 110,
@@ -1540,10 +1573,12 @@ export function getCanonicalSourceTier(
     case 'nintendo_revised':
       return 1;
     case 'serialstation':
+    case 'psvitadb':
       return 2;
     case 'ps5db':
     case 'nscollectors':
     case 'neogeo_x':
+    case 'curated_physical':
       return 3;
     case 'retail_catalog':
     case 'lgn':
@@ -1631,6 +1666,7 @@ export interface LinkingGameDescriptor {
   version_parent_igdb_id?: number | null;
   bundle_parent_id?: number | null;
   metadata_json?: string | null;
+  alternative_names?: Array<{ name: string; comment?: string }> | null;
 }
 
 export interface LinkingCanonicalDescriptor {
@@ -1639,7 +1675,37 @@ export interface LinkingCanonicalDescriptor {
   raw_title?: string | null;
   rom_name?: string | null;
   variants?: string | null;
+  region?: string | null;
+  source?: string | null;
   packin_host_normalized_title?: string | null;
+}
+
+/**
+ * Compares the set of unique integer sequel numerals `>= 2` extracted from two titles.
+ * Used as a fallback ONLY when `titlesMatch` already confirmed a structural dash-segment
+ * or repeated-abbreviation match (e.g. "P3 - Persona 3" vs "Persona 3").
+ */
+export function areUniqueSequelsGe2Compatible(
+  titleA: string,
+  titleB: string,
+): boolean {
+  const toGe2Set = (title: string): Set<string> => {
+    const out = new Set<string>();
+    for (const tok of extractTitleSequelSignature(title)) {
+      const n = parseInt(tok, 10);
+      if (!isNaN(n) && n >= 2) {
+        out.add(String(n));
+      }
+    }
+    return out;
+  };
+  const setA = toGe2Set(titleA);
+  const setB = toGe2Set(titleB);
+  if (setA.size !== setB.size) return false;
+  for (const tok of setA) {
+    if (!setB.has(tok)) return false;
+  }
+  return true;
 }
 
 /**
@@ -1844,13 +1910,18 @@ export class CanonicalLinkingExclusivityGuard {
         .toLowerCase();
       if (BOX_SET_ROM_GROUPING_MAP[baseNoExt] !== undefined) return true;
     }
-    const gameNorm = normalizeTitleForMatching(game.title);
     if (
       SUPERSEDED_RELEASE_PAIRS.some(
         (pair) =>
           pair.platformId === game.platform_id &&
-          (pair.originalNormalizedTitle === gameNorm ||
-            pair.supersetNormalizedTitle === gameNorm),
+          (this.matchesSupersededSide(
+            game.title,
+            pair.originalNormalizedTitle,
+          ) ||
+            this.matchesSupersededSide(
+              game.title,
+              pair.supersetNormalizedTitle,
+            )),
       )
     ) {
       return true;
@@ -1929,6 +2000,13 @@ export class CanonicalLinkingExclusivityGuard {
     }
   }
 
+  private matchesSupersededSide(rawTitle: string, pairNorm: string): boolean {
+    return (
+      normalizeForLabelMatch(rawTitle) === pairNorm ||
+      normalizeTitleForMatching(rawTitle) === pairNorm
+    );
+  }
+
   private hasCuratedSharedDiscAllowance(
     canonical: LinkingCanonicalDescriptor,
     game: LinkingGameDescriptor,
@@ -1954,16 +2032,566 @@ export class CanonicalLinkingExclusivityGuard {
         .toLowerCase();
       if (BOX_SET_ROM_GROUPING_MAP[baseNoExt] !== undefined) return true;
     }
-    const gNorm = normalizeTitleForMatching(game.title);
-    const hNorm = normalizeTitleForMatching(holder.title);
     return SUPERSEDED_RELEASE_PAIRS.some(
       (pair) =>
         pair.platformId === game.platform_id &&
-        ((pair.originalNormalizedTitle === gNorm &&
-          pair.supersetNormalizedTitle === hNorm) ||
-          (pair.originalNormalizedTitle === hNorm &&
-            pair.supersetNormalizedTitle === gNorm)),
+        ((this.matchesSupersededSide(
+          game.title,
+          pair.originalNormalizedTitle,
+        ) &&
+          this.matchesSupersededSide(
+            holder.title,
+            pair.supersetNormalizedTitle,
+          )) ||
+          (this.matchesSupersededSide(
+            holder.title,
+            pair.originalNormalizedTitle,
+          ) &&
+            this.matchesSupersededSide(
+              game.title,
+              pair.supersetNormalizedTitle,
+            ))),
     );
+  }
+
+  /**
+   * Returns true when `candidateTitle` normalizes verbatim to another distinct game's primary
+   * title on the same platform (blocking C4c cross-game `alternative_names` hijacks like #153-3).
+   */
+  hasVerbatimOwnerOnPlatform(
+    platformId: number,
+    candidateTitle: string | null | undefined,
+    excludeStableId: number,
+    excludeIgdbId?: number | null,
+  ): boolean {
+    const cleanCand =
+      cleanTitleWithoutParentheticals((candidateTitle || '').trim()) ||
+      (candidateTitle || '').trim();
+    const candNorm = normalizeTitleForMatching(cleanCand);
+    if (!candNorm) return false;
+    const owners = this.exactOwnersByPlatNorm.get(`${platformId}::${candNorm}`);
+    if (!owners) return false;
+    return owners.some(
+      (o) =>
+        o.stable_id !== excludeStableId &&
+        (o.igdb_id == null ||
+          excludeIgdbId == null ||
+          o.igdb_id !== excludeIgdbId) &&
+        areCanonicalTitlesSequelCompatible(o.title, cleanCand),
+    );
+  }
+
+  /**
+   * Enforces sequel-parity and compilation-alias ownership compatibility (`C4b` / `C4c` / `C5`)
+   * for both new claims (`canClaim`) and Stage 2 existing-link re-validation (`C4d`).
+   */
+  validateMatchSequelAndAlias(
+    game: LinkingGameDescriptor,
+    canonical: LinkingCanonicalDescriptor,
+  ): { valid: boolean; reason?: string } {
+    const effectiveTitle = this.getEffectiveCanonicalTitle(canonical);
+    if (!effectiveTitle.trim()) {
+      return { valid: true };
+    }
+
+    const cleanEff =
+      cleanTitleWithoutParentheticals(effectiveTitle) || effectiveTitle;
+    const romName = canonical.rom_name || '';
+
+    // Documented pack-in / demo / box-set / bundle-child shared discs are exempt from 1:1 title parity.
+    if (game.bundle_parent_id != null) {
+      return { valid: true };
+    }
+    if (canonical.packin_host_normalized_title) {
+      return { valid: true };
+    }
+    // Safe regex boundary: detects standardized "Demo" variant tag on shared demo/pack-in discs.
+    if (canonical.variants && /\bDemo\b/i.test(canonical.variants)) {
+      return { valid: true };
+    }
+    if (romName) {
+      // Safe regex boundary: recognizes explicit `(Demo)` / `(Beta)` / `(Proto)` DAT tags.
+      if (/\((?:Demo|Beta|Proto)\)/i.test(romName)) {
+        return { valid: true };
+      }
+      if (findRetailPackInDisc(romName) !== null) {
+        return { valid: true };
+      }
+      // Safe regex boundary: strips ROM extension before `BOX_SET_ROM_GROUPING_MAP` lookup.
+      const baseNoExt = romName
+        .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
+        .trim()
+        .toLowerCase();
+      if (BOX_SET_ROM_GROUPING_MAP[baseNoExt] !== undefined) {
+        return { valid: true };
+      }
+    }
+    const gameNorm = normalizeTitleForMatching(game.title);
+    const effNorm = normalizeTitleForMatching(cleanEff);
+    if (
+      SUPERSEDED_RELEASE_PAIRS.some(
+        (pair) =>
+          pair.platformId === game.platform_id &&
+          ((this.matchesSupersededSide(
+            game.title,
+            pair.originalNormalizedTitle,
+          ) &&
+            this.matchesSupersededSide(
+              cleanEff,
+              pair.supersetNormalizedTitle,
+            )) ||
+            (this.matchesSupersededSide(
+              cleanEff,
+              pair.originalNormalizedTitle,
+            ) &&
+              this.matchesSupersededSide(
+                game.title,
+                pair.supersetNormalizedTitle,
+              ))),
+      )
+    ) {
+      return { valid: true };
+    }
+
+    // Bonus / Companion Disc handling (e.g. "Fable II - Bonus Disc", "Gears of War 2 - Limited Edition Bonus Disc",
+    // "Pokémon Colosseum Bonus Disc" <-> "Pokemon Colosseum (USA) (Bonus Disc).iso", "Quake 4 - Bonus Disc").
+    // Safe regex boundary: detects physical Bonus Disc / Bonus Content Disc / Bonus DVD / Bonus CD indicators in variants or ROM names.
+    const hasBonusDiscMeta =
+      Boolean(
+        canonical.variants &&
+        /\bbonus(?:\s+content)?\s+(?:disc|dvd|cd)\b/i.test(canonical.variants),
+      ) ||
+      Boolean(
+        romName &&
+        /\((?:bonus(?:\s+content)?\s+(?:disc|dvd|cd))\)/i.test(romName),
+      );
+    // Safe regex boundary: detects explicit trailing `- Bonus Disc` / `- Limited Edition Bonus Disc` / `- Bonus Content Disc` on optical titles.
+    const hasBonusDiscTitle =
+      /(?:\s+-\s+(?:limited\s+edition\s+)?|\s+)bonus(?:\s+content)?\s+(?:disc|dvd|cd)\s*$/i.test(
+        cleanEff,
+      );
+    if (hasBonusDiscMeta || hasBonusDiscTitle) {
+      // Safe regex boundary: strips bonus-disc packaging trailers from game and canonical titles for companion parity checks.
+      const stripBonusTrailer = (s: string): string =>
+        s
+          .replace(
+            /(?:\s+-\s+(?:limited\s+edition\s+)?|\s+)bonus(?:\s+content)?\s+(?:disc|dvd|cd)\s*$/i,
+            '',
+          )
+          .trim();
+      const gameBonusBase = stripBonusTrailer(game.title);
+      const effBonusBase = stripBonusTrailer(cleanEff);
+      const gameBonusNorm = normalizeTitleForMatching(gameBonusBase);
+      const effBonusNorm = normalizeTitleForMatching(effBonusBase);
+      // Safe regex boundary: identifies standalone Bonus Disc game entries (`Pokémon Colosseum Bonus Disc`).
+      const gameItselfIsBonus = /\bbonus\b/i.test(game.title);
+      if (
+        gameBonusNorm &&
+        effBonusNorm &&
+        (gameBonusNorm === effBonusNorm ||
+          titlesMatch(
+            gameBonusBase,
+            effBonusBase,
+            undefined,
+            game.platform_id,
+          )) &&
+        (areCanonicalTitlesSequelCompatible(gameBonusBase, effBonusBase) ||
+          areUniqueSequelsGe2Compatible(gameBonusBase, effBonusBase)) &&
+        (gameItselfIsBonus ||
+          !this.isEditionOwnedByAnotherGame(
+            game,
+            effBonusBase,
+            canonical.platform_id,
+          ))
+      ) {
+        return { valid: true };
+      }
+    }
+
+    if (this.isCompilationContainerGame(game)) {
+      const sigGame = extractTitleSequelSignature(game.title);
+      const sigEff = extractTitleSequelSignature(cleanEff);
+      if (
+        sigGame.length > 0 &&
+        sigEff.length > 0 &&
+        !sigEff.every((t) => sigGame.includes(t))
+      ) {
+        const constituents = parseComboCartConstituentTitles(game.title, {
+          hasStandaloneGame: (cand) => this.hasEntity(game.platform_id, cand),
+        });
+        const hasConstituentMatch = constituents.some(
+          (constituent) =>
+            areCanonicalTitlesSequelCompatible(constituent, cleanEff) &&
+            titlesMatch(
+              constituent,
+              cleanEff,
+              romName || undefined,
+              game.platform_id,
+            ),
+        );
+        // Safe regex boundary: strips explicit combo wrapper banners (`- Double Pack`, `- Twin Pack`, `Bundle`) before fallback `&`/`+` constituent splitting.
+        const rawComboParts = game.title
+          .replace(/\s*[-–—]\s*(?:Double|Twin|Combo|Dual)\s+Pack\s*$/i, '')
+          // Safe regex boundary: splits compound multi-game pack clauses on ` & `, ` + `, or ` and ` separators.
+          .split(/\s+(?:&|\+|and)\s+/i)
+          .map((p) => p.trim())
+          .filter(Boolean);
+        const implicitParts =
+          constituents.length >= 2 ? constituents : rawComboParts;
+        const hasImplicitFirstInstallment =
+          implicitParts.length >= 2 &&
+          sigGame.includes('2') &&
+          implicitParts.some(
+            (c) => extractTitleSequelSignature(c).length === 0,
+          );
+        const explainedTokens = new Set([
+          ...sigGame,
+          ...(hasImplicitFirstInstallment ? ['1'] : []),
+        ]);
+        const allExplained = sigEff.every((t) => explainedTokens.has(t));
+        if (!hasConstituentMatch && !allExplained) {
+          return { valid: false, reason: 'compilation_sequel_mismatch' };
+        }
+      }
+      return { valid: true };
+    }
+
+    const parsedAltEntries: Array<{ name: string; comment: string }> = [];
+    if (
+      game.alternative_names !== undefined &&
+      game.alternative_names !== null
+    ) {
+      let rawList: unknown[] = [];
+      if (Array.isArray(game.alternative_names)) {
+        rawList = game.alternative_names;
+      } else if (typeof game.alternative_names === 'string') {
+        try {
+          const parsed = JSON.parse(game.alternative_names);
+          if (Array.isArray(parsed)) rawList = parsed;
+        } catch {
+          rawList = [];
+        }
+      }
+      for (const item of rawList) {
+        if (typeof item === 'string') {
+          if (item.trim()) {
+            parsedAltEntries.push({ name: item.trim(), comment: '' });
+          }
+        } else if (item && typeof item === 'object') {
+          const name = (item as { name?: unknown }).name;
+          const comment = (item as { comment?: unknown }).comment;
+          if (typeof name === 'string' && name.trim()) {
+            parsedAltEntries.push({
+              name: name.trim(),
+              comment: typeof comment === 'string' ? comment.trim() : '',
+            });
+          }
+        }
+      }
+    }
+    // Safe regex boundary: rejects internal development codenames, working titles, and executables from claiming final retail discs.
+    const isBlockedAltComment = (comment: string): boolean =>
+      /\b(?:working|development|dev|codename|code\s*name|beta|proto(?:type)?|executable)\b/i.test(
+        comment,
+      );
+
+    // Dual-title DATs (`A ~ B`, e.g. `Breakout ~ Breakaway IV`, `Street Racer ~ Speedway II`):
+    // permit when one half matches the game cleanly and any secondary half matches a non-working IGDB alias.
+    if (cleanEff.includes(' ~ ')) {
+      // Safe regex boundary: splits dual-title No-Intro/Redump ` ~ ` segments for independent alias verification.
+      const tildeParts = cleanEff
+        .split(/\s+~\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (tildeParts.length >= 2) {
+        const primaryMatches = tildeParts.some(
+          (part) =>
+            (titlesMatch(game.title, part, undefined, game.platform_id) ||
+              gameNorm === normalizeTitleForMatching(part)) &&
+            (areCanonicalTitlesSequelCompatible(game.title, part) ||
+              areUniqueSequelsGe2Compatible(game.title, part)),
+        );
+        const allPartsAccounted = tildeParts.every((part) => {
+          if (
+            (titlesMatch(game.title, part, undefined, game.platform_id) ||
+              gameNorm === normalizeTitleForMatching(part)) &&
+            (areCanonicalTitlesSequelCompatible(game.title, part) ||
+              areUniqueSequelsGe2Compatible(game.title, part))
+          ) {
+            return true;
+          }
+          const partNorm = normalizeTitleForMatching(part);
+          return parsedAltEntries.some((entry) => {
+            if (isBlockedAltComment(entry.comment)) return false;
+            const entryNorm = normalizeTitleForMatching(entry.name);
+            return (
+              (Boolean(partNorm) && partNorm === entryNorm) ||
+              (titlesMatch(entry.name, part, undefined, game.platform_id) &&
+                areCanonicalTitlesSequelCompatible(entry.name, part))
+            );
+          });
+        });
+        if (primaryMatches && allPartsAccounted) {
+          return { valid: true };
+        }
+      }
+    }
+
+    const matchesAllowedAltEntry = (candidateTitle: string): string | null => {
+      const candNorm = normalizeTitleForMatching(candidateTitle);
+      const candKeys = new Set(buildCanonicalLinkerMatchKeys(candidateTitle));
+      for (const entry of parsedAltEntries) {
+        if (isBlockedAltComment(entry.comment)) continue;
+        if (
+          this.hasVerbatimOwnerOnPlatform(
+            game.platform_id,
+            entry.name,
+            game.stable_id,
+            game.igdb_id,
+          )
+        ) {
+          continue;
+        }
+        const entryNorm = normalizeTitleForMatching(entry.name);
+        if (
+          (candNorm && entryNorm && candNorm === entryNorm) ||
+          (entryNorm && candKeys.has(entryNorm)) ||
+          titlesMatch(entry.name, candidateTitle, undefined, game.platform_id)
+        ) {
+          return entry.name;
+        }
+      }
+      return null;
+    };
+    const matchesBlockedAltEntry = (candidateTitle: string): boolean => {
+      const candNorm = normalizeTitleForMatching(candidateTitle);
+      return parsedAltEntries.some((entry) => {
+        if (!isBlockedAltComment(entry.comment)) return false;
+        const entryNorm = normalizeTitleForMatching(entry.name);
+        return Boolean(candNorm && entryNorm && candNorm === entryNorm);
+      });
+    };
+
+    const romOpt = romName || undefined;
+    const strictAltMatch =
+      game.alternative_names !== undefined
+        ? findMatchingReleaseTitleWithAlternatives(
+            game.title,
+            cleanEff,
+            romOpt,
+            game.platform_id,
+            game.alternative_names ?? undefined,
+            canonical.region,
+            {
+              isCompilationGame: false,
+              isTitleOwnedByOtherGame: (cand) =>
+                this.hasVerbatimOwnerOnPlatform(
+                  game.platform_id,
+                  cand,
+                  game.stable_id,
+                  game.igdb_id,
+                ),
+            },
+          )
+        : null;
+    const allowedAltMatchedTitle =
+      (strictAltMatch?.matched && strictAltMatch.matchedTitle
+        ? strictAltMatch.matchedTitle
+        : null) ||
+      matchesAllowedAltEntry(cleanEff) ||
+      (canonical.source === 'retail_catalog'
+        ? matchesAllowedAltEntry(effectiveTitle)
+        : null);
+
+    // Reject matches that rely solely on a blocked Working/Development/Codename alias (e.g. #22695-9 Project Berkley).
+    if (
+      matchesBlockedAltEntry(cleanEff) &&
+      !allowedAltMatchedTitle &&
+      !titlesMatch(game.title, cleanEff, romOpt, game.platform_id) &&
+      gameNorm !== effNorm
+    ) {
+      return { valid: false, reason: 'alias_blocked_or_unmatched' };
+    }
+
+    if (titlesMatch(game.title, cleanEff, romOpt, game.platform_id)) {
+      if (
+        areCanonicalTitlesSequelCompatible(game.title, effectiveTitle) ||
+        areUniqueSequelsGe2Compatible(game.title, effectiveTitle)
+      ) {
+        return { valid: true };
+      }
+      if (
+        allowedAltMatchedTitle &&
+        (areCanonicalTitlesSequelCompatible(
+          allowedAltMatchedTitle,
+          effectiveTitle,
+        ) ||
+          areUniqueSequelsGe2Compatible(allowedAltMatchedTitle, effectiveTitle))
+      ) {
+        return { valid: true };
+      }
+      return { valid: false, reason: 'sequel_mismatch' };
+    }
+
+    const strippedGameTitle = extractPhysicalEditionForVariant(game.title, {
+      hasEntity: (cand) => {
+        const candNorm = normalizeTitleForMatching(cand);
+        if (!candNorm || candNorm === gameNorm) return false;
+        return (
+          this.hasEntity(game.platform_id, cand) ||
+          (Boolean(effNorm) && candNorm === effNorm)
+        );
+      },
+    }).baseTitle;
+    const strippedEffTitle = extractPhysicalEditionForVariant(cleanEff, {
+      hasEntity: (cand) => {
+        const candNorm = normalizeTitleForMatching(cand);
+        if (!candNorm || candNorm === effNorm) return false;
+        return (
+          this.hasEntity(game.platform_id, cand) ||
+          (Boolean(gameNorm) && candNorm === gameNorm)
+        );
+      },
+    }).baseTitle;
+    const gameKeys = new Set([
+      ...buildCanonicalLinkerMatchKeys(game.title),
+      ...(strippedGameTitle && strippedGameTitle !== game.title
+        ? buildCanonicalLinkerMatchKeys(strippedGameTitle)
+        : []),
+    ]);
+    const canonKeys = [
+      ...buildCanonicalLinkerMatchKeys(effectiveTitle),
+      ...(strippedEffTitle && strippedEffTitle !== cleanEff
+        ? buildCanonicalLinkerMatchKeys(strippedEffTitle)
+        : []),
+    ];
+    const hasDirectKeyOverlap =
+      (Boolean(gameNorm) && gameNorm === effNorm) ||
+      canonKeys.some((k) => gameKeys.has(k));
+    if (hasDirectKeyOverlap) {
+      if (
+        areCanonicalTitlesSequelCompatible(game.title, effectiveTitle) ||
+        areUniqueSequelsGe2Compatible(game.title, effectiveTitle)
+      ) {
+        return { valid: true };
+      }
+      return { valid: false, reason: 'sequel_mismatch' };
+    }
+
+    if (allowedAltMatchedTitle) {
+      if (
+        areCanonicalTitlesSequelCompatible(
+          allowedAltMatchedTitle,
+          effectiveTitle,
+        ) ||
+        areUniqueSequelsGe2Compatible(allowedAltMatchedTitle, effectiveTitle)
+      ) {
+        return { valid: true };
+      }
+      return { valid: false, reason: 'alias_sequel_mismatch' };
+    }
+
+    // Enforce explicit multi-game compilation separation when single games lack a valid alias match.
+    const effConstituents = parseComboCartConstituentTitles(cleanEff, {
+      hasStandaloneGame: (cand) => this.hasEntity(game.platform_id, cand),
+    });
+    if (
+      effConstituents.length >= 2 &&
+      !this.isCompilationContainerGame(game) &&
+      effNorm !== gameNorm
+    ) {
+      return { valid: false, reason: 'compilation_sequel_mismatch' };
+    }
+
+    // Reject distinct games sharing only a franchise colon/dash prefix with zero subtitle overlap (e.g. "Star Wars: Hunters" <-> "STAR WARS: Dark Forces").
+    // Safe regex boundary: splits primary franchise prefix from subtitle across `:`, spaced `-`, or `|`.
+    const splitPrefixSubtitle = (titleStr: string): [string, string] | null => {
+      const m = titleStr.match(/^(.{3,}?)(?:\s*:\s*|\s+[-–—|]\s+)(.+)$/);
+      return m ? [m[1].trim(), m[2].trim()] : null;
+    };
+    const gSplit = splitPrefixSubtitle(game.title);
+    const eSplit = splitPrefixSubtitle(strippedEffTitle || cleanEff);
+    if (gSplit && eSplit) {
+      const gp = normalizeTitleForMatching(gSplit[0]);
+      const ep = normalizeTitleForMatching(eSplit[0]);
+      // Safe regex boundary: tokenizes alphanumeric subtitle content words excluding stop-words and edition labels.
+      const subTokens = (s: string): string[] =>
+        s
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, ' ')
+          .split(/\s+/)
+          .filter(
+            (w) =>
+              w.length >= 2 &&
+              ![
+                'the',
+                'and',
+                'of',
+                'in',
+                'to',
+                'for',
+                'edition',
+                'remaster',
+                'remastered',
+                'vhs',
+              ].includes(w),
+          );
+      if (
+        gp &&
+        gp.length >= 4 &&
+        gp === ep &&
+        !(
+          gameNorm &&
+          effNorm &&
+          (gameNorm.startsWith(effNorm) || effNorm.startsWith(gameNorm))
+        )
+      ) {
+        const gSubToks = subTokens(gSplit[1]);
+        const eSubToks = new Set(subTokens(eSplit[1]));
+        const hasSubOverlap = gSubToks.some((t) => eSubToks.has(t));
+        if (gSubToks.length > 0 && eSubToks.size > 0 && !hasSubOverlap) {
+          return { valid: false, reason: 'alias_blocked_or_unmatched' };
+        }
+      }
+    }
+
+    // Reject if another distinct game on the same platform owns the canonical title verbatim while this game does not.
+    if (
+      effNorm &&
+      gameNorm &&
+      effNorm !== gameNorm &&
+      !hasDirectKeyOverlap &&
+      this.hasVerbatimOwnerOnPlatform(
+        game.platform_id,
+        cleanEff,
+        game.stable_id,
+        game.igdb_id,
+      )
+    ) {
+      return { valid: false, reason: 'alias_blocked_or_unmatched' };
+    }
+
+    if (
+      !(
+        areCanonicalTitlesSequelCompatible(game.title, effectiveTitle) ||
+        areUniqueSequelsGe2Compatible(game.title, effectiveTitle)
+      )
+    ) {
+      // Allow explicit "Zero" <-> "0" localized subtitle equivalence (e.g. "Phantom Blade Zero" <-> "Phantom Blade 0").
+      // Safe regex boundary: folds standalone word `Zero` to `0` strictly for fallback localized numeral check.
+      const zeroFoldGame = game.title.replace(/\bzero\b/gi, '0');
+      const zeroFoldEff = effectiveTitle.replace(/\bzero\b/gi, '0');
+      if (
+        (zeroFoldGame !== game.title || zeroFoldEff !== effectiveTitle) &&
+        normalizeTitleForMatching(zeroFoldGame) ===
+          normalizeTitleForMatching(zeroFoldEff)
+      ) {
+        return { valid: true };
+      }
+      return { valid: false, reason: 'sequel_mismatch' };
+    }
+
+    return { valid: true };
   }
 
   canClaim(
@@ -2084,6 +2712,9 @@ export class CanonicalLinkingExclusivityGuard {
         canonical.platform_id,
       )
     ) {
+      return false;
+    }
+    if (!this.validateMatchSequelAndAlias(game, canonical).valid) {
       return false;
     }
     return true;

@@ -284,14 +284,15 @@ export function parseSerialStationRecords(
   }
 
   for (const rel of releases) {
-    if (rel.release_type && rel.release_type !== 'PHYSICAL') continue;
+    if (rel.release_type !== 'PHYSICAL') continue;
     // Safe regex boundary: strips trademark symbols and normalizes whitespace on SerialStation release names.
-    const rawTitle = (rel.name || '')
+    const baseName = (rel.name || '')
       .replace(/[™®©]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
-    const normTitle = normalizeTitleForMatching(rawTitle);
-    if (!rawTitle || !normTitle) continue;
+    if (!baseName || baseName === '?' || !normalizeTitleForMatching(baseName)) {
+      continue;
+    }
 
     const cleanId = (rel.title_id || '').trim().toUpperCase() || null;
     const tmdb = cleanId ? tmdbByTitleId.get(cleanId) : undefined;
@@ -301,13 +302,20 @@ export function parseSerialStationRecords(
       tmdb?.ps_vr,
     );
     if (!platformId || !allowedPlatformIds.has(platformId)) continue;
-    if (isCanonicalNoiseTitle(rawTitle, platformId, rel.edition)) continue;
 
-    const region = normalizeSerialStationRegions(rel.regions, cleanId);
     const edition = (rel.edition || '').trim();
     // Safe regex boundary: treats explicit "Original"/"Standard" edition tokens as canonical base variant.
     const variants =
       edition && !/^(original|standard)$/i.test(edition) ? edition : null;
+    const rawTitle =
+      variants && !baseName.toLowerCase().includes(variants.toLowerCase())
+        ? `${baseName} ${variants}`
+        : baseName;
+    const normTitle = normalizeTitleForMatching(rawTitle);
+    if (!rawTitle || !normTitle) continue;
+    if (isCanonicalNoiseTitle(rawTitle, platformId, rel.edition)) continue;
+
+    const region = normalizeSerialStationRegions(rel.regions, cleanId);
     const barcode = (rel.barcode || '').trim() || null;
     const dedupKey = `${platformId}::${normTitle}::${region}::${cleanId || ''}::${variants || ''}`;
     if (seenKeys.has(dedupKey)) continue;

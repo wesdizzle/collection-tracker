@@ -440,7 +440,7 @@ export function formatSwitchRevisionVariant(
     revisionNum.trim() === '-';
 
   if (isKeyCard) {
-    return 'Game Key Card';
+    return 'Game-Key Card';
   }
 
   const cleanRev = revisionNum.trim();

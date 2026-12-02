@@ -186,6 +186,8 @@ interface NsCollectorsColIndices {
   regionCol: number;
   dateCol: number;
   publisherCol: number;
+  cardTypeCol: number;
+  cartIdCol: number;
   formatCol: number;
 }
 
@@ -207,6 +209,10 @@ function locateColumns(rows: string[][]): NsCollectorsColIndices | null {
     );
     // Safe regex boundary: locates "Publisher" CSV column header.
     const publisherCol = cells.findIndex((c) => /\bpublisher\b/.test(c));
+    // Safe regex boundary: locates Switch 2 "Card Type" CSV column header separating Game Card / Game-Key Card / Code in a Box / TBC.
+    const cardTypeCol = cells.findIndex((c) => /^card\s*type$/i.test(c));
+    // Safe regex boundary: locates "Cart ID" / "Cartridge ID" CSV column header.
+    const cartIdCol = cells.findIndex((c) => /^cart(?:ridge)?\s*id$/i.test(c));
     // Safe regex boundary: locates cart format/type/edition/notes CSV column header.
     const formatCol = cells.findIndex((c) =>
       /\b(cart(?:ridge)?\s*(?:type|format|size)?|game[\s-]?key|format|type|edition|distribution|notes)\b/.test(
@@ -220,6 +226,8 @@ function locateColumns(rows: string[][]): NsCollectorsColIndices | null {
       regionCol,
       dateCol,
       publisherCol,
+      cardTypeCol,
+      cartIdCol,
       formatCol,
     };
   }
@@ -283,10 +291,20 @@ export function parseNsCollectorsCsv(
 
       const extracted = extractPhysicalEditionForVariant(cleanedTitle);
       const rawTitle = cleanedTitle;
-      const normTitle = normalizeTitleForMatching(
-        extracted.baseTitle || cleanedTitle,
-      );
+      const normTitle = normalizeTitleForMatching(cleanedTitle);
       if (!normTitle) continue;
+
+      const rawCardType =
+        cols.cardTypeCol >= 0 ? (row[cols.cardTypeCol] || '').trim() : '';
+      const cardTypeLower = rawCardType.toLowerCase();
+      if (tab.platformId === 27 && cols.cardTypeCol >= 0) {
+        if (
+          cardTypeLower !== 'game card' &&
+          cardTypeLower !== 'game-key card'
+        ) {
+          continue;
+        }
+      }
 
       const rawRegion =
         cols.regionCol >= 0 ? (row[cols.regionCol] || '').trim() : '';
@@ -300,19 +318,24 @@ export function parseNsCollectorsCsv(
           ? (row[cols.publisherCol] || '').trim() || null
           : null;
 
+      const serialCode =
+        cols.cartIdCol >= 0 ? (row[cols.cartIdCol] || '').trim() || null : null;
+
       const rawFormat =
         cols.formatCol >= 0 ? (row[cols.formatCol] || '').trim() : '';
       const variantParts: string[] = [];
       if (extracted.edition) {
         variantParts.push(extracted.edition);
       }
-      if (
+      // Safe regex boundary: detects Switch 2 Game-Key Card format labels (`GKC`, `Game-Key Card`).
+      const isGameKeyCard =
         tab.platformId === 27 &&
-        // Safe regex boundary: detects Switch 2 Game-Key Card format labels (`GKC`, `Game-Key Card`).
-        /\b(game[\s-]?key\s*card|key\s*card|gkc)\b/i.test(
-          `${rawFormat} ${row.join(' ')}`,
-        )
-      ) {
+        (cols.cardTypeCol >= 0
+          ? cardTypeLower === 'game-key card'
+          : /\b(game[\s-]?key\s*card|key\s*card|gkc)\b/i.test(
+              `${rawFormat} ${row.join(' ')}`,
+            ));
+      if (isGameKeyCard) {
         variantParts.push('Game-Key Card');
       }
       const variants: string | null =
@@ -331,14 +354,19 @@ export function parseNsCollectorsCsv(
               variants,
               rom_name: null,
               rom_crc: null,
-              serial_code: null,
+              serial_code: serialCode,
               publisher,
               source: tab.source,
             },
             releaseDate,
           });
-        } else if (!existing.releaseDate && releaseDate) {
-          existing.releaseDate = releaseDate;
+        } else {
+          if (!existing.releaseDate && releaseDate) {
+            existing.releaseDate = releaseDate;
+          }
+          if (!existing.release.serial_code && serialCode) {
+            existing.release.serial_code = serialCode;
+          }
         }
       }
     }

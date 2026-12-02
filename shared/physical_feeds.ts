@@ -459,6 +459,15 @@ export function cleanBoutiqueTitle(
       }
       return '';
     }
+    // Safe regex boundary: matches standalone "(Vita)" or "[Vita]" platform tag strictly inside brackets so bare titles like "La Dolce Vita" are unaffected.
+    if (/\bVita\b/i.test(bracketContent)) {
+      const nextPid = mergeBoutiquePlatformId(platformId, 33);
+      if (nextPid !== platformId) {
+        platformId = nextPid;
+        ambiguousXbox = false;
+      }
+      return '';
+    }
     // Safe regex boundary: strips bracketed `Pre-Order` storefront tag.
     if (/pre-?order/i.test(bracketContent)) return '';
     return bracketContent;
@@ -788,7 +797,7 @@ export function extractBoxSetConstituentGameTitles(
   return [];
 }
 
-function parseShopifyBoutiqueItem(
+export function parseShopifyBoutiqueItem(
   config: BoutiqueFeedConfig,
   item: ShopifyProductItem,
 ): BoutiquePreOrder[] {
@@ -996,7 +1005,19 @@ function parseShopifyBoutiqueItem(
     resolvedAmbiguous = typeHit.ambiguousXbox;
   }
   if (resolvedPid === null && tagsStr) {
+    const rawTagTokens = Array.isArray(item.tags)
+      ? item.tags
+      : typeof item.tags === 'string'
+        ? item.tags.split(',')
+        : [];
+    const hasExactVitaTag = rawTagTokens.some(
+      // Safe regex boundary: matches exact Shopify product tag `"Vita"` without touching prose or game titles.
+      (tag) => /^vita$/i.test(tag.trim()),
+    );
     const tagPlatforms = extractAllPlatformIds(tagsStr);
+    if (hasExactVitaTag && !tagPlatforms.includes(33)) {
+      tagPlatforms.push(33);
+    }
     const nonXboxSeriesCollapsed = Array.from(
       new Set(
         tagPlatforms.map((id) =>
@@ -1254,6 +1275,10 @@ function extractAllPlatformIds(text: string): number[] {
     if (p.regex.test(text) && !found.includes(p.id)) {
       found.push(p.id);
     }
+  }
+  // Safe regex boundary: matches standalone bracketed `(Vita)` or `[Vita]` label when multi-platform text omits `PS`.
+  if (/[([\s]\s*vita\s*[)\]]/i.test(text) && !found.includes(33)) {
+    found.push(33);
   }
   // Dual Xbox One + Xbox Series X announcements belong strictly to Xbox One (49)
   if (found.includes(49) && found.includes(50)) {

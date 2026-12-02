@@ -709,6 +709,19 @@ export const SUPERSEDED_RELEASE_PAIRS: SupersededReleasePair[] = [
   },
   {
     platformId: 48, // Xbox 360
+    originalNormalizedTitle: 'bioshockinfinite',
+    originalDisplayTitle: 'BioShock Infinite',
+    originalStableId: 3728,
+    supersetNormalizedTitle: 'bioshockinfinitethecompleteedition',
+    supersetDisplayTitle: 'BioShock Infinite: The Complete Edition',
+    supersetStableId: 63893,
+    supersetRomMarker: 'bonus content disc',
+    originalExcludeMarker: 'bonus content disc',
+    applicableRegions: ['world', 'usa', 'europe'],
+    isBonusEdition: true,
+  },
+  {
+    platformId: 48, // Xbox 360
     originalNormalizedTitle: 'deadrising2',
     originalDisplayTitle: 'Dead Rising 2',
     originalStableId: 3772,

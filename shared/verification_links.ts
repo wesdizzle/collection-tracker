@@ -34,6 +34,8 @@ const OPTICAL_REDUMP_PLATFORM_IDS = new Set<number>([
 
 const PS5DB_SHEET_URL =
   'https://docs.google.com/spreadsheets/d/1LNoL9HTVyLutj9T_bWNM54qkyrPGV1tSkiTBJAus-cE/edit';
+const PSVITADB_SHEET_URL =
+  'https://docs.google.com/spreadsheets/d/10jyD1_ysg2Q97YQe1vl9iTpf6IfvoQbZJ5ddP18R-_w/edit';
 const GENERAL_COMMUNITY_PRESERVATION_URL = 'https://www.serialstation.com/';
 const MAME_ARCADE_DB_SEARCH_BASE =
   'https://adb.arcadeitalia.net/lista_mame.php?ricerca=';
@@ -140,6 +142,24 @@ export function getVerificationSourceLink(
         label: 'PS5DB Sheet',
         url: PS5DB_SHEET_URL,
         tooltip: 'Verified via PS5 Physical Database (PS5DB) community sheet',
+      };
+
+    case 'psvitadb':
+      return {
+        source: 'psvitadb',
+        label: 'PSVitaDB Sheet',
+        url: PSVITADB_SHEET_URL,
+        tooltip:
+          'Verified via Master Vita Physical Release List community spreadsheet',
+      };
+
+    case 'curated_physical':
+      return {
+        source: 'curated_physical',
+        label: 'Verified Retail UPC',
+        url: safeRetailUrl || null,
+        tooltip:
+          'Verified physical commercial pressing backed by manufacturer UPC and publisher metadata',
       };
 
     case 'serialstation': {

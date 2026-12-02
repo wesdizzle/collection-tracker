@@ -79,7 +79,9 @@ describe('r/NSCollectors Physical Release Parser', () => {
         e.release.raw_title === 'Sonic Racing: CrossWorlds - Year One Edition',
     )!;
     expect(sonicSw1).toBeDefined();
-    expect(sonicSw1.release.normalized_title).toBe('sonicracingcrossworlds');
+    expect(sonicSw1.release.normalized_title).toBe(
+      'sonicracingcrossworldsyearone',
+    );
     expect(sonicSw1.release.variants).toBe('Year One Edition');
 
     const sonicSw2 = parsed.find(
@@ -90,8 +92,43 @@ describe('r/NSCollectors Physical Release Parser', () => {
     )!;
     expect(sonicSw2).toBeDefined();
     expect(sonicSw2.release.normalized_title).toBe(
-      'sonicracingcrossworldsswitch2',
+      'sonicracingcrossworldsyearoneswitch2',
     );
     expect(sonicSw2.release.variants).toBe('Year One Edition, Game-Key Card');
+  });
+
+  it('filters Switch 2 rows strictly to Game Card and Game-Key Card while capturing Cart ID', () => {
+    const sw2Details = NSCOLLECTORS_TABS.find((t) => t.id === 'sw2_details')!;
+    const sw2Upcoming = NSCOLLECTORS_TABS.find((t) => t.id === 'sw2_upcoming')!;
+    const parsed = parseNsCollectorsCsv([
+      {
+        tab: sw2Details,
+        csv: [
+          'Master Title,Game Title,Region,Release Date,Card Type,Cart ID,Publisher,Editions,NS1 Compatible,LP #,Verified By',
+          'Mario Kart World,Mario Kart World,USA,2025-06-05,Game Card,LB-AAAAA-USA,Nintendo,,No,,Admin',
+          'Yakuza 0,Yakuza 0 Director Cut,USA,2025-06-05,Game-Key Card,LP-BBBBB-USA,Sega,,No,,Admin',
+          'Digital Box,Code Box Game,USA,2025-06-05,Code in a Box,,EA,,No,,Admin',
+        ].join('\n'),
+      },
+      {
+        tab: sw2Upcoming,
+        csv: [
+          'Game Title,Region,Release Date,Card Type,Cart ID,Publisher',
+          'Romancing SaGa 3,USA,2027-02-04,Game-Key Card,LP-CCCCC-USA,Square Enix',
+          'Unknown TBC Game,USA,TBA,TBC,,Unknown',
+        ].join('\n'),
+      },
+    ]);
+
+    expect(parsed.map((e) => e.release.raw_title)).toEqual([
+      'Mario Kart World',
+      'Yakuza 0 Director Cut',
+      'Romancing SaGa 3',
+    ]);
+    expect(parsed[0].release.serial_code).toBe('LB-AAAAA-USA');
+    expect(parsed[0].release.variants).toBeNull();
+    expect(parsed[1].release.serial_code).toBe('LP-BBBBB-USA');
+    expect(parsed[1].release.variants).toBe('Game-Key Card');
+    expect(parsed[2].release.variants).toBe('Game-Key Card');
   });
 });

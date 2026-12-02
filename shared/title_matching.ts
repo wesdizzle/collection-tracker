@@ -12,12 +12,13 @@
  */
 export function normalizeTypography(raw: string): string {
   if (!raw) return '';
-  // Safe regex boundary: normalizes Unicode typography (curly quotes, em/en dashes, ™/®, whitespace runs) at ingress.
+  // Safe regex boundary: strips trademark/copyright glyphs before NFKC normalization and normalizes quotes, dashes, and whitespace.
   return raw
+    .replace(/[™®©℠]/g, '')
+    .normalize('NFKC')
     .replace(/[\u2018\u2019\u201B\u2032`]/g, "'")
     .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
     .replace(/[\u2013\u2014]/g, '-')
-    .replace(/[™®]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -52,6 +53,12 @@ export function normalizeTitleForMatching(
   // E.g. "Disney's DuckTales" -> "Disney DuckTales" -> "DuckTales"
   // Safe regex boundary: orthographic English possessive `'s` + `&`/`$` normalization for title matching.
   t = t.replace(/'s\b/g, '');
+
+  // Safe regex boundary: marks Roman-numeral conjunction/range pairs (`I & II`, `I-II`, `I + II`) before `&` expansion so `I & II` does not collapse to `III`.
+  t = t.replace(
+    /\b(i|ii|iii|iv|v|vi|vii|viii|ix|x)(?:\s*(?:&|\+|[-/·•,])\s*|\s*\.\s*(?=(?:ii|iii|iv|v|vi|vii|viii|ix|x)\b)|\s+and\s+)(?=(?:i|ii|iii|iv|v|vi|vii|viii|ix|x)(?!\s*-\s*\d)\b)/gi,
+    '$1 zromsepz ',
+  );
 
   // Safe regex boundary: expands ampersand `&` to `and` for title comparison.
   t = t.replace(/&/g, 'and');
@@ -106,9 +113,9 @@ export function normalizeTitleForMatching(
   );
 
   // Split into words, filter empty ones, and join preserving natural order
-  // Safe regex boundary: splits normalized title tokens on whitespace.
+  // Safe regex boundary: splits normalized title tokens on whitespace and restores Roman-pair separator markers.
   const words = t.split(/\s+/).filter((w) => w.length > 0);
-  const cleanTitle = words.join('');
+  const cleanTitle = words.join('').replace(/zromsepz/g, '_');
 
   // Documented historical DAT/IGDB title redirects (cross-regional titles, slash/trilogy naming,
   // and un-subtitled DAT names) that never collapse distinct editions or combo releases.
@@ -159,7 +166,7 @@ export function normalizeTitleForMatching(
     batmanenemywithintelltaleseries: 'batmanenemywithin',
     blastermasterzeroii: 'blastermasterzero2',
     finalfantasypixelremastercollection:
-      'finalfantasyivipixelremastercollection',
+      'finalfantasyi_vipixelremastercollection',
     glover: 'gloverqubyteclassics',
     groundedfullyyoked: 'groundedfullyyolked',
     octodaddadliestcatch: 'octodaddeadliestcatch',
@@ -340,9 +347,15 @@ function matchAlternative(
   if (!isZeldaMQ && !isCompilation && !matchedViaAlias) {
     const getNumberTokens = (str: string): Set<string> => {
       const tokens = new Set<string>();
-      // Normalize hyphenated dimensions like "3-D" or "2-D" to "3d" / "2d" so they are not parsed as standalone numbers
-      // Safe regex boundary: collapses `<digits>-D` dimension tags (`3-D` -> `3d`) before extracting standalone sequel numerals.
-      const lower = str.toLowerCase().replace(/\b(\d+)-d\b/g, '$1d');
+      // Normalize hyphenated dimensions like "3-D" or "2-D" to "3d" / "2d" and Roman-list "I & II" -> "1 & II"
+      // Safe regex boundary: collapses `<digits>-D` dimension tags and leading Roman `I` before sequential separators prior to token extraction.
+      const lower = str
+        .toLowerCase()
+        .replace(/\b(\d+)-d\b/g, '$1d')
+        .replace(
+          /\b(i)\s*(?=(?:[,·•.&+\-/]|\band\b)\s*(?:ii|iii|iv|v|vi|vii|viii|ix|x)\b)/g,
+          '1 ',
+        );
       // Safe regex boundary: extracts standalone ASCII word/number tokens for closed word-number, Roman-numeral, and digit checks.
       const wordOrNumTokens = lower.match(/\b(?:[a-z]+|\d+)\b/g) || [];
       for (const tok of wordOrNumTokens) {
@@ -622,29 +635,40 @@ function matchAlternative(
   return false;
 }
 
+export interface GameReleaseMatchOptions {
+  /** True when the game itself is a multi-game compilation or bundle (allows matching compilation aliases). */
+  isCompilationGame?: boolean;
+  /** Optional predicate checking if another game on the same platform owns a candidate alias verbatim. */
+  isTitleOwnedByOtherGame?: (candidateTitle: string) => boolean;
+}
+
+export interface AlternativeMatchResult {
+  matched: boolean;
+  matchedTitle: string | null;
+  viaAlternative: boolean;
+}
+
 /**
- * Evaluates whether a game matches a release title using either its primary title
- * or its IGDB regional `alternative_names` (e.g. "Biohazard" for "Resident Evil",
- * "Hoshi no Kirby" for "Kirby", "Dragon Quest" for "Dragon Warrior",
- * "Doubutsu no Mori" for "Animal Crossing").
- *
- * Enforces regional compatibility so Japanese-specific alternate titles only match
- * Japanese/Asian/World releases and never collide with Western releases of different games.
+ * Resolves whether a database game matches a canonical release using its primary title
+ * or an eligible IGDB regional `alternative_names` entry, returning the exact matched string
+ * so downstream sequel-parity guards compare against the matched regional alias rather than
+ * rejecting legitimate cross-language numberings (e.g. Dynasty Warriors 4 == Shin Sangoku Musou 3).
  */
-export function gameMatchesReleaseWithAlternatives(
+export function findMatchingReleaseTitleWithAlternatives(
   gameTitle: string,
   releaseTitle: string,
   rawReleaseName?: string,
   platformId?: number,
   alternativeNames?: Array<{ name: string; comment?: string }>,
   releaseRegion?: string | null,
-): boolean {
+  options?: GameReleaseMatchOptions,
+): AlternativeMatchResult {
   if (titlesMatch(gameTitle, releaseTitle, rawReleaseName, platformId)) {
-    return true;
+    return { matched: true, matchedTitle: gameTitle, viaAlternative: false };
   }
 
   if (!alternativeNames || alternativeNames.length === 0) {
-    return false;
+    return { matched: false, matchedTitle: null, viaAlternative: false };
   }
 
   const effectiveRegion =
@@ -693,10 +717,32 @@ export function gameMatchesReleaseWithAlternatives(
     const commentLower = (alt.comment || '').toLowerCase();
     if (
       commentLower.includes('acronym') ||
-      commentLower.includes('abbreviation') ||
       commentLower.includes('working title')
     ) {
       continue;
+    }
+    if (commentLower.includes('abbreviation')) {
+      // Allow descriptive multi-word abbreviations (e.g. "Runner 2: Future Legend of Rhythm Alien")
+      // while still rejecting terse tokens like "KOF 98" or "BTTF 2".
+      // Safe regex boundary: splits whitespace-delimited words to count abbreviation alias word length.
+      const altWordCount = altName.split(/\s+/).filter(Boolean).length;
+      if (altWordCount < 3) {
+        continue;
+      }
+    }
+
+    // Compilation-alias ownership guard (C4c): non-compilation standalone games cannot match
+    // via an IGDB alternate name onto a structural compilation or another game's verbatim title on the same platform.
+    if (!options?.isCompilationGame) {
+      if (
+        isStructuralCompilationOrBundle({
+          title: altName,
+          platform_id: platformId,
+        }) ||
+        options?.isTitleOwnedByOtherGame?.(altName)
+      ) {
+        continue;
+      }
     }
 
     // Special guard: "Super Mario Bros.: The Lost Levels" has Japanese title "Super Mario Bros. 2",
@@ -768,11 +814,40 @@ export function gameMatchesReleaseWithAlternatives(
     }
 
     if (titlesMatch(altName, releaseTitle, rawReleaseName, platformId)) {
-      return true;
+      return { matched: true, matchedTitle: altName, viaAlternative: true };
     }
   }
 
-  return false;
+  return { matched: false, matchedTitle: null, viaAlternative: false };
+}
+
+/**
+ * Evaluates whether a game matches a release title using either its primary title
+ * or its IGDB regional `alternative_names` (e.g. "Biohazard" for "Resident Evil",
+ * "Hoshi no Kirby" for "Kirby", "Dragon Quest" for "Dragon Warrior",
+ * "Doubutsu no Mori" for "Animal Crossing").
+ *
+ * Enforces regional compatibility so Japanese-specific alternate titles only match
+ * Japanese/Asian/World releases and never collide with Western releases of different games.
+ */
+export function gameMatchesReleaseWithAlternatives(
+  gameTitle: string,
+  releaseTitle: string,
+  rawReleaseName?: string,
+  platformId?: number,
+  alternativeNames?: Array<{ name: string; comment?: string }>,
+  releaseRegion?: string | null,
+  options?: GameReleaseMatchOptions,
+): boolean {
+  return findMatchingReleaseTitleWithAlternatives(
+    gameTitle,
+    releaseTitle,
+    rawReleaseName,
+    platformId,
+    alternativeNames,
+    releaseRegion,
+    options,
+  ).matched;
 }
 
 /**
@@ -1713,10 +1788,18 @@ const ROMAN_SEQUEL_MAP: Record<string, string> = {
 
 export function normalizeSafeSequelNumerals(text: string): string {
   // Never rewrite leading "I" ("I Am Setsuna", "I, Robot") — only normalize "I" -> "1"
-  // when preceded by an explicit sequential noun or at the end after a title word.
-  // Safe regex boundary: converts structural ordinal Roman numeral `I` after sequential keyword or trailing word to `1`.
+  // when preceded by an explicit sequential noun, before a Roman list separator + II..X,
+  // or at the end after a title word.
+  // Safe regex boundary: converts structural ordinal Roman/word numeral `I`/`One` after sequential keyword, before `II..X` separator, or trailing word to `1`.
   let out = text
-    .replace(/\b(episode|part|vol\.?|volume|chapter|act|no\.?)\s+i\b/gi, '$1 1')
+    .replace(
+      /\b(episode|part|vol|volume|chapter|act|no)\.?\s+(?:i|one)\b/gi,
+      '$1 1',
+    )
+    .replace(
+      /\b(i)\s*(?=(?:[,·•.&+\-/]|\band\b)\s*(?:ii|iii|iv|v|vi|vii|viii|ix|x)\b)/gi,
+      '1 ',
+    )
     .replace(/\b([a-z]{3,})\s+i\s*$/gi, '$1 1');
 
   // Safe regex boundary: maps closed Roman numeral tokens `II..XX` (excluding `I`, `V`, `X`) to Arabic integers.
@@ -1736,6 +1819,15 @@ export function areCanonicalTitlesSequelCompatible(
   titleA: string,
   titleB: string,
 ): boolean {
+  const normA = normalizeTitleForMatching(titleA, false);
+  const normB = normalizeTitleForMatching(titleB, false);
+  if (normA && normA === normB) {
+    const baseA = normalizeTitleForMatching(titleA, true);
+    const baseB = normalizeTitleForMatching(titleB, true);
+    if (baseA !== baseB) {
+      return true;
+    }
+  }
   const sigA = extractTitleSequelSignature(titleA);
   const sigB = extractTitleSequelSignature(titleB);
   if (sigA.length !== sigB.length) return false;
@@ -1783,31 +1875,70 @@ export function buildCanonicalLinkerMatchKeys(title: string): string[] {
     /\s+(?:game\s+)?bundle\s*$/i,
     /^(?:2\s+games\s+in\s+one!?|2\s+in\s+1\s+game\s+pack|2\s+game\s+bundle)\s*[-:]\s*/i,
     /\s+\b(?:premium|collector'?s?|treasure)\s+box\s*$/i,
+    // Safe regex boundary: peels trailing Redump optical `- Bonus Content Disc` packaging role suffix without collapsing standalone `- Bonus Disc` entries onto base games.
+    /\s+-\s+bonus\s+content\s+(?:disc|dvd|cd)\s*$/i,
+    // Safe regex boundary: peels trailing retail catalog console suffix (`- 360`, `- PS4`, `- XSX`, `- XB1`) missed by upstream storefront cleaning.
+    /\s+-\s+(?:360|x360|ps[1-5]|psp|psv|xb1|xsx|nds|3ds|wii\s*u?|switch(?:\s*2)?)\s*$/i,
+    // Safe regex boundary: peels closed list of standard physical retail packaging edition modifiers without collapsing creative game titles like `Yoshi's Crafted Edition`.
+    /\s+\b(?:standard|deluxe|special|collector'?s?|complete|definitive|ultimate|gold|limited|unveiled|legacy|encore|signature|tarnished|master|launch|day\s+(?:1|one)|anniversary|premium|silver|platinum|goty|game\s+of\s+the\s+year)\s+editions?\s*$/i,
+    // Safe regex boundary: peels bare trailing `Deluxe` storefront abbreviation (e.g. `Borderlands 3 Deluxe`) for entity-guarded variant linking.
+    /\s+deluxe\s*$/i,
   ];
+  const emitWithLocalizedFranchiseAliases = (candidate: string): void => {
+    addKey(candidate);
+    if (!candidate) return;
+    // Safe regex boundary: emits unambiguous global franchise localization alias (`Biohazard` -> `Resident Evil`).
+    if (/\bbiohazard\b/i.test(candidate)) {
+      addKey(candidate.replace(/\bbiohazard\b/gi, 'Resident Evil'));
+    } else if (/\brockman\b/i.test(candidate)) {
+      // Safe regex boundary: emits unambiguous global franchise localization alias (`Rockman` -> `Mega Man`).
+      addKey(candidate.replace(/\brockman\b/gi, 'Mega Man'));
+    } else if (/\bpocket\s+monsters\b/i.test(candidate)) {
+      // Safe regex boundary: emits unambiguous global franchise localization alias (`Pocket Monsters` -> `Pokemon`).
+      addKey(candidate.replace(/\bpocket\s+monsters\b/gi, 'Pokemon'));
+    }
+  };
   for (const rx of conservativeStrips) {
     const stripped = normalizeInvertedArticle(raw).replace(rx, '').trim();
     if (stripped && stripped !== raw && stripped.length >= 2) {
-      addKey(stripped);
+      emitWithLocalizedFranchiseAliases(stripped);
     }
   }
   const normalizedRaw = normalizeInvertedArticle(stripMerchAddonSuffix(raw));
   if (normalizedRaw && normalizedRaw !== raw) {
-    addKey(normalizedRaw);
+    emitWithLocalizedFranchiseAliases(normalizedRaw);
+  }
+  // Safe regex boundary: cascades stacked retail edition + bonus-content-disc / platform trailers on already-cleaned title.
+  const cascadedRaw = normalizedRaw
+    .replace(/\s+-\s+bonus\s+content\s+(?:disc|dvd|cd)\s*$/i, '')
+    .replace(
+      /\s+-\s+(?:360|x360|ps[1-5]|psp|psv|xb1|xsx|nds|3ds|wii\s*u?|switch(?:\s*2)?)\s*$/i,
+      '',
+    )
+    .replace(
+      /\s+\b(?:standard|deluxe|special|collector'?s?|complete|definitive|ultimate|gold|limited|unveiled|legacy|encore|signature|tarnished|master|launch|day\s+(?:1|one)|anniversary|premium|silver|platinum|goty|game\s+of\s+the\s+year)\s+editions?\s*$/i,
+      '',
+    )
+    .replace(/\s+deluxe\s*$/i, '')
+    .trim();
+  if (cascadedRaw && cascadedRaw !== normalizedRaw && cascadedRaw.length >= 2) {
+    emitWithLocalizedFranchiseAliases(cascadedRaw);
   }
   for (const cand of generateEditionSplitCandidates(normalizedRaw)) {
     if (cand.kind === 'delimited' || cand.kind === 'bracket') {
-      addKey(cand.base);
+      emitWithLocalizedFranchiseAliases(cand.base);
     } else if (
       cand.kind === 'plus' ||
       TEMPORAL_OR_PLATFORM_SPACE_EDITION_RE.test(normalizedRaw)
     ) {
-      addKey(cand.base);
+      emitWithLocalizedFranchiseAliases(cand.base);
     }
   }
-  addKey(stripEditionSuffix(normalizedRaw));
-  addKey(stripIgdbEditionWrapper(normalizedRaw));
+  emitWithLocalizedFranchiseAliases(stripEditionSuffix(normalizedRaw));
+  emitWithLocalizedFranchiseAliases(stripIgdbEditionWrapper(normalizedRaw));
+  emitWithLocalizedFranchiseAliases(raw);
   for (const structuralCand of buildStructuralTitleCandidates(raw)) {
-    addKey(structuralCand);
+    emitWithLocalizedFranchiseAliases(structuralCand);
   }
 
   return keys;
@@ -1819,18 +1950,42 @@ export function buildCanonicalLinkerMatchKeys(title: string): string[] {
  * mismatched sequels ("Persona 4" vs "Persona 5") are strictly rejected.
  */
 export function extractTitleSequelSignature(title: string): string[] {
-  let s = cleanTitleForIgdbLookup(title).toLowerCase();
+  // Safe regex boundary: strips trademark/copyright glyphs prior to NFKC so superscripts normalize to digits cleanly.
+  const preNormalized = (title || '').replace(/[™®©℠]/g, '').normalize('NFKC');
+  let s = cleanTitleForIgdbLookup(preNormalized).toLowerCase();
   if (!s) return [];
 
-  // Strip parentheticals/brackets and platform designations that carry numbers
-  // Safe regex boundary: strips platform numeric tokens (`PS5`, `Switch 2`, `N64`) and ordinal anniversaries before extracting sequel numerals.
+  // Strip parentheticals/brackets and platform designations that carry numbers,
+  // plus launch-day edition labels and folds for comma numbers, year spans, and dimension tags.
+  // Safe regex boundary: strips platform numeric tokens (`PS5`, `Switch 2`, `N64`), budget series labels (`Simple 1500`, `1500DS`), anniversary/Day-1/D1 labels, and numeric formatting compounds before sequel extraction.
   s = s
     .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
     .replace(
-      /\b(?:nintendo\s+switch\s*2|switch\s*2|nsw2|play(?:station|sation)\s*[1-5]|ps[1-5]|psvr2?|3ds|n64|3do|64dd|xbox\s*360|simple\s+(?:1500|2000|2500)|superlite\s+(?:1500|2000))\b/gi,
+      /\b(?:nintendo\s+switch\s*2|switch\s*2|nsw2|play(?:station|sation)\s*[1-5]|ps[1-5]|psvr2?|3ds|n64|3do|64dd|xbox\s*360|simple\s+(?:1500|2000|2500)|superlite\s+(?:1500|2000)|1500\s*ds)\b/gi,
       ' ',
     )
-    .replace(/\b\d+(?:st|nd|rd|th)\s+anniversary\b/gi, ' ');
+    .replace(/\b\d+(?:st|nd|rd|th)\s+anniversary\b/gi, ' ')
+    .replace(/\b\d+\s+games?\s+in\s+(?:\d+|one)\b/gi, ' ')
+    .replace(/\b\d+(?:-in-|\s+in\s+)\d+\b/gi, ' ')
+    .replace(/\b(?:d\s*1|day\s+(?:1|one)|h2)\s+editions?\b/gi, ' ')
+    .replace(/(?:\s*[:\-–—]\s*|\s+)day\s+(?:1|one)\s*$/i, ' ')
+    .replace(/\b(\d+)[,.](\d{3})\b/g, '$1$2')
+    .replace(/\b(19|20)-(\d{2})\b/g, '$1$2')
+    .replace(/\b([23])-d\b/g, '$1d')
+    .replace(
+      /\b1(?:\s*,\s*|\s*\+\s*|\s*-\s*)2(?:\s*,\s*|\s*\+\s*|\s*-\s*)3\b/g,
+      '123',
+    )
+    .replace(/\b(ii)\s+(dx|x)\b/gi, '$1$2');
+
+  // Fold ordinal compounds ("2ndRemix" -> "2 remix") and standalone ordinals ("2nd" -> "2")
+  // BEFORE splitting letter-digit / non-'d' digit-letter boundaries ("MotoGP4", "11eyes", "Mega39").
+  // Safe regex boundary: separates ordinal suffixes from attached words and normalizes ASCII alphanumeric sequel boundaries while preserving `3d`/`2d`.
+  s = s
+    .replace(/\b(\d+)(st|nd|rd|th)([a-z]+)\b/gi, '$1$2 $3')
+    .replace(/\b(\d+)(?:st|nd|rd|th)\b/gi, '$1')
+    .replace(/([a-z])(\d)/gi, '$1 $2')
+    .replace(/(\d)([a-ce-z])/gi, '$1 $2');
 
   s = normalizeSafeSequelNumerals(s);
   // Safe regex boundary: extracts remaining standalone Arabic sequel numerals.

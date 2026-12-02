@@ -628,14 +628,22 @@ export function extractDiscLabel(
   return discNumberPart || subtitlePart || null;
 }
 
-export const IGNORED_REDUMP_CATEGORIES = new Set<string>([
+export const UNCONDITIONALLY_IGNORED_REDUMP_CATEGORIES = new Set<string>([
   'coverdiscs',
   'demos',
-  'multimedia',
-  'applications',
   'video',
   'preproduction',
+]);
+
+export const IGDB_MATCHED_REDUMP_CATEGORIES = new Set<string>([
+  'multimedia',
+  'applications',
   'audio',
+]);
+
+export const IGNORED_REDUMP_CATEGORIES = new Set<string>([
+  ...UNCONDITIONALLY_IGNORED_REDUMP_CATEGORIES,
+  ...IGDB_MATCHED_REDUMP_CATEGORIES,
 ]);
 
 /**
@@ -677,6 +685,7 @@ export function isIgnoredFormatRelease(
   romName: string,
   platformId?: number,
   datCategory?: string | null,
+  options?: { allowConditionalCategories?: boolean },
 ): boolean {
   // Retail pack-in bonus discs (e.g. Mega Man Legends 2 Demo inside Tron Bonne) are legitimate commercial media
   if (findRetailPackInDisc(romName)) {
@@ -693,10 +702,19 @@ export function isIgnoredFormatRelease(
   }
 
   // Honor authoritative Redump XML <category> classification (retaining Games,
-  // Add-Ons on optical disc platforms, Bonus Discs, Educational, and unclassified entries).
+  // Add-Ons on optical disc platforms, Bonus Discs, Educational, and unclassified entries;
+  // retaining Applications/Multimedia/Audio only when matched against an IGDB-cataloged game on the platform).
   const normalizedCategory = datCategory?.trim().toLowerCase() || '';
-  if (normalizedCategory && IGNORED_REDUMP_CATEGORIES.has(normalizedCategory)) {
-    return true;
+  if (normalizedCategory) {
+    if (UNCONDITIONALLY_IGNORED_REDUMP_CATEGORIES.has(normalizedCategory)) {
+      return true;
+    }
+    if (
+      IGDB_MATCHED_REDUMP_CATEGORIES.has(normalizedCategory) &&
+      !options?.allowConditionalCategories
+    ) {
+      return true;
+    }
   }
 
   const romLower = romName.toLowerCase();
@@ -736,7 +754,19 @@ export function isIgnoredFormatRelease(
     ext === '.gg' ||
     ext === '.pce' ||
     ext === '.ngc' ||
-    ext === '.ngp';
+    ext === '.ngp' ||
+    ext === '.a26' ||
+    ext === '.a52' ||
+    ext === '.a78' ||
+    ext === '.col' ||
+    ext === '.int' ||
+    ext === '.lnx' ||
+    ext === '.jag' ||
+    ext === '.j64' ||
+    ext === '.rom' ||
+    ext === '.lyx' ||
+    ext === '.32x' ||
+    ext === '.sgx';
   if (
     normalizedCategory === 'add-ons' &&
     (isNonOpticalPlatform || isCartridgeExtension)
@@ -793,13 +823,23 @@ export function isIgnoredFormatRelease(
     return true;
   }
 
-  // Conservative multi-word non-parenthetical demos, magazine coverdiscs, and cheat utilities
-  // Safe regex boundary: matches non-game magazine coverdiscs, kiosk demos, and optical cheat/boot discs.
+  // Conservative multi-word non-parenthetical demos and magazine coverdiscs
+  // Safe regex boundary: matches non-game magazine coverdiscs, kiosk demos, and preview/trial promo discs.
   const nonParenNoiseRegex =
-    /\b(?:interactive\s+multi-?game\s+demo\s+disc|interactive\s+cd\s+sampler|playstation\s+underground|jampack|kiosk\s+demo|demo\s+disc|trial\s+disc|preview\s+disc|preview\s+trailer|official\s+(?:u\.?s\.?\s+)?playstation\s+magazine|playstation\s+official\s+magazine|official\s+xbox\s+magazine|famitsu\s+wave|dengeki\s+playstation|dreamcast\s+magazine|action\s+replay|gameshark|codebreaker|swap\s+magic|xploder|memory\s+card\s+manager)\b/i;
+    /\b(?:interactive\s+multi-?game\s+demo\s+disc|interactive\s+cd\s+sampler|playstation\s+underground|jampack|kiosk\s+demo|demo\s+disc|trial\s+disc|preview\s+disc|preview\s+trailer|official\s+(?:u\.?s\.?\s+)?playstation\s+magazine|playstation\s+official\s+magazine|official\s+xbox\s+magazine|famitsu\s+wave|dengeki\s+playstation|dreamcast\s+magazine)\b/i;
+  // Optical cheat/boot utility discs belong strictly to optical platforms (so Atari 2600 "Codebreaker" is preserved).
+  // Safe regex boundary: matches closed optical cheat/boot utility disc names only on optical Redump disc platforms.
+  const opticalCheatBootRegex =
+    /\b(?:action\s+replay|gameshark|codebreaker|swap\s+magic|xploder|memory\s+card\s+manager)\b/i;
+  const isOpticalTarget =
+    (platformId === undefined || REDUMP_OPTICAL_PLATFORM_IDS.has(platformId)) &&
+    !isCartridgeExtension;
   if (
     nonParenNoiseRegex.test(relLower) ||
     nonParenNoiseRegex.test(romLower) ||
+    (isOpticalTarget &&
+      (opticalCheatBootRegex.test(relLower) ||
+        opticalCheatBootRegex.test(romLower))) ||
     // Safe regex boundary: rejects bonus video promo discs prefixed with `Exclusive Movie:` / `Exclusive Movie -`.
     /^(?:exclusive\s+movie)\s*[-:]/i.test(relLower.trim()) ||
     // Safe regex boundary: rejects non-game promotional pack-in `Gift Fossil`.

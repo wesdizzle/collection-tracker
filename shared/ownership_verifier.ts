@@ -262,6 +262,13 @@ export const GAME_EXTENSIONS = new Set([
   '.nsp',
   '.wua',
   '.xiso.iso',
+  '.32x',
+  '.dsi',
+  '.lyx',
+  '.ndd',
+  '.rom',
+  '.sgx',
+  '.st',
 ]);
 
 // Safe regex boundary: matches standard console serial/title-id formats (`SLUS-20001`, `PCSE00120`, `CUSA-11970`).
