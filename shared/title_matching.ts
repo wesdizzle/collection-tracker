@@ -7,12 +7,12 @@
  */
 
 /**
- * Normalizes Unicode curly quotes/apostrophes, dashes, and trademark symbols
- * cleanly at ingress while preserving display multiplication symbols (`Hunter×Hunter`).
+ * Normalizes Unicode curly quotes/apostrophes, dashes, Unicode Roman numerals (`Ⅰ–ⅿ` via NFKC),
+ * and trademark symbols cleanly at ingress while preserving display multiplication symbols (`Hunter×Hunter`).
  */
 export function normalizeTypography(raw: string): string {
   if (!raw) return '';
-  // Safe regex boundary: strips trademark/copyright glyphs before NFKC normalization and normalizes quotes, dashes, and whitespace.
+  // Safe regex boundary: strips trademark/copyright glyphs before NFKC normalization (including Unicode Roman numerals Ⅰ–ⅿ) and normalizes quotes, dashes, and whitespace.
   return raw
     .replace(/[™®©℠]/g, '')
     .normalize('NFKC')

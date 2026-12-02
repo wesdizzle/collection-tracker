@@ -23707,6 +23707,11 @@ export async function recomputeCatalogCoverageStats(
          FROM games g
          WHERE (g.igdb_id IS NULL OR g.igdb_id <= 0)
            AND TRIM(COALESCE(g.retail_store, '')) != ''
+           AND NOT (
+             g.metadata_json LIKE '%constituent_games%'
+             AND json_valid(g.metadata_json)
+             AND COALESCE(json_array_length(json_extract(g.metadata_json, '$.constituent_games')), 0) >= 2
+           )
            AND NOT EXISTS (
              SELECT 1 FROM game_releases gr
              WHERE gr.game_id = g.stable_id

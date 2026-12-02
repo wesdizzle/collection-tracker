@@ -12,6 +12,7 @@ import {
   StorefrontProductKind,
   stripAmbiguousChoiceEdition,
 } from './storefront_classifier.js';
+import { normalizeTitleForMatching } from './title_matching.js';
 
 interface GoldenCorpusCase {
   label: string;
@@ -1932,6 +1933,14 @@ describe('storefront_classifier', () => {
           'Atelier Yumia &amp; Dragon&#8217;s Dogma &#8211; 2&times; Edition',
         ),
       ).toBe("Atelier Yumia & Dragon's Dogma - 2× Edition");
+      expect(
+        normalizeTitleForMatching("Koumajou Remilia Ⅱ: Stranger's Requiem"),
+      ).toBe(
+        normalizeTitleForMatching("Koumajou Remilia II: Stranger's Requiem"),
+      );
+      expect(normalizeTitleForMatching('Ys Ⅷ: Lacrimosa of DANA')).toBe(
+        normalizeTitleForMatching('Ys VIII: Lacrimosa of DANA'),
+      );
     });
   });
 });

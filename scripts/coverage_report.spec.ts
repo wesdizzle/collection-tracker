@@ -221,16 +221,19 @@ describe('coverage_report', () => {
         VALUES
           (401, 26, 'Old Unlinked Retail', 'oldunlinkedretail', 'USA', NULL, 'retail_catalog', datetime('now', '-30 days')),
           (402, 26, 'Recent Unlinked LGN', 'recentunlinkedlgn', 'USA', NULL, 'lgn', datetime('now', '-2 days')),
-          (403, 35, 'Linked Retail Release', 'linkedretailrelease', 'USA', NULL, 'retail_catalog', datetime('now', '-30 days'));
+          (403, 35, 'Linked Retail Release', 'linkedretailrelease', 'USA', NULL, 'retail_catalog', datetime('now', '-30 days')),
+          (404, 35, 'Combo Retail Pack', 'comboretailpack', 'USA', 'Clear River Games', 'retail_catalog', datetime('now', '-2 days'));
 
-        INSERT INTO games (stable_id, id, title, platform_id, igdb_id, retail_store)
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id, retail_store, metadata_json)
         VALUES
-          (501, '501', 'Sole Storefront Unlinked IGDB', 35, NULL, 'VGP'),
-          (502, '502', 'Matched IGDB Retail Game', 35, 999001, 'PNP Games');
+          (501, '501', 'Sole Storefront Unlinked IGDB', 35, NULL, 'VGP', NULL),
+          (502, '502', 'Matched IGDB Retail Game', 35, 999001, 'PNP Games', NULL),
+          (503, '503', 'Combo Pack Missing Direct IGDB', 35, NULL, 'Clear River Games', '{"constituent_games":[{"igdb_id":101},{"igdb_id":102}]}');
 
         INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source)
         VALUES
-          ('501-1', 501, 'USA', 403, 'retail_catalog');
+          ('501-1', 501, 'USA', 403, 'retail_catalog'),
+          ('503-1', 503, 'USA', 404, 'retail_catalog');
       `);
 
       const report = generateCoverageReport(db);
@@ -246,7 +249,7 @@ describe('coverage_report', () => {
         },
         {
           source: 'retail_catalog',
-          total: 2,
+          total: 3,
           unlinkedTotal: 1,
           unlinkedOlderThan14d: 1,
         },

@@ -13040,10 +13040,9 @@ describe('Worker API Logic', () => {
       expect(resolved).toHaveLength(2);
       expect(resolved.map((r) => r.igdb_id)).toEqual([94873, 103018]);
 
-      db.prepare(`UPDATE games SET metadata_json = ? WHERE stable_id = ?`).run(
-        JSON.stringify({ constituent_games: resolved }),
-        comboId,
-      );
+      db.prepare(
+        `UPDATE games SET metadata_json = ?, retail_store = 'Clear River Games' WHERE stable_id = ?`,
+      ).run(JSON.stringify({ constituent_games: resolved }), comboId);
 
       // Add a PSVR curated exemption, a GBA USA unlinked game, and storefront telemetry fixtures
       db.prepare(
