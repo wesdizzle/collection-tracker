@@ -62,6 +62,7 @@ export interface ReconcileResult {
     serialCode?: string | null;
     canonicalTitle?: string | null;
     publisher?: string | null;
+    notes?: string | null;
   }>;
 }
 
@@ -388,6 +389,7 @@ export interface CorruptedRomAuditItem {
   newSerialCode?: string | null;
   newCanonicalTitle?: string | null;
   newPublisher?: string | null;
+  newNotes?: string | null;
 }
 
 export interface CorruptedRomAuditOptions {
@@ -495,10 +497,12 @@ export function auditAndRepairCorruptedRoms(
   const hasGameBundle = gamesCols.has('bundle_parent_id');
   const hasGrAlso = grCols.has('also_released_as');
   const hasGrDenormalized = grCols.has('verified_source');
+  const hasGrNotes = grCols.has('notes');
   const hasCrAlso = crCols.has('also_released_as');
   const hasCrSource = crCols.has('source');
   const hasCrSerial = crCols.has('serial_code');
   const hasCrPublisher = crCols.has('publisher');
+  const hasCrNotes = crCols.has('notes');
 
   const platformFilter =
     options.platformId !== undefined
@@ -781,7 +785,8 @@ export function auditAndRepairCorruptedRoms(
             ${hasCrAlso ? 'also_released_as' : 'NULL AS also_released_as'},
             ${hasCrSource ? 'source' : "'dat' AS source"},
             ${hasCrSerial ? 'serial_code' : 'NULL AS serial_code'},
-            ${hasCrPublisher ? 'publisher' : 'NULL AS publisher'}
+            ${hasCrPublisher ? 'publisher' : 'NULL AS publisher'},
+            ${hasCrNotes ? 'notes' : 'NULL AS notes'}
      FROM canonical_releases
      WHERE platform_id = ?
        AND normalized_title IN (?, ?)
@@ -822,6 +827,7 @@ export function auditAndRepairCorruptedRoms(
       source: string | null;
       serial_code: string | null;
       publisher: string | null;
+      notes: string | null;
     }>;
 
     const usedCanonIds = usedCanonicalIdsByGame.get(row.game_id);
@@ -898,10 +904,14 @@ export function auditAndRepairCorruptedRoms(
         newSerialCode: best.serial_code ?? null,
         newCanonicalTitle: best.raw_title,
         newPublisher: best.publisher ?? null,
+        newNotes: best.notes ?? null,
       });
       if (hasGrDenormalized) {
+        const notesSetSql = hasGrNotes
+          ? `, notes = ${escapeSqlValue(best.notes ?? null)}`
+          : '';
         sqlStatements.push(
-          `UPDATE game_releases SET canonical_release_id = ${best.id}, rom_name = ${escapeSqlValue(best.rom_name)}, rom_crc = ${escapeSqlValue(best.rom_crc)}, verified_source = ${escapeSqlValue(best.source || 'dat')}, serial_code = ${escapeSqlValue(best.serial_code ?? null)}, canonical_title = ${escapeSqlValue(best.raw_title)}, publisher = ${escapeSqlValue(best.publisher ?? null)} WHERE id = ${escapeSqlValue(row.release_id)};`,
+          `UPDATE game_releases SET canonical_release_id = ${best.id}, rom_name = ${escapeSqlValue(best.rom_name)}, rom_crc = ${escapeSqlValue(best.rom_crc)}, verified_source = ${escapeSqlValue(best.source || 'dat')}, serial_code = ${escapeSqlValue(best.serial_code ?? null)}, canonical_title = ${escapeSqlValue(best.raw_title)}, publisher = ${escapeSqlValue(best.publisher ?? null)}${notesSetSql} WHERE id = ${escapeSqlValue(row.release_id)};`,
         );
       } else {
         sqlStatements.push(
@@ -929,10 +939,12 @@ export function auditAndRepairCorruptedRoms(
         newSerialCode: null,
         newCanonicalTitle: null,
         newPublisher: null,
+        newNotes: null,
       });
       if (hasGrDenormalized) {
+        const notesClearSql = hasGrNotes ? ', notes = NULL' : '';
         sqlStatements.push(
-          `UPDATE game_releases SET canonical_release_id = NULL, rom_name = NULL, rom_crc = NULL, verified_source = NULL, serial_code = NULL, canonical_title = NULL, publisher = NULL WHERE id = ${escapeSqlValue(row.release_id)};`,
+          `UPDATE game_releases SET canonical_release_id = NULL, rom_name = NULL, rom_crc = NULL, verified_source = NULL, serial_code = NULL, canonical_title = NULL, publisher = NULL${notesClearSql} WHERE id = ${escapeSqlValue(row.release_id)};`,
         );
       } else {
         sqlStatements.push(
@@ -951,14 +963,18 @@ export function auditAndRepairCorruptedRoms(
   if (!isDryRun && flagged.length > 0) {
     const repairStmt = hasGrDenormalized
       ? db.prepare(
-          'UPDATE game_releases SET canonical_release_id = ?, rom_name = ?, rom_crc = ?, verified_source = ?, serial_code = ?, canonical_title = ?, publisher = ? WHERE id = ?',
+          hasGrNotes
+            ? 'UPDATE game_releases SET canonical_release_id = ?, rom_name = ?, rom_crc = ?, verified_source = ?, serial_code = ?, canonical_title = ?, publisher = ?, notes = ? WHERE id = ?'
+            : 'UPDATE game_releases SET canonical_release_id = ?, rom_name = ?, rom_crc = ?, verified_source = ?, serial_code = ?, canonical_title = ?, publisher = ? WHERE id = ?',
         )
       : db.prepare(
           'UPDATE game_releases SET canonical_release_id = ?, rom_name = ?, rom_crc = ? WHERE id = ?',
         );
     const clearStmt = hasGrDenormalized
       ? db.prepare(
-          'UPDATE game_releases SET canonical_release_id = NULL, rom_name = NULL, rom_crc = NULL, verified_source = NULL, serial_code = NULL, canonical_title = NULL, publisher = NULL WHERE id = ?',
+          hasGrNotes
+            ? 'UPDATE game_releases SET canonical_release_id = NULL, rom_name = NULL, rom_crc = NULL, verified_source = NULL, serial_code = NULL, canonical_title = NULL, publisher = NULL, notes = NULL WHERE id = ?'
+            : 'UPDATE game_releases SET canonical_release_id = NULL, rom_name = NULL, rom_crc = NULL, verified_source = NULL, serial_code = NULL, canonical_title = NULL, publisher = NULL WHERE id = ?',
         )
       : db.prepare(
           'UPDATE game_releases SET canonical_release_id = NULL, rom_name = NULL, rom_crc = NULL WHERE id = ?',
@@ -967,16 +983,30 @@ export function auditAndRepairCorruptedRoms(
       for (const item of flagged) {
         if (item.action === 'repaired') {
           if (hasGrDenormalized) {
-            repairStmt.run(
-              item.newCanonicalReleaseId,
-              item.newRomName,
-              item.newRomCrc,
-              item.newVerifiedSource ?? 'dat',
-              item.newSerialCode ?? null,
-              item.newCanonicalTitle ?? null,
-              item.newPublisher ?? null,
-              item.releaseId,
-            );
+            if (hasGrNotes) {
+              repairStmt.run(
+                item.newCanonicalReleaseId,
+                item.newRomName,
+                item.newRomCrc,
+                item.newVerifiedSource ?? 'dat',
+                item.newSerialCode ?? null,
+                item.newCanonicalTitle ?? null,
+                item.newPublisher ?? null,
+                item.newNotes ?? null,
+                item.releaseId,
+              );
+            } else {
+              repairStmt.run(
+                item.newCanonicalReleaseId,
+                item.newRomName,
+                item.newRomCrc,
+                item.newVerifiedSource ?? 'dat',
+                item.newSerialCode ?? null,
+                item.newCanonicalTitle ?? null,
+                item.newPublisher ?? null,
+                item.releaseId,
+              );
+            }
           } else {
             repairStmt.run(
               item.newCanonicalReleaseId,
@@ -1159,6 +1189,7 @@ export function reconcileGameReleasesWithCanonical(
     const hasGrDenormPre = grTableInfoPre.some(
       (c) => c.name === 'verified_source',
     );
+    const hasGrNotesPre = grTableInfoPre.some((c) => c.name === 'notes');
     const crTableInfoPre = db.pragma(
       'table_info(canonical_releases)',
     ) as Array<{
@@ -1172,6 +1203,7 @@ export function reconcileGameReleasesWithCanonical(
     const hasCrPublisherPre = crTableInfoPre.some(
       (c) => c.name === 'publisher',
     );
+    const hasCrNotesPre = crTableInfoPre.some((c) => c.name === 'notes');
     const selectCrAlsoPre = hasCrAlsoPre
       ? 'also_released_as'
       : 'NULL as also_released_as';
@@ -1182,6 +1214,7 @@ export function reconcileGameReleasesWithCanonical(
     const selectCrPublisherPre = hasCrPublisherPre
       ? 'publisher'
       : 'NULL as publisher';
+    const selectCrNotesPre = hasCrNotesPre ? 'notes' : 'NULL as notes';
 
     const gamesColsPre = new Set(
       (db.pragma('table_info(games)') as Array<{ name: string }>).map(
@@ -1220,10 +1253,10 @@ export function reconcileGameReleasesWithCanonical(
 
     if (unlinkedWithRom.length > 0) {
       const findByRomStmt = db.prepare(
-        `SELECT id, platform_id, raw_title, region, rom_name, rom_crc, variants, ${selectCrAlsoPre}, ${selectCrSourcePre}, ${selectCrSerialPre}, ${selectCrPublisherPre} FROM canonical_releases WHERE platform_id IN (?, ?) AND rom_name = ? LIMIT 1`,
+        `SELECT id, platform_id, raw_title, region, rom_name, rom_crc, variants, ${selectCrAlsoPre}, ${selectCrSourcePre}, ${selectCrSerialPre}, ${selectCrPublisherPre}, ${selectCrNotesPre} FROM canonical_releases WHERE platform_id IN (?, ?) AND rom_name = ? LIMIT 1`,
       );
       const findByCrcStmt = db.prepare(
-        `SELECT id, platform_id, raw_title, region, rom_name, rom_crc, variants, ${selectCrAlsoPre}, ${selectCrSourcePre}, ${selectCrSerialPre}, ${selectCrPublisherPre} FROM canonical_releases WHERE platform_id IN (?, ?) AND LOWER(rom_crc) = LOWER(?) LIMIT 1`,
+        `SELECT id, platform_id, raw_title, region, rom_name, rom_crc, variants, ${selectCrAlsoPre}, ${selectCrSourcePre}, ${selectCrSerialPre}, ${selectCrPublisherPre}, ${selectCrNotesPre} FROM canonical_releases WHERE platform_id IN (?, ?) AND LOWER(rom_crc) = LOWER(?) LIMIT 1`,
       );
       const isCanonicalUsedOnGameStmt = db.prepare(
         `SELECT 1 FROM game_releases WHERE game_id = ? AND canonical_release_id = ? AND id != ? LIMIT 1`,
@@ -1252,6 +1285,7 @@ export function reconcileGameReleasesWithCanonical(
               source: string | null;
               serial_code: string | null;
               publisher: string | null;
+              notes: string | null;
             }
           | undefined;
 
@@ -1317,28 +1351,55 @@ export function reconcileGameReleasesWithCanonical(
           const matchSource = match.source || 'dat';
           if (!isDryRun) {
             if (hasGrDenormPre && hasGrAlsoPre) {
-              db.prepare(
-                `UPDATE game_releases
-                 SET canonical_release_id = ?, rom_name = ?, rom_crc = ?,
-                     variants = COALESCE(variants, ?),
-                     also_released_as = COALESCE(also_released_as, ?),
-                     verified_source = ?,
-                     serial_code = ?,
-                     canonical_title = ?,
-                     publisher = ?
-                 WHERE id = ?`,
-              ).run(
-                match.id,
-                match.rom_name,
-                match.rom_crc,
-                match.variants,
-                match.also_released_as,
-                matchSource,
-                match.serial_code,
-                match.raw_title,
-                match.publisher,
-                gr.id,
-              );
+              if (hasGrNotesPre) {
+                db.prepare(
+                  `UPDATE game_releases
+                   SET canonical_release_id = ?, rom_name = ?, rom_crc = ?,
+                       variants = COALESCE(variants, ?),
+                       also_released_as = COALESCE(also_released_as, ?),
+                       verified_source = ?,
+                       serial_code = ?,
+                       canonical_title = ?,
+                       publisher = ?,
+                       notes = ?
+                   WHERE id = ?`,
+                ).run(
+                  match.id,
+                  match.rom_name,
+                  match.rom_crc,
+                  match.variants,
+                  match.also_released_as,
+                  matchSource,
+                  match.serial_code,
+                  match.raw_title,
+                  match.publisher,
+                  match.notes,
+                  gr.id,
+                );
+              } else {
+                db.prepare(
+                  `UPDATE game_releases
+                   SET canonical_release_id = ?, rom_name = ?, rom_crc = ?,
+                       variants = COALESCE(variants, ?),
+                       also_released_as = COALESCE(also_released_as, ?),
+                       verified_source = ?,
+                       serial_code = ?,
+                       canonical_title = ?,
+                       publisher = ?
+                   WHERE id = ?`,
+                ).run(
+                  match.id,
+                  match.rom_name,
+                  match.rom_crc,
+                  match.variants,
+                  match.also_released_as,
+                  matchSource,
+                  match.serial_code,
+                  match.raw_title,
+                  match.publisher,
+                  gr.id,
+                );
+              }
             } else if (hasGrAlsoPre) {
               db.prepare(
                 `UPDATE game_releases
@@ -1371,8 +1432,11 @@ export function reconcileGameReleasesWithCanonical(
           }
           const relinkWhereSql = `WHERE id = ${escapeSqlGlobal(gr.id)} AND canonical_release_id IS NULL AND NOT EXISTS (SELECT 1 FROM game_releases gr2 WHERE gr2.game_id = game_releases.game_id AND (gr2.canonical_release_id = (SELECT id FROM canonical_releases WHERE rom_name = ${escapeSqlGlobal(match.rom_name)} AND platform_id = ${match.platform_id} LIMIT 1)${match.rom_crc ? ` OR UPPER(gr2.rom_crc) = UPPER(${escapeSqlGlobal(match.rom_crc)})` : ''}) AND gr2.id != game_releases.id)`;
           if (hasGrDenormPre) {
+            const notesRelinkSql = hasGrNotesPre
+              ? `, notes = ${escapeSqlGlobal(match.notes)}`
+              : '';
             relinkSqlStatements.push(
-              `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE rom_name = ${escapeSqlGlobal(match.rom_name)} AND platform_id = ${match.platform_id} LIMIT 1), rom_name = ${escapeSqlGlobal(match.rom_name)}, rom_crc = ${escapeSqlGlobal(match.rom_crc)}, variants = COALESCE(variants, ${escapeSqlGlobal(match.variants)}), also_released_as = COALESCE(also_released_as, ${escapeSqlGlobal(match.also_released_as)}), verified_source = ${escapeSqlGlobal(matchSource)}, serial_code = ${escapeSqlGlobal(match.serial_code)}, canonical_title = ${escapeSqlGlobal(match.raw_title)}, publisher = ${escapeSqlGlobal(match.publisher)} ${relinkWhereSql};`,
+              `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE rom_name = ${escapeSqlGlobal(match.rom_name)} AND platform_id = ${match.platform_id} LIMIT 1), rom_name = ${escapeSqlGlobal(match.rom_name)}, rom_crc = ${escapeSqlGlobal(match.rom_crc)}, variants = COALESCE(variants, ${escapeSqlGlobal(match.variants)}), also_released_as = COALESCE(also_released_as, ${escapeSqlGlobal(match.also_released_as)}), verified_source = ${escapeSqlGlobal(matchSource)}, serial_code = ${escapeSqlGlobal(match.serial_code)}, canonical_title = ${escapeSqlGlobal(match.raw_title)}, publisher = ${escapeSqlGlobal(match.publisher)}${notesRelinkSql} ${relinkWhereSql};`,
             );
           } else {
             relinkSqlStatements.push(
@@ -1385,6 +1449,9 @@ export function reconcileGameReleasesWithCanonical(
 
     if (!isDryRun && hasGrAlsoPre && hasCrAlsoPre) {
       if (hasGrDenormPre) {
+        const notesSubquerySetSql = hasGrNotesPre
+          ? `,\n               notes = (SELECT ${hasCrNotesPre ? 'notes' : 'NULL'} FROM canonical_releases WHERE id = game_releases.canonical_release_id)`
+          : '';
         db.prepare(
           `UPDATE game_releases
            SET also_released_as = (SELECT also_released_as FROM canonical_releases WHERE id = game_releases.canonical_release_id),
@@ -1392,7 +1459,7 @@ export function reconcileGameReleasesWithCanonical(
                verified_source = (SELECT ${hasCrSourcePre ? 'source' : "'dat'"} FROM canonical_releases WHERE id = game_releases.canonical_release_id),
                serial_code = (SELECT ${hasCrSerialPre ? 'serial_code' : 'NULL'} FROM canonical_releases WHERE id = game_releases.canonical_release_id),
                canonical_title = (SELECT raw_title FROM canonical_releases WHERE id = game_releases.canonical_release_id),
-               publisher = (SELECT ${hasCrPublisherPre ? 'publisher' : 'NULL'} FROM canonical_releases WHERE id = game_releases.canonical_release_id)
+               publisher = (SELECT ${hasCrPublisherPre ? 'publisher' : 'NULL'} FROM canonical_releases WHERE id = game_releases.canonical_release_id)${notesSubquerySetSql}
            WHERE canonical_release_id IS NOT NULL`,
         ).run();
       } else {
@@ -1552,6 +1619,7 @@ export function reconcileGameReleasesWithCanonical(
   const hasGrDenormMain = grTableInfoMain.some(
     (c) => c.name === 'verified_source',
   );
+  const hasGrNotesMain = grTableInfoMain.some((c) => c.name === 'notes');
   const crTableInfo = db.pragma('table_info(canonical_releases)') as Array<{
     name: string;
   }>;
@@ -1562,6 +1630,7 @@ export function reconcileGameReleasesWithCanonical(
   const hasCrMainSource = crTableInfo.some((c) => c.name === 'source');
   const hasCrMainSerial = crTableInfo.some((c) => c.name === 'serial_code');
   const hasCrMainPublisher = crTableInfo.some((c) => c.name === 'publisher');
+  const hasCrMainNotes = crTableInfo.some((c) => c.name === 'notes');
   const selectAlso = hasCrAlso
     ? 'also_released_as'
     : 'NULL as also_released_as';
@@ -1575,9 +1644,10 @@ export function reconcileGameReleasesWithCanonical(
   const selectMainPublisher = hasCrMainPublisher
     ? 'publisher'
     : 'NULL as publisher';
+  const selectMainNotes = hasCrMainNotes ? 'notes' : 'NULL as notes';
 
   const datQuery = `
-    SELECT id, platform_id, raw_title, normalized_title, region, variants, ${selectAlso}, ${selectPackin}, ${selectMainSource}, ${selectMainSerial}, ${selectMainPublisher}, rom_name, rom_crc
+    SELECT id, platform_id, raw_title, normalized_title, region, variants, ${selectAlso}, ${selectPackin}, ${selectMainSource}, ${selectMainSerial}, ${selectMainPublisher}, ${selectMainNotes}, rom_name, rom_crc
     FROM canonical_releases
     WHERE source = 'dat' AND rom_name IS NOT NULL
     ${datPlatformFilter}
@@ -1595,6 +1665,7 @@ export function reconcileGameReleasesWithCanonical(
     source: string | null;
     serial_code: string | null;
     publisher: string | null;
+    notes: string | null;
     rom_name: string;
     rom_crc: string | null;
   }>;
@@ -1888,6 +1959,7 @@ export function reconcileGameReleasesWithCanonical(
       serialCode: best.serial_code ?? null,
       canonicalTitle: best.raw_title,
       publisher: best.publisher ?? null,
+      notes: best.notes ?? null,
     });
 
     updatesByPlatform[rel.platform_id] =
@@ -1896,7 +1968,7 @@ export function reconcileGameReleasesWithCanonical(
     const escapeSql = escapeSqlValue;
     const bestSource = best.source || 'dat';
     const bestDenormSetSql = hasGrDenormMain
-      ? `, verified_source = ${escapeSql(bestSource)}, serial_code = ${escapeSql(best.serial_code ?? null)}, canonical_title = ${escapeSql(best.raw_title)}, publisher = ${escapeSql(best.publisher ?? null)}`
+      ? `, verified_source = ${escapeSql(bestSource)}, serial_code = ${escapeSql(best.serial_code ?? null)}, canonical_title = ${escapeSql(best.raw_title)}, publisher = ${escapeSql(best.publisher ?? null)}${hasGrNotesMain ? `, notes = ${escapeSql(best.notes ?? null)}` : ''}`
       : '';
 
     if (newId !== rel.id) {
@@ -1914,8 +1986,12 @@ export function reconcileGameReleasesWithCanonical(
       }
       if (hasUserRef) {
         if (hasGrDenormMain) {
+          const notesColSql = hasGrNotesMain ? ', notes' : '';
+          const notesValSql = hasGrNotesMain
+            ? `, ${escapeSql(best.notes ?? null)}`
+            : '';
           sqlStatements.push(
-            `INSERT OR IGNORE INTO game_releases (id, game_id, region, variants, rom_name, rom_crc, release_date, canonical_release_id, barcode, also_released_as, image_url, verified_source, serial_code, canonical_title, publisher) SELECT ${escapeSql(newId)}, game_id, region, COALESCE(variants, ${escapeSql(best.variants)}), ${escapeSql(best.rom_name)}, ${escapeSql(best.rom_crc)}, release_date, ${best.id}, barcode, COALESCE(also_released_as, ${escapeSql(best.also_released_as)}), image_url, ${escapeSql(bestSource)}, ${escapeSql(best.serial_code ?? null)}, ${escapeSql(best.raw_title)}, ${escapeSql(best.publisher ?? null)} FROM game_releases WHERE id = ${escapeSql(rel.id)};`,
+            `INSERT OR IGNORE INTO game_releases (id, game_id, region, variants, rom_name, rom_crc, release_date, canonical_release_id, barcode, also_released_as, image_url, verified_source, serial_code, canonical_title, publisher${notesColSql}) SELECT ${escapeSql(newId)}, game_id, region, COALESCE(variants, ${escapeSql(best.variants)}), ${escapeSql(best.rom_name)}, ${escapeSql(best.rom_crc)}, release_date, ${best.id}, barcode, COALESCE(also_released_as, ${escapeSql(best.also_released_as)}), image_url, ${escapeSql(bestSource)}, ${escapeSql(best.serial_code ?? null)}, ${escapeSql(best.raw_title)}, ${escapeSql(best.publisher ?? null)}${notesValSql} FROM game_releases WHERE id = ${escapeSql(rel.id)};`,
           );
         } else {
           sqlStatements.push(
@@ -1962,26 +2038,50 @@ export function reconcileGameReleasesWithCanonical(
         const siblingId = allocateSeqReleaseId(rel.game_id);
         const sibSource = sibling.source || 'dat';
         if (hasGrDenormMain) {
+          const notesColSql = hasGrNotesMain ? ', notes' : '';
+          const notesValSql = hasGrNotesMain
+            ? `, ${escapeSql(sibling.notes ?? null)}`
+            : '';
           sqlStatements.push(
-            `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher) VALUES (${escapeSql(siblingId)}, ${rel.game_id}, ${sibling.id}, ${escapeSql(sibling.region || rel.region)}, ${escapeSql(sibling.variants || rel.variants)}, ${escapeSql(sibling.also_released_as)}, ${escapeSql(sibling.rom_name)}, ${escapeSql(sibling.rom_crc)}, ${escapeSql(sibSource)}, ${escapeSql(sibling.serial_code ?? null)}, ${escapeSql(sibling.raw_title)}, ${escapeSql(sibling.publisher ?? null)});`,
+            `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher${notesColSql}) VALUES (${escapeSql(siblingId)}, ${rel.game_id}, ${sibling.id}, ${escapeSql(sibling.region || rel.region)}, ${escapeSql(sibling.variants || rel.variants)}, ${escapeSql(sibling.also_released_as)}, ${escapeSql(sibling.rom_name)}, ${escapeSql(sibling.rom_crc)}, ${escapeSql(sibSource)}, ${escapeSql(sibling.serial_code ?? null)}, ${escapeSql(sibling.raw_title)}, ${escapeSql(sibling.publisher ?? null)}${notesValSql});`,
           );
           if (!isDryRun) {
-            db.prepare(
-              `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            ).run(
-              siblingId,
-              rel.game_id,
-              sibling.id,
-              sibling.region || rel.region,
-              sibling.variants || rel.variants,
-              sibling.also_released_as,
-              sibling.rom_name,
-              sibling.rom_crc,
-              sibSource,
-              sibling.serial_code ?? null,
-              sibling.raw_title,
-              sibling.publisher ?? null,
-            );
+            if (hasGrNotesMain) {
+              db.prepare(
+                `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ).run(
+                siblingId,
+                rel.game_id,
+                sibling.id,
+                sibling.region || rel.region,
+                sibling.variants || rel.variants,
+                sibling.also_released_as,
+                sibling.rom_name,
+                sibling.rom_crc,
+                sibSource,
+                sibling.serial_code ?? null,
+                sibling.raw_title,
+                sibling.publisher ?? null,
+                sibling.notes ?? null,
+              );
+            } else {
+              db.prepare(
+                `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ).run(
+                siblingId,
+                rel.game_id,
+                sibling.id,
+                sibling.region || rel.region,
+                sibling.variants || rel.variants,
+                sibling.also_released_as,
+                sibling.rom_name,
+                sibling.rom_crc,
+                sibSource,
+                sibling.serial_code ?? null,
+                sibling.raw_title,
+                sibling.publisher ?? null,
+              );
+            }
           }
         } else {
           sqlStatements.push(
@@ -2020,26 +2120,50 @@ export function reconcileGameReleasesWithCanonical(
       const packInId = allocateSeqReleaseId(rel.game_id);
       const packSource = packIn.source || 'dat';
       if (hasGrDenormMain) {
+        const notesColSql = hasGrNotesMain ? ', notes' : '';
+        const notesValSql = hasGrNotesMain
+          ? `, ${escapeSql(packIn.notes ?? null)}`
+          : '';
         sqlStatements.push(
-          `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher) VALUES (${escapeSql(packInId)}, ${rel.game_id}, ${packIn.id}, ${escapeSql(packIn.region || rel.region)}, ${escapeSql(packIn.variants || 'Demo')}, ${escapeSql(packIn.also_released_as)}, ${escapeSql(packIn.rom_name)}, ${escapeSql(packIn.rom_crc)}, ${escapeSql(packSource)}, ${escapeSql(packIn.serial_code ?? null)}, ${escapeSql(packIn.raw_title)}, ${escapeSql(packIn.publisher ?? null)});`,
+          `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher${notesColSql}) VALUES (${escapeSql(packInId)}, ${rel.game_id}, ${packIn.id}, ${escapeSql(packIn.region || rel.region)}, ${escapeSql(packIn.variants || 'Demo')}, ${escapeSql(packIn.also_released_as)}, ${escapeSql(packIn.rom_name)}, ${escapeSql(packIn.rom_crc)}, ${escapeSql(packSource)}, ${escapeSql(packIn.serial_code ?? null)}, ${escapeSql(packIn.raw_title)}, ${escapeSql(packIn.publisher ?? null)}${notesValSql});`,
         );
         if (!isDryRun) {
-          db.prepare(
-            `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          ).run(
-            packInId,
-            rel.game_id,
-            packIn.id,
-            packIn.region || rel.region,
-            packIn.variants || 'Demo',
-            packIn.also_released_as,
-            packIn.rom_name,
-            packIn.rom_crc,
-            packSource,
-            packIn.serial_code ?? null,
-            packIn.raw_title,
-            packIn.publisher ?? null,
-          );
+          if (hasGrNotesMain) {
+            db.prepare(
+              `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ).run(
+              packInId,
+              rel.game_id,
+              packIn.id,
+              packIn.region || rel.region,
+              packIn.variants || 'Demo',
+              packIn.also_released_as,
+              packIn.rom_name,
+              packIn.rom_crc,
+              packSource,
+              packIn.serial_code ?? null,
+              packIn.raw_title,
+              packIn.publisher ?? null,
+              packIn.notes ?? null,
+            );
+          } else {
+            db.prepare(
+              `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ).run(
+              packInId,
+              rel.game_id,
+              packIn.id,
+              packIn.region || rel.region,
+              packIn.variants || 'Demo',
+              packIn.also_released_as,
+              packIn.rom_name,
+              packIn.rom_crc,
+              packSource,
+              packIn.serial_code ?? null,
+              packIn.raw_title,
+              packIn.publisher ?? null,
+            );
+          }
         }
       } else {
         sqlStatements.push(
@@ -2145,26 +2269,50 @@ export function reconcileGameReleasesWithCanonical(
         const newId = allocateSeqReleaseId(g.stable_id);
         const candSource = c.source || 'dat';
         if (hasGrDenormMain) {
+          const notesColSql = hasGrNotesMain ? ', notes' : '';
+          const notesValSql = hasGrNotesMain
+            ? `, ${escapeSql(c.notes ?? null)}`
+            : '';
           sqlStatements.push(
-            `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher) VALUES (${escapeSql(newId)}, ${g.stable_id}, ${c.id}, ${escapeSql(c.region)}, ${escapeSql(c.variants)}, ${escapeSql(c.also_released_as)}, ${escapeSql(c.rom_name)}, ${escapeSql(c.rom_crc)}, ${escapeSql(candSource)}, ${escapeSql(c.serial_code ?? null)}, ${escapeSql(c.raw_title)}, ${escapeSql(c.publisher ?? null)});`,
+            `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher${notesColSql}) VALUES (${escapeSql(newId)}, ${g.stable_id}, ${c.id}, ${escapeSql(c.region)}, ${escapeSql(c.variants)}, ${escapeSql(c.also_released_as)}, ${escapeSql(c.rom_name)}, ${escapeSql(c.rom_crc)}, ${escapeSql(candSource)}, ${escapeSql(c.serial_code ?? null)}, ${escapeSql(c.raw_title)}, ${escapeSql(c.publisher ?? null)}${notesValSql});`,
           );
           if (!isDryRun) {
-            db.prepare(
-              `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            ).run(
-              newId,
-              g.stable_id,
-              c.id,
-              c.region,
-              c.variants,
-              c.also_released_as,
-              c.rom_name,
-              c.rom_crc,
-              candSource,
-              c.serial_code ?? null,
-              c.raw_title,
-              c.publisher ?? null,
-            );
+            if (hasGrNotesMain) {
+              db.prepare(
+                `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ).run(
+                newId,
+                g.stable_id,
+                c.id,
+                c.region,
+                c.variants,
+                c.also_released_as,
+                c.rom_name,
+                c.rom_crc,
+                candSource,
+                c.serial_code ?? null,
+                c.raw_title,
+                c.publisher ?? null,
+                c.notes ?? null,
+              );
+            } else {
+              db.prepare(
+                `INSERT OR IGNORE INTO game_releases (id, game_id, canonical_release_id, region, variants, also_released_as, rom_name, rom_crc, verified_source, serial_code, canonical_title, publisher) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ).run(
+                newId,
+                g.stable_id,
+                c.id,
+                c.region,
+                c.variants,
+                c.also_released_as,
+                c.rom_name,
+                c.rom_crc,
+                candSource,
+                c.serial_code ?? null,
+                c.raw_title,
+                c.publisher ?? null,
+              );
+            }
           }
         } else {
           sqlStatements.push(
@@ -2209,6 +2357,7 @@ export function reconcileGameReleasesWithCanonical(
     const hasDenormalized = grTableInfo.some(
       (c) => c.name === 'verified_source',
     );
+    const hasNotes = grTableInfo.some((c) => c.name === 'notes');
 
     const updateStmt =
       hasAlsoReleasedAs && hasDenormalized
@@ -2220,7 +2369,7 @@ export function reconcileGameReleasesWithCanonical(
                 verified_source = ?,
                 serial_code = ?,
                 canonical_title = ?,
-                publisher = ?
+                publisher = ?${hasNotes ? ',\n                notes = ?' : ''}
             WHERE id = ?
           `)
         : hasAlsoReleasedAs
@@ -2254,19 +2403,36 @@ export function reconcileGameReleasesWithCanonical(
     const applyTx = db.transaction(() => {
       for (const u of updates) {
         if (hasAlsoReleasedAs && hasDenormalized) {
-          updateStmt.run(
-            u.newReleaseId || u.releaseId,
-            u.canonicalId,
-            u.romName,
-            u.romCrc,
-            u.variants || null,
-            u.alsoReleasedAs || null,
-            u.verifiedSource ?? 'dat',
-            u.serialCode ?? null,
-            u.canonicalTitle ?? null,
-            u.publisher ?? null,
-            u.releaseId,
-          );
+          if (hasNotes) {
+            updateStmt.run(
+              u.newReleaseId || u.releaseId,
+              u.canonicalId,
+              u.romName,
+              u.romCrc,
+              u.variants || null,
+              u.alsoReleasedAs || null,
+              u.verifiedSource ?? 'dat',
+              u.serialCode ?? null,
+              u.canonicalTitle ?? null,
+              u.publisher ?? null,
+              u.notes ?? null,
+              u.releaseId,
+            );
+          } else {
+            updateStmt.run(
+              u.newReleaseId || u.releaseId,
+              u.canonicalId,
+              u.romName,
+              u.romCrc,
+              u.variants || null,
+              u.alsoReleasedAs || null,
+              u.verifiedSource ?? 'dat',
+              u.serialCode ?? null,
+              u.canonicalTitle ?? null,
+              u.publisher ?? null,
+              u.releaseId,
+            );
+          }
         } else if (hasAlsoReleasedAs) {
           updateStmt.run(
             u.newReleaseId || u.releaseId,

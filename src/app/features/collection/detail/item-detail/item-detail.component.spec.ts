@@ -1627,5 +1627,55 @@ describe('ItemDetailComponent', () => {
       expect(igdbLink).toBeTruthy();
       expect(igdbLink?.textContent).toContain('IGDB ↗');
     });
+
+    it('renders Publisher separately from Switch revision notes (comments) on release metadata lines', async () => {
+      vi.spyOn(collectionService, 'getGameById').mockReturnValue(
+        of({
+          ...mockGame,
+          stable_id: 9600,
+          id: 'the-messenger-switch',
+          title: 'The Messenger',
+          platform: 'Nintendo Switch',
+          platform_id: 26,
+          releases: [
+            {
+              id: '9600-1',
+              game_id: 9600,
+              region: 'USA',
+              variants: 'Rev 002 (v2.0.3)',
+              serial_code: 'LA-H-AQ7PE-USA',
+              publisher: 'Special Reserve Games',
+              comments: 'Complete on cart',
+              has_media: 1,
+              ownership_status: 1,
+              is_source_verified: 1,
+            },
+            {
+              id: '9600-2',
+              game_id: 9600,
+              region: 'USA',
+              variants: 'Rev 000',
+              serial_code: 'LA-H-AQ7PA-USA',
+              publisher: null,
+              comments: 'Download updates to version 2.0.3',
+              has_media: 0,
+              ownership_status: 2,
+              is_source_verified: 1,
+            },
+          ],
+        }),
+      );
+
+      paramMapSubject.next(convertToParamMap({ id: '9600', type: 'game' }));
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      const compiled = fixture.nativeElement as HTMLElement;
+      const text = compiled.textContent || '';
+      expect(text).toContain('Publisher: Special Reserve Games');
+      expect(text).toContain('Complete on cart');
+      expect(text).toContain('Download updates to version 2.0.3');
+    });
   });
 });

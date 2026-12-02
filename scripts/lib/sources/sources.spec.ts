@@ -656,6 +656,12 @@ describe('Offline Canonical Source Adapters', () => {
                   currency_minor_unit: 2,
                 },
                 categories: [{ name: 'Xbox One' }],
+                attributes: [
+                  {
+                    name: 'Manufacturer',
+                    terms: [{ name: 'Xbox Game Studios' }],
+                  },
+                ],
               },
               {
                 id: 2,
@@ -806,36 +812,25 @@ describe('Offline Canonical Source Adapters', () => {
       expect(
         releases.find(
           (r) =>
-            r.publisher === 'PNP Games' &&
             r.platform_id === 49 &&
             r.raw_title === 'Halo - The Master Chief Collection',
-        )?.region,
-      ).toBe('USA');
+        ),
+      ).toMatchObject({ region: 'USA', publisher: 'Xbox Game Studios' });
       expect(releases.some((r) => r.raw_title.includes('Metroid Prime'))).toBe(
         false,
       );
 
       expect(
-        releases.find(
-          (r) =>
-            r.publisher === 'Game Over Videogames' &&
-            r.raw_title === 'Cyberpunk 2077',
-        ),
-      ).toMatchObject({ platform_id: 49, region: 'Europe' });
-      expect(
-        releases.find(
-          (r) =>
-            r.publisher === 'Game Over Videogames' &&
-            r.raw_title === 'Elden Ring',
-        )?.platform_id,
-      ).toBe(49);
-      expect(
-        releases.find(
-          (r) =>
-            r.publisher === 'Game Over Videogames' &&
-            r.raw_title === 'Bloodborne',
-        )?.platform_id,
-      ).toBe(34);
+        releases.find((r) => r.raw_title === 'Cyberpunk 2077'),
+      ).toMatchObject({ platform_id: 49, region: 'Europe', publisher: null });
+      expect(releases.find((r) => r.raw_title === 'Elden Ring')).toMatchObject({
+        platform_id: 49,
+        publisher: null,
+      });
+      expect(releases.find((r) => r.raw_title === 'Bloodborne')).toMatchObject({
+        platform_id: 34,
+        publisher: null,
+      });
       expect(releases.some((r) => r.raw_title.includes('500GB Black'))).toBe(
         false,
       );
@@ -844,16 +839,12 @@ describe('Offline Canonical Source Adapters', () => {
       );
 
       expect(
-        releases.find(
-          (r) =>
-            r.publisher === 'J&L Game' && r.raw_title.includes('Hellblade II'),
-        ),
-      ).toMatchObject({ platform_id: 50, region: 'Japan' });
-      expect(
-        releases.find(
-          (r) => r.publisher === 'J&L Game' && r.raw_title === "7'scarlet",
-        )?.platform_id,
-      ).toBe(33);
+        releases.find((r) => r.raw_title.includes('Hellblade II')),
+      ).toMatchObject({ platform_id: 50, region: 'Japan', publisher: null });
+      expect(releases.find((r) => r.raw_title === "7'scarlet")).toMatchObject({
+        platform_id: 33,
+        publisher: null,
+      });
       expect(releases.some((r) => r.raw_title.includes('Controller'))).toBe(
         false,
       );

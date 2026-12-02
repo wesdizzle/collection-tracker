@@ -821,5 +821,79 @@ describe('Boutique Physical Publisher & Pre-Order Feeds', () => {
       expect(lgnRes).toHaveLength(1);
       expect(lgnRes[0].platformId).toBe(26);
     });
+
+    it('strips ambiguous choice edition labels, stores productType/tags on Shopify items, and filters non-game WooCommerce categories', async () => {
+      const shopifyMockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          products: [
+            {
+              id: 88001,
+              title: 'Far Cry 6 - Standard or Yara Edition (PS4)',
+              handle: 'far-cry-6-ps4',
+              product_type: 'PS4 Games',
+              tags: ['PlayStation 4', 'Action'],
+              variants: [{ title: 'Default Title', price: '29.99' }],
+            },
+          ],
+        }),
+      });
+      const shopifyRes = await fetchBoutiquePreOrders(
+        shopifyMockFetch as unknown as typeof fetch,
+        [
+          {
+            store: 'Limited Run Games',
+            url: 'https://limitedrungames.com/products.json?limit=250',
+            baseUrl: 'https://limitedrungames.com',
+            type: 'shopify',
+          },
+        ],
+      );
+      expect(shopifyRes).toHaveLength(1);
+      expect(shopifyRes[0].cleanTitle).toBe('Far Cry 6');
+      expect(shopifyRes[0].edition).toBeNull();
+      expect(shopifyRes[0].productType).toBe('PS4 Games');
+      expect(shopifyRes[0].tags).toEqual(['PlayStation 4', 'Action']);
+
+      const wooMockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => [
+          {
+            id: 99001,
+            name: 'Xenoblade Chronicles 3 - Collector Bundle (Switch)',
+            permalink: 'https://store.example/99001',
+            categories: [{ name: 'SWITCH - GAMES' }],
+            tags: [{ name: 'Bundle' }],
+            prices: { price: '5999' },
+            is_in_stock: true,
+          },
+          {
+            id: 99002,
+            name: 'Sea of Stars - Standard or Deluxe Edition (Switch)',
+            permalink: 'https://store.example/99002',
+            categories: [{ name: 'SWITCH - GAMES' }],
+            tags: [{ name: 'Pre-Order' }],
+            prices: { price: '3999' },
+            is_in_stock: true,
+          },
+        ],
+      });
+      const wooRes = await fetchBoutiquePreOrders(
+        wooMockFetch as unknown as typeof fetch,
+        [
+          {
+            store: 'Super Rare Games',
+            url: 'https://store.example/wp-json/wc/store/v1/products',
+            baseUrl: 'https://store.example',
+            type: 'woocommerce',
+          },
+        ],
+      );
+      expect(wooRes).toHaveLength(1);
+      expect(wooRes[0].cleanTitle).toBe('Sea of Stars');
+      expect(wooRes[0].edition).toBeNull();
+      expect(wooRes[0].productType).toBe('SWITCH - GAMES');
+      expect(wooRes[0].tags).toEqual(['Pre-Order']);
+    });
   });
 });

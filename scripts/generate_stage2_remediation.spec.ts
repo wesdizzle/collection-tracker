@@ -65,20 +65,20 @@ describe('generateStage2Remediation', () => {
     // - Date-ambiguous retail canonicals for C1 disambiguation test
     // - Verified Metroid release for D3 tracking rule test
     db.exec(`
-      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, serial_code, publisher, source)
+      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, serial_code, publisher, notes, source)
       VALUES
-        (1191405, 26, 'The Messenger', 'messenger', 'USA', 'Rev 002 (v2.0.3)', 'LA-H-AQ7PE-USA', 'Complete on cart', 'nintendo_revised'),
-        (1191406, 26, 'The Messenger', 'messenger', 'USA', 'Rev 000', 'LA-H-AQ7PA-USA', 'Download updates to version 2.0.3 (Special Reserve Games)', 'nintendo_revised'),
-        (1208102, 26, 'Romancing Saga 3', 'romancingsaga3', 'USA', NULL, NULL, 'PNP Games', 'retail_catalog'),
-        (5001, 26, 'Persona 5 Royal', 'persona5royal', 'USA', NULL, NULL, 'Atlus', 'nscollectors'),
-        (5002, 26, 'The Old Duplicate', 'theoldduplicate', 'USA', NULL, NULL, 'Store A', 'retail_catalog'),
-        (5003, 26, 'The Old Duplicate', 'oldduplicate', 'USA', NULL, 'LA-H-OLD-USA', 'Store A', 'nscollectors'),
-        (5004, 26, 'Metroid Prime Remastered', 'metroidprimeremastered', 'USA', NULL, 'LA-H-A8WTA-USA', 'Nintendo', 'nintendo_revised'),
-        (5005, 26, 'Chrono Reprint', 'chronoreprint', 'USA', '2025 Reprint', NULL, 'Store B', 'retail_catalog'),
-        (5006, 26, 'Chrono Reprint', 'chronoreprint', 'USA', NULL, NULL, 'Store A', 'retail_catalog'),
-        (5007, 34, 'Shenmue I & II', 'shenmueiii', 'USA', NULL, 'CUSA-12279', 'Sega', 'dat'),
-        (5008, 34, 'Shenmue III', 'shenmueiii', 'USA', NULL, 'CUSA-12289', 'Deep Silver', 'dat'),
-        (5009, 27, 'Dragon Quest XI S: Echoes of an Elusive Age - Definitive Edition', 'dragonquestxisechoeselusiveagedefinitive', 'USA', 'Definitive Edition, Game-Key Card', 'LP-AAA1A-USA-0', 'Square Enix', 'nscollectors');
+        (1191405, 26, 'The Messenger', 'messenger', 'USA', 'Rev 002 (v2.0.3)', 'LA-H-AQ7PE-USA', NULL, 'Complete on cart', 'nintendo_revised'),
+        (1191406, 26, 'The Messenger', 'messenger', 'USA', 'Rev 000', 'LA-H-AQ7PA-USA', NULL, 'Download updates to version 2.0.3 (Special Reserve Games)', 'nintendo_revised'),
+        (1208102, 26, 'Romancing Saga 3', 'romancingsaga3', 'USA', NULL, NULL, NULL, NULL, 'retail_catalog'),
+        (5001, 26, 'Persona 5 Royal', 'persona5royal', 'USA', NULL, NULL, 'Atlus', NULL, 'nscollectors'),
+        (5002, 26, 'The Old Duplicate', 'theoldduplicate', 'USA', NULL, NULL, NULL, NULL, 'retail_catalog'),
+        (5003, 26, 'The Old Duplicate', 'oldduplicate', 'USA', NULL, 'LA-H-OLD-USA', NULL, NULL, 'nscollectors'),
+        (5004, 26, 'Metroid Prime Remastered', 'metroidprimeremastered', 'USA', NULL, 'LA-H-A8WTA-USA', 'Nintendo', NULL, 'nintendo_revised'),
+        (5005, 26, 'Chrono Reprint', 'chronoreprint', 'USA', '2025 Reprint', NULL, NULL, NULL, 'retail_catalog'),
+        (5006, 26, 'Chrono Reprint', 'chronoreprint', 'USA', NULL, NULL, NULL, NULL, 'retail_catalog'),
+        (5007, 34, 'Shenmue I & II', 'shenmueiii', 'USA', NULL, 'CUSA-12279', 'Sega', NULL, 'dat'),
+        (5008, 34, 'Shenmue III', 'shenmueiii', 'USA', NULL, 'CUSA-12289', 'Deep Silver', NULL, 'dat'),
+        (5009, 27, 'Dragon Quest XI S: Echoes of an Elusive Age - Definitive Edition', 'dragonquestxisechoeselusiveagedefinitive', 'USA', 'Definitive Edition, Game-Key Card', 'LP-AAA1A-USA-0', 'Square Enix', NULL, 'nscollectors');
     `);
 
     // Games & game_releases covering OD1, OD2, OD3, C4d, C3 consolidation, C1 dates, D3, untracked & orphan cleanup
@@ -235,21 +235,30 @@ describe('generateStage2Remediation', () => {
 
     const stagedDb = new Database(stagedPath, { readonly: true });
     try {
-      // OD1 splits + journal swap verified
+      // OD1 splits + journal swap + notes propagation verified
       expect(
         stagedDb
           .prepare(
-            `SELECT canonical_release_id, rom_name FROM game_releases WHERE id = '1667-1'`,
+            `SELECT canonical_release_id, rom_name, publisher, notes FROM game_releases WHERE id = '1667-1'`,
           )
           .get(),
-      ).toEqual({ canonical_release_id: 1191405, rom_name: null });
+      ).toEqual({
+        canonical_release_id: 1191405,
+        rom_name: null,
+        publisher: null,
+        notes: 'Complete on cart',
+      });
       expect(
         stagedDb
           .prepare(
-            `SELECT canonical_release_id FROM game_releases WHERE id = '1668-1'`,
+            `SELECT canonical_release_id, publisher, notes FROM game_releases WHERE id = '1668-1'`,
           )
           .get(),
-      ).toEqual({ canonical_release_id: 1191406 });
+      ).toEqual({
+        canonical_release_id: 1191406,
+        publisher: null,
+        notes: 'Download updates to version 2.0.3 (Special Reserve Games)',
+      });
       expect(
         stagedDb
           .prepare(`SELECT id FROM game_releases WHERE id = '1668-2'`)

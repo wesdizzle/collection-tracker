@@ -19,6 +19,7 @@ import {
   decodeHtmlEntities,
   isStorefrontNonGameOrMultiBoxBundle,
 } from './retail.js';
+import { stripAmbiguousChoiceEdition } from './storefront_classifier.js';
 import {
   buildStructuralTitleCandidates,
   stripBoutiqueCatalogPrefix,
@@ -97,6 +98,8 @@ export interface BoutiquePreOrder {
   onSale?: boolean;
   edition?: string | null;
   region?: string | null;
+  productType?: string;
+  tags?: string[];
   isAvailable: boolean;
   isPreOrder: boolean;
   publishedAt?: string;
@@ -510,7 +513,9 @@ export function cleanBoutiqueTitle(
     title = title.replace(BARE_XBOX_PLATFORM_REGEX, '').trim();
   }
 
-  // 4. Detect and strip Edition markers
+  // 4. Detect and strip Edition markers (unless title presents an ambiguous "X or Y Edition" choice)
+  const choiceResult = stripAmbiguousChoiceEdition(title);
+  title = choiceResult.title;
   let matchedEdition: string | null = null;
   // Safe regex boundary: closed table of physical retail special edition descriptors printed on storefront product titles.
   const editionPatterns: Array<{ regex: RegExp; name: string }> = [
@@ -532,7 +537,9 @@ export function cleanBoutiqueTitle(
 
   for (const ep of editionPatterns) {
     if (ep.regex.test(title)) {
-      if (!matchedEdition) matchedEdition = ep.name;
+      if (!choiceResult.hadAmbiguousChoice && !matchedEdition) {
+        matchedEdition = ep.name;
+      }
       title = title.replace(ep.regex, ' ').trim();
     }
   }
@@ -802,14 +809,25 @@ export function parseShopifyBoutiqueItem(
   item: ShopifyProductItem,
 ): BoutiquePreOrder[] {
   const rawTitle = item.title || '';
-  const tagsStr = Array.isArray(item.tags)
-    ? item.tags.join(' ')
+  const tagsList = Array.isArray(item.tags)
+    ? item.tags
+        .map((t) => decodeHtmlEntities(String(t || '')).trim())
+        .filter(Boolean)
     : typeof item.tags === 'string'
       ? item.tags
-      : '';
+          .split(',')
+          .map((t) => decodeHtmlEntities(t).trim())
+          .filter(Boolean)
+      : [];
+  const tagsStr = tagsList.join(' ');
+  const productType = item.product_type
+    ? decodeHtmlEntities(item.product_type).trim() || undefined
+    : undefined;
   if (
     !rawTitle ||
-    isStorefrontNonGameOrMultiBoxBundle(rawTitle, item.product_type, tagsStr)
+    isStorefrontNonGameOrMultiBoxBundle(rawTitle, productType, tagsStr, {
+      store: config.store,
+    })
   ) {
     return [];
   }
@@ -819,6 +837,8 @@ export function parseShopifyBoutiqueItem(
     item.body_html,
   );
 
+  const rawHadAmbiguousChoice =
+    stripAmbiguousChoiceEdition(rawTitle).hadAmbiguousChoice;
   const baseCleaned = cleanBoutiqueTitle(rawTitle, { requirePlatform: false });
   if (!baseCleaned.isGame || baseCleaned.cleanTitle.length <= 1) {
     return [];
@@ -829,7 +849,7 @@ export function parseShopifyBoutiqueItem(
   );
   if (tagGameOverride) {
     baseCleaned.cleanTitle = tagGameOverride.baseTitle;
-    if (!baseCleaned.edition) {
+    if (!rawHadAmbiguousChoice && !baseCleaned.edition) {
       baseCleaned.edition = tagGameOverride.edition;
     }
   }
@@ -927,10 +947,15 @@ export function parseShopifyBoutiqueItem(
     const pid = resolvedXbox.platformId!;
     let grp = variantGroups.get(pid);
     if (!grp) {
+      const varHadChoice =
+        stripAmbiguousChoiceEdition(vTitle).hadAmbiguousChoice;
       grp = {
         platformId: pid,
         ambiguousXbox: resolvedXbox.ambiguousXbox,
-        edition: baseCleaned.edition || vParsed.edition,
+        edition:
+          rawHadAmbiguousChoice || varHadChoice
+            ? null
+            : baseCleaned.edition || vParsed.edition,
         variants: [],
       };
       variantGroups.set(pid, grp);
@@ -988,6 +1013,8 @@ export function parseShopifyBoutiqueItem(
         onSale: pricing.onSale,
         edition: grp.edition,
         region: baseRegion,
+        ...(productType ? { productType } : {}),
+        ...(tagsList.length > 0 ? { tags: tagsList } : {}),
         isAvailable: pricing.isAvailable,
         isPreOrder: isPre,
         publishedAt: item.published_at || item.created_at,
@@ -1060,8 +1087,10 @@ export function parseShopifyBoutiqueItem(
       regularPriceCents: pricing.regularPriceCents,
       discountPct: pricing.discountPct,
       onSale: pricing.onSale,
-      edition: baseCleaned.edition,
+      edition: rawHadAmbiguousChoice ? null : baseCleaned.edition,
       region: baseRegion,
+      ...(productType ? { productType } : {}),
+      ...(tagsList.length > 0 ? { tags: tagsList } : {}),
       isAvailable: pricing.isAvailable,
       isPreOrder: isPre,
       publishedAt: item.published_at || item.created_at,
@@ -1074,6 +1103,30 @@ function parseWooBoutiqueItem(
   item: WooProductItem,
 ): BoutiquePreOrder | null {
   const rawTitle = item.name || '';
+  const tagsList = Array.isArray(item.tags)
+    ? item.tags
+        .map((t) => decodeHtmlEntities(String(t?.name || '')).trim())
+        .filter(Boolean)
+    : [];
+  const categoriesList = Array.isArray(item.categories)
+    ? item.categories
+        .map((c) => decodeHtmlEntities(String(c?.name || '')).trim())
+        .filter(Boolean)
+    : [];
+  const productType = categoriesList[0] || undefined;
+  const tagsStr = [...categoriesList, ...tagsList].join(' ');
+  if (
+    !rawTitle ||
+    isStorefrontNonGameOrMultiBoxBundle(rawTitle, productType, tagsStr, {
+      store: config.store,
+      categories: categoriesList,
+    })
+  ) {
+    return null;
+  }
+
+  const rawHadAmbiguousChoice =
+    stripAmbiguousChoiceEdition(rawTitle).hadAmbiguousChoice;
   const cleaned = cleanBoutiqueTitle(rawTitle);
 
   if (!cleaned.isGame) {
@@ -1111,8 +1164,10 @@ function parseWooBoutiqueItem(
     imageUrl,
     priceUsd,
     priceCents,
-    edition: cleaned.edition,
+    edition: rawHadAmbiguousChoice ? null : cleaned.edition,
     region,
+    ...(productType ? { productType } : {}),
+    ...(tagsList.length > 0 ? { tags: tagsList } : {}),
     isAvailable,
     isPreOrder: isPre,
     publishedAt: item.date_created,

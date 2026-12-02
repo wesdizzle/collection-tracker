@@ -595,6 +595,15 @@
                                   }}</span>
                                 }
                               </div>
+                              @if (release.publisher) {
+                                <div
+                                  class="release-publisher-note text-xs text-secondary flex items-center gap-xs mt-2xs"
+                                >
+                                  <span
+                                    >Publisher: {{ release.publisher }}</span
+                                  >
+                                </div>
+                              }
                               @if (release.comments) {
                                 <div
                                   class="release-comments-note text-xs text-secondary flex items-center gap-xs mt-2xs"

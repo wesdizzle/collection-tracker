@@ -33,6 +33,12 @@ import {
   RetailStoreName,
 } from '../../../shared/retail.js';
 import {
+  classifyStorefrontProduct,
+  normalizeStoreManufacturer,
+  resolveStorefrontPublisher,
+  stripAmbiguousChoiceEdition,
+} from '../../../shared/storefront_classifier.js';
+import {
   extractPhysicalEditionForVariant,
   normalizeTitleForMatching,
   stripBoutiqueCatalogPrefix,
@@ -51,6 +57,7 @@ interface ShopifyProductRaw {
   title: string;
   handle: string;
   product_type?: string;
+  tags?: string[] | string;
   variants?: Array<{
     price: string;
     compare_at_price?: string | null;
@@ -70,6 +77,12 @@ interface WooStoreProductRaw {
     currency_minor_unit?: number;
   };
   categories?: Array<{ name?: string; slug?: string }>;
+  tags?: Array<{ name?: string }>;
+  attributes?: Array<{
+    name?: string;
+    taxonomy?: string;
+    terms?: Array<{ name?: string; slug?: string }>;
+  }>;
 }
 
 function isHardwareOrAccessoryType(productType?: string | null): boolean {
@@ -110,10 +123,29 @@ async function fetchShopifyCollectionPages(params: {
         if (products.length === 0) break;
 
         for (const prod of products) {
+          const tags = Array.isArray(prod.tags)
+            ? prod.tags
+                .map((t) => decodeHtmlEntities(String(t || '')).trim())
+                .filter(Boolean)
+            : typeof prod.tags === 'string'
+              ? prod.tags
+                  .split(',')
+                  .map((t) => decodeHtmlEntities(t).trim())
+                  .filter(Boolean)
+              : [];
+          const classified = classifyStorefrontProduct({
+            store: params.store,
+            title: prod.title || '',
+            productType: prod.product_type,
+            tags,
+            platform: prod.product_type || undefined,
+            categoryHint: 'game',
+          });
           if (
             !prod.title ||
             isHardwareOrAccessoryType(prod.product_type) ||
-            isNonGameRetailTitle(prod.title, prod.product_type)
+            !classified.isPhysicalGame ||
+            isNonGameRetailTitle(prod.title, prod.product_type, tags.join(' '))
           ) {
             continue;
           }
@@ -144,6 +176,9 @@ async function fetchShopifyCollectionPages(params: {
               ? rawBarcode
               : undefined;
           const itemUrl = `${params.baseUrl}/products/${prod.handle}`;
+          const cleanType = prod.product_type
+            ? decodeHtmlEntities(prod.product_type).trim() || undefined
+            : undefined;
           const item: RetailDealItem = {
             store: params.store,
             sku: firstVariant?.sku || String(prod.id),
@@ -165,7 +200,16 @@ async function fetchShopifyCollectionPages(params: {
                       ? 'Xbox One'
                       : platformId === 50
                         ? 'Xbox Series X'
-                        : prod.product_type || undefined,
+                        : cleanType,
+            ...(cleanType ? { productType: cleanType } : {}),
+            ...(tags.length > 0 ? { tags } : {}),
+            ...(classified.condition
+              ? { condition: classified.condition }
+              : {}),
+            ...(classified.region ? { region: classified.region } : {}),
+            ...(classified.manufacturer
+              ? { manufacturer: classified.manufacturer }
+              : {}),
             onlineAvailability: true,
             categoryHint: 'game',
           };
@@ -330,26 +374,70 @@ async function fetchPnpBackCatalogPages(
 
         for (const prod of products) {
           const decodedName = decodeHtmlEntities(prod.name || '').trim();
-          const catStr = (prod.categories || [])
-            .map((c) => decodeHtmlEntities(c.name || ''))
-            .join(' ')
-            .trim();
+          const categories = (prod.categories || [])
+            .map((c) => decodeHtmlEntities(c.name || '').trim())
+            .filter(Boolean);
+          const catStr = categories.join(' ').trim();
+          const tags = (prod.tags || [])
+            .map((t) => decodeHtmlEntities(t.name || '').trim())
+            .filter(Boolean);
+          const attributes: Record<string, string> = {};
+          for (const attr of prod.attributes || []) {
+            const key = decodeHtmlEntities(attr.name || '').trim();
+            const val = (attr.terms || [])
+              .map((t) => decodeHtmlEntities(t.name || '').trim())
+              .filter(Boolean)
+              .join(', ');
+            if (key && val) {
+              attributes[key] = val;
+            }
+          }
+          const attrPlat = attributes['Platform'] || undefined;
+          const pnpProductType = attributes['Product Type'] || undefined;
+          const manufacturer = normalizeStoreManufacturer(
+            attributes['Manufacturer'],
+          );
+          const classified = classifyStorefrontProduct({
+            store: 'PNP Games',
+            title: decodedName,
+            platform: attrPlat || catStr,
+            productType: pnpProductType,
+            categories,
+            tags,
+            attributes,
+            manufacturer,
+            categoryHint: 'game',
+          });
           if (
             !decodedName ||
             !prod.permalink ||
             isHardwareOrAccessoryType(catStr) ||
-            isNonGameRetailTitle(decodedName, catStr)
+            !classified.isPhysicalGame ||
+            isNonGameRetailTitle(
+              decodedName,
+              pnpProductType ?? catStr,
+              tags.join(' '),
+              {
+                store: 'PNP Games',
+                categories,
+                attributes,
+                platform: attrPlat || catStr,
+              },
+            )
           ) {
             continue;
           }
 
-          let platformId = resolveRetailPlatformId(catStr, decodedName);
+          let platformId = resolveRetailPlatformId(
+            attrPlat || catStr,
+            decodedName,
+          );
           if (!platformId || !PNP_ACCEPTED_PLATFORM_IDS.has(platformId)) {
             if (
               platformId === undefined &&
               // Safe regex boundary: matches fallback Xbox One/Series X, Vita, and PS4 platform keywords in WooCommerce taxonomy.
               /\b(xbox\s*one|xb1|xbox\s*series|xsx|ps\s*vita|psv|ps4|playstation\s*4)\b/i.test(
-                `${catStr} ${decodedName}`,
+                `${catStr} ${attrPlat || ''} ${decodedName}`,
               )
             ) {
               platformId = search.forcedPlatformId;
@@ -393,6 +481,15 @@ async function fetchPnpBackCatalogPages(
                     : platformId === 49
                       ? 'Xbox One'
                       : 'Xbox Series X',
+            ...(pnpProductType ? { productType: pnpProductType } : {}),
+            ...(tags.length > 0 ? { tags } : {}),
+            ...(categories.length > 0 ? { categories } : {}),
+            ...(Object.keys(attributes).length > 0 ? { attributes } : {}),
+            ...(classified.condition
+              ? { condition: classified.condition }
+              : {}),
+            ...(classified.region ? { region: classified.region } : {}),
+            ...(manufacturer ? { manufacturer } : {}),
             onlineAvailability: true,
             categoryHint: 'game',
           };
@@ -425,7 +522,16 @@ export function parseRetailBackCatalog(
   };
 
   for (const item of snapshot.lgn || []) {
-    if (isNonGameRetailTitle(item.rawTitle || item.cleanTitle || '', null)) {
+    const rawName = item.rawTitle || item.cleanTitle || '';
+    const classified = classifyStorefrontProduct({
+      store: 'Limited Game News',
+      title: rawName,
+      productType: item.productType,
+      tags: item.tags,
+      edition: item.edition,
+      categoryHint: 'game',
+    });
+    if (!classified.isPhysicalGame || classified.isBudgetReprint) {
       continue;
     }
     const cleanedTitle = cleanRetailTitle(
@@ -446,28 +552,40 @@ export function parseRetailBackCatalog(
       platform_id: platformId,
       raw_title: cleanedTitle,
       normalized_title: normTitle,
-      region: item.region || 'Asia',
+      region: item.region || classified.region || 'Asia',
       variants: null,
       rom_name: null,
       rom_crc: null,
       serial_code: null,
       barcode: null,
-      publisher: 'Limited Game News',
+      publisher: null,
       source: 'lgn',
     });
   }
 
   for (const item of snapshot.boutique || []) {
-    if (isNonGameRetailTitle(item.rawTitle || item.cleanTitle || '', null)) {
+    const rawName = item.rawTitle || item.cleanTitle || '';
+    const classified = classifyStorefrontProduct({
+      store: item.store,
+      title: rawName,
+      productType: item.productType,
+      tags: item.tags,
+      edition: item.edition,
+      categoryHint: 'game',
+    });
+    if (!classified.isPhysicalGame || classified.isBudgetReprint) {
       continue;
     }
+    const rawChoice = stripAmbiguousChoiceEdition(rawName).hadAmbiguousChoice;
     const cleanedTitle = cleanRetailTitle(
       stripBoutiqueCatalogPrefix(item.cleanTitle || item.rawTitle || '', {
         stripPreOrderPrefix: true,
       }),
     );
     const extracted = extractPhysicalEditionForVariant(cleanedTitle);
-    const variants = extracted.edition || item.edition || null;
+    const variants = rawChoice
+      ? null
+      : extracted.edition || item.edition || null;
     const normTitle = normalizeTitleForMatching(cleanedTitle);
     const platformId = item.platformId
       ? normalizeLegacyPlatformId(item.platformId)
@@ -480,62 +598,64 @@ export function parseRetailBackCatalog(
       platform_id: platformId,
       raw_title: cleanedTitle,
       normalized_title: normTitle,
-      region: item.region || 'USA',
+      region: item.region || classified.region || 'USA',
       variants,
       rom_name: null,
       rom_crc: null,
       serial_code: null,
       barcode: null,
-      publisher: item.store,
+      publisher: resolveStorefrontPublisher({ store: item.store }),
       source: 'retail_catalog',
     });
   }
 
   for (const item of snapshot.retail || []) {
-    if (
-      isStandaloneToyListing(item) ||
-      isNonGameRetailTitle(item.name, item.productType ?? null)
-    ) {
-      continue;
-    }
     const rawPlatformId = resolveRetailPlatformId(item.platform, item.name);
     const platformId = rawPlatformId
       ? normalizeLegacyPlatformId(rawPlatformId)
       : undefined;
     if (!platformId) continue;
+
+    const rawChoice = stripAmbiguousChoiceEdition(item.name).hadAmbiguousChoice;
     const cleanTitle = cleanRetailTitle(
       stripBoutiqueCatalogPrefix(item.name, { stripPreOrderPrefix: true }),
     );
     const extracted = extractPhysicalEditionForVariant(cleanTitle);
-    const variants = extracted.edition || null;
+    const variants = rawChoice ? null : extracted.edition || null;
     const normTitle = normalizeTitleForMatching(cleanTitle);
     if (!cleanTitle || !normTitle) continue;
+
+    const classified = classifyStorefrontProduct({
+      store: item.store,
+      title: item.name,
+      platformId,
+      platform: item.platform,
+      productType: item.productType,
+      tags: item.tags,
+      categories: item.categories,
+      attributes: item.attributes,
+      condition: item.condition,
+      edition: variants,
+      manufacturer: item.manufacturer,
+      categoryHint: item.categoryHint,
+      regionHint: item.region,
+    });
+    if (!classified.isPhysicalGame || classified.isBudgetReprint) {
+      continue;
+    }
     if (isCanonicalNoiseTitle(cleanTitle, platformId, variants)) continue;
-    // Safe regex boundary: extracts closed retail import region tags (PAL/PEGI/UK/EU, JPN/JPIM, Asia-English/MSE).
-    const region =
-      /\b(PAL(?:\s+IMPORT)?|PEGI|UK(?:\s+IMPORT)?|EUR(?:OPE)?(?:\s+IMPORT)?|EU\s+IMPORT)\b/i.test(
-        item.name,
-      )
-        ? 'Europe'
-        : /\b(JPN(?:\s+IMPORT)?|JPIM|JAPAN(?:\s+IMPORT)?|JP\s+IMPORT)\b/i.test(
-              item.name,
-            )
-          ? 'Japan'
-          : /\b(ASIA(?:N)?(?:\s+ENGLISH)?(?:\s+IMPORT)?|MSE)\b/i.test(item.name)
-            ? 'Asia'
-            : 'USA';
 
     addRelease({
       platform_id: platformId,
       raw_title: cleanTitle,
       normalized_title: normTitle,
-      region,
+      region: classified.region || 'USA',
       variants,
       rom_name: null,
       rom_crc: null,
       serial_code: null,
       barcode: item.upc || null,
-      publisher: item.store,
+      publisher: classified.publisher,
       source: 'retail_catalog',
     });
   }
@@ -553,10 +673,20 @@ export function parseRetailBackCatalogReleaseDates(
   const releaseDates = new Map<string, string>();
   for (const item of snapshot.retail || []) {
     if (!item.releaseDate || !item.releaseDate.trim()) continue;
-    if (
-      isStandaloneToyListing(item) ||
-      isNonGameRetailTitle(item.name, item.productType ?? null)
-    ) {
+    const classified = classifyStorefrontProduct({
+      store: item.store,
+      title: item.name,
+      platform: item.platform,
+      productType: item.productType,
+      tags: item.tags,
+      categories: item.categories,
+      attributes: item.attributes,
+      condition: item.condition,
+      manufacturer: item.manufacturer,
+      categoryHint: item.categoryHint,
+      regionHint: item.region,
+    });
+    if (!classified.isPhysicalGame) {
       continue;
     }
     const rawPlatformId = resolveRetailPlatformId(item.platform, item.name);
@@ -569,19 +699,7 @@ export function parseRetailBackCatalogReleaseDates(
     );
     const normTitle = normalizeTitleForMatching(cleanTitle);
     if (!cleanTitle || !normTitle) continue;
-    // Safe regex boundary: extracts closed retail import region tags when building in-memory date lookup keys.
-    const region =
-      /\b(PAL(?:\s+IMPORT)?|PEGI|UK(?:\s+IMPORT)?|EUR(?:OPE)?(?:\s+IMPORT)?|EU\s+IMPORT)\b/i.test(
-        item.name,
-      )
-        ? 'Europe'
-        : /\b(JPN(?:\s+IMPORT)?|JPIM|JAPAN(?:\s+IMPORT)?|JP\s+IMPORT)\b/i.test(
-              item.name,
-            )
-          ? 'Japan'
-          : /\b(ASIA(?:N)?(?:\s+ENGLISH)?(?:\s+IMPORT)?|MSE)\b/i.test(item.name)
-            ? 'Asia'
-            : 'USA';
+    const region = classified.region || 'USA';
     const key = `${platformId}::${normTitle}::${region}`;
     if (!releaseDates.has(key)) {
       releaseDates.set(key, item.releaseDate.trim());

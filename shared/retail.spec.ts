@@ -1270,5 +1270,127 @@ describe('Retail Deals & Stock Client (VGP, PNP Games)', () => {
         isCard: false,
       });
     });
+
+    it('extracts structured Shopify/Woo fields, strips ambiguous edition choices, and rejects used toys', async () => {
+      expect(
+        cleanRetailTitle('Far Cry 6 - Standard or Yara Edition (PS4)'),
+      ).toBe('Far Cry 6');
+      expect(
+        cleanRetailTitle('Metaphor: ReFantazio (Standard or Launch) - PS5'),
+      ).toBe('Metaphor: ReFantazio');
+
+      const mockFetch = vi.fn().mockImplementation((url: string) => {
+        if (url.includes('open.er-api.com')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ rates: { USD: 0.75 } }),
+          });
+        }
+        if (url.includes('videogamesplus.ca')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                products: [
+                  {
+                    id: 9001,
+                    title: 'Yakuza Kiwami - Nintendo Switch',
+                    handle: 'yakuza-kiwami-switch',
+                    product_type: 'Switch',
+                    tags: ['Pre-Order', 'Limited Edition'],
+                    variants: [
+                      {
+                        price: '49.99',
+                        barcode: '810105679001',
+                        available: true,
+                      },
+                    ],
+                  },
+                ],
+              }),
+          });
+        }
+        if (url.includes('pnpgamesonline.com')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve([
+                {
+                  id: 9002,
+                  name: 'Romancing SaGa 2: Revenge of the Seven (Switch)',
+                  permalink: 'https://pnpgamesonline.com/product/rs2-switch/',
+                  categories: [{ name: 'SWITCH - NEW - GAMES' }],
+                  tags: [{ name: 'Pre-Order' }],
+                  attributes: [
+                    {
+                      name: 'Product Type',
+                      terms: [{ name: 'Game' }],
+                    },
+                    {
+                      name: 'Condition',
+                      terms: [{ name: 'New' }],
+                    },
+                    {
+                      name: 'Manufacturer',
+                      terms: [{ name: 'Square Enix (EU Import)' }],
+                    },
+                  ],
+                  prices: {
+                    price: '5999',
+                    regular_price: '5999',
+                    currency_minor_unit: 2,
+                  },
+                  is_in_stock: true,
+                },
+              ]),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+      });
+
+      const res = await fetchAllRetailPreOrders({
+        fetchFn: mockFetch as unknown as typeof fetch,
+        maxVgpPages: 1,
+        maxPnpPages: 1,
+      });
+
+      expect(res.preOrders).toHaveLength(2);
+      const vgpItem = res.preOrders.find((i) => i.store === 'VGP');
+      expect(vgpItem?.tags).toEqual(['Pre-Order', 'Limited Edition']);
+      expect(vgpItem?.productType).toBe('Switch');
+
+      const pnpItem = res.preOrders.find((i) => i.store === 'PNP Games');
+      expect(pnpItem?.categories).toEqual(['SWITCH - NEW - GAMES']);
+      expect(pnpItem?.condition).toBe('new');
+      expect(pnpItem?.region).toBe('Europe');
+      expect(pnpItem?.manufacturer).toBe('Square Enix');
+
+      const toyCandidates: CandidateToy[] = [
+        {
+          id: 'amiibo-mario',
+          name: 'Mario',
+          line: 'amiibo',
+          series: 'Super Smash Bros.',
+        },
+      ];
+      expect(
+        matchRetailToyProduct(
+          {
+            store: 'PNP Games',
+            sku: 'TOY-USED',
+            name: 'Mario - Super Smash Bros. amiibo [Used]',
+            condition: 'used',
+            regularPrice: 12,
+            salePrice: 12,
+            onSale: false,
+            percentSavings: 0,
+            url: 'https://pnpgamesonline.com/mario-used',
+            categoryHint: 'toy',
+            onlineAvailability: true,
+          },
+          toyCandidates,
+        ),
+      ).toBeNull();
+    });
   });
 });

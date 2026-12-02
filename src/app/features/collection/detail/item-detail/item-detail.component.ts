@@ -1024,6 +1024,7 @@ export class ItemDetailComponent {
       (release.region && game.region && release.region !== game.region) ||
       release.companion_game_id ||
       (game.releases && game.releases.length > 1 && release.also_released_as) ||
+      release.publisher ||
       release.comments ||
       (!release.rom_name && !release.canonical_release_id),
     );

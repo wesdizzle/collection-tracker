@@ -17,6 +17,20 @@ import {
   stripMerchAddonSuffix,
   stripStructuralStoreFraming,
 } from './title_matching.js';
+import {
+  classifyStorefrontProduct,
+  decodeHtmlEntities,
+  isPositiveGameProductType,
+  isStandaloneToyListingFromInput,
+  isStorefrontNonGameOrMultiBoxBundle as classifyIsNonGameOrBundle,
+  normalizeStoreManufacturer,
+  stripAmbiguousChoiceEdition,
+} from './storefront_classifier.js';
+export {
+  classifyStorefrontProduct,
+  decodeHtmlEntities,
+  isPositiveGameProductType,
+};
 
 export type RetailStoreName =
   | 'VGP'
@@ -36,6 +50,12 @@ export interface RetailDealItem {
   url: string;
   platform?: string;
   productType?: string;
+  tags?: string[];
+  categories?: string[];
+  attributes?: Record<string, string>;
+  condition?: 'new' | 'used';
+  region?: string;
+  manufacturer?: string | null;
   onlineAvailability: boolean;
   categoryHint?: 'game' | 'toy';
   isPreOrder?: boolean;
@@ -184,32 +204,6 @@ const CASE_INSENSITIVE_PLATFORM_MAP = new Map<string, number>(
     v,
   ]),
 );
-
-/**
- * Decodes HTML entities commonly returned by WooCommerce / Shopify titles.
- */
-export function decodeHtmlEntities(text: string): string {
-  if (!text) return '';
-  // Safe regex boundary: decodes fixed HTML character/numeric entities returned in Shopify/WooCommerce retail feeds.
-  return text
-    .replace(/&#8211;|&#x2013;|&ndash;/gi, '-')
-    .replace(/&#8212;|&#x2014;|&mdash;/gi, '-')
-    .replace(/&#8217;|&#x2019;|&rsquo;/gi, "'")
-    .replace(/&#8216;|&#x2018;|&lsquo;/gi, "'")
-    .replace(/&#038;|&#38;|&amp;/gi, '&')
-    .replace(/&quot;|&#34;|&#8220;|&#8221;/gi, '"')
-    .replace(/&#039;|&#39;/gi, "'")
-    .replace(/&#215;|&#x0*d7;|&times;/gi, '×')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&#(\d+);/g, (_m, dec) => {
-      const cp = parseInt(dec, 10);
-      return cp >= 32 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-    })
-    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
-      const cp = parseInt(hex, 16);
-      return cp >= 32 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-    });
-}
 
 // Safe regex boundary: detects explicit hardware-compatibility callouts printed on unstructured
 // retail product titles/platform strings before catalog entity matching.
@@ -375,7 +369,12 @@ export function cleanRetailTitle(rawTitle: string): string {
     }),
     { stripAllBrackets: false },
   );
-  return stripMerchAddonSuffix(framed);
+  const { title: withoutChoice } = stripAmbiguousChoiceEdition(
+    stripMerchAddonSuffix(framed),
+  );
+  return stripStructuralStoreFraming(withoutChoice, {
+    stripAllBrackets: false,
+  });
 }
 
 /**
@@ -416,42 +415,6 @@ export async function fetchCadToUsdRate(
   return DEFAULT_CAD_TO_USD_RATE;
 }
 
-// Safe regex boundary: pre-entity retailer product filter classifying unstructured Shopify/retail
-// product titles, `product_type`, and `tags` to reject hardware, accessories, merch, and multi-box
-// storefront mega-bundles before any catalog or IGDB entity lookup occurs.
-const RETAIL_HARDWARE_AND_ACCESSORY_RE =
-  /(?:(?:^|\s)[-–—]\s*hw(?:\s*[-–—]|\s|$)|\bsystem\s*(?:[-–—]\s*)?hw\b|(?:\(|[-–—]\s*|\b(?:contains|with)\s+)\bno\s+game\b|\b(?:8bitdo|retron|dobe|retrotap|armor3|gamepad|(?<!air\s+traffic\s+|traffic\s+)controller|joy-con|joycon|headset|charging\s+(?:station|dock|grip)|charge\s+dock|carrying\s+case|travel\s+(?:case|kit|bag)|storage\s+bag|folding\s+stand|protective\s+case|replacement\s+case|screen\s+protector|thumb\s+grip|memory\s+card|microsd|express\s+card|storage\s+expansion\s+card|(?:hdmi|scart|hdtv|av|component|composite|power|extension|usb(?:-c)?)\s+cable|(?:cartridge|controller|hdmi|ac|av|power|lan|ethernet|bluetooth|wireless)\s+adapter|ac\s+adapter|power\s+supply|strategy\s+guide|official\s+guide|artbook|art\s+book|art\s+print|comic\s+book|(?<!comic\s+)coloring\s+book|sticker\s+(?:book|set)|seal\s+set|music\s+collection\s+box\s+set|vinyl|2xlp|3xlp|180g(?:\s+audiophile)?|lp\s+vinyl|audio\s+cd|audio\s+cassette|cassette\s+(?:tape|soundtrack|ost)|slipmat|turntable|soundtrack|original\s+score|ost|original\s+soundtrack|(?:collectible|mini|stuffed)?\s*plush(?:ie|ies)?(?!\s+(?:bundle|edition|pack|collection)\b)|nendoroid\s+(?:doll|figure|petit|plus|pin)|(?:action|collectible|scale|vinyl|amiibo|pop!)\s+figure|figure\s+only|figurine|statue|acrylic\s+stand|standee|keychain|lanyard|t-?shirt|graphic\s+tee|tee\s+shirt|hoodie|apparel|(?:bomber|varsity|denim|fleece|hooded|zip)\s+jacket|tote\s+bag|(?:coffee|ceramic|travel)\s+mug|collectible\s+medallion|desk\s+mat|wall\s+scroll|poster|pin\s+set|(?:enamel|lapel)\s+pin|slipcover|blind\s+box|booster\s+box|booster\s+pack|card\s+(?:pack|sleeve)|(?:trading|collectible)\s+card\s+games|trading\s+cards(?:\s+(?:pack|box|set|binder|sleeves?|collection|game))?|trading\s+card\s+(?:pack|packs|box|boxes|set|sets|binder|binders|sleeves?|booster|single|singles|lot|lots)|tcg|gift\s+card|eshop\s+card|digital\s+code\s+only|playstation\s+store|xbox\s+live(?!\s+arcade\b)|console\s+bundle|(?:console|system|replacement|official|retro)\s+hardware|hardware\s+(?:bundle|kit|pack|unit|console|accessory|accessories|controller)|console\s+(?:bundle|system|hardware|unit|skin|stand|case|bag|cover|only)|(?:retro|mini|classic|plug\s*(?:&|and)\s*play|handheld)\s+console|dualSense|pro\s+controller|wireless\s+controller|media\s+remote|chatpad|kinect\s+sensor|hori\b.*\bcamera|\bpiranha\s+plant\s+camera\b|\busb[- ]?c\s+camera\b|playstation\s+(?:eye|hd\s+camera)|steering\s+wheel|arcade\s+stick|flight\s+stick|guitar\s+controller|console\s+skin|controller\s+skin|faceplate|manual\s+only|case\s+only|box\s+only|empty\s+steelbook|insert\s+only|cover\s+art\s+only|(?:box\s*(?:&|and)\s*contents|contents\s+only|art\s+contents)|no\s+game\s+(?:included|cart(?:ridge)?|disc|card|inside)|game\s+not\s+included|arcade\s+peripheral|monitor\s+test|controller\s+tester|test\s+equipment|demonstration\s+cartridge)\b|\((?:hardcover|softcover|paperback|book)\))/i;
-
-// Safe regex boundary: matches multi-box mega packs and explicit non-edition retail bundle labels.
-const STOREFRONT_MULTI_BOX_BUNDLE_RE =
-  /(?:\b(?:series\s+\d+(?:\s+\S+){0,6}|pre-?order)\s+mega\s+pack\b|\b(?:mega|collector(?:'s)?|ce|ultra\s+collector(?:'s)?|ultimate|complete)\s+bundle\b(?!\s+edition)|\b(?:collection|volume\s+\d+\s*(?:[-–—]|&|and)\s*(?:volume\s+)?\d+)\b.*\bbundle\b(?!\s+edition))/i;
-
-// Safe regex boundary: matches non-game hardware/merchandise `product_type` taxonomy strings from Shopify/WooCommerce.
-const HARDWARE_PRODUCT_TYPE_RE =
-  /\b(?:hardware|consoles?|(?<!air\s+traffic\s+|traffic\s+)controllers?|gamepads?|headsets?|cables?|adapters?|cameras?|bags?|cases?|accessories|books?|comics?|publications?|apparel|merch(?:andise)?|soundtracks?|vinyl|2xlp|3xlp|lp\s+vinyl|cassettes?|turntable|slipmats?|art\s*prints?|posters?|lapel\s+pins?|t-?shirts?|hoodies?|plush(?:ies?)?|action\s*(?:&\s*toy\s*)?figures?|figurines?|statues?|card\s+games?|trading\s+cards?|tcg|test\s+equipment|equipment|travel\s+bag|keychains?|desk\s+mats?|standees?|toys?)\b/i;
-
-// Safe regex boundary: validates positive platform/game `product_type` or tag tokens from storefront catalogs.
-const POSITIVE_GAME_PRODUCT_TYPE_RE =
-  /\b(?:(?:nintendo\s+)?switch(?:\s*2)?|nsw2?|playstation\s*[1-5]?|ps[1-5]|psp|psv|ps\s*vita|psvr2?|xbox(?:\s*(?:one|series\s*[xs]|360))?|xb1|xsx|x360|wii(?:\s*u)?|3ds|nds|\bds\b|gba|gbc|gb|snes|super\s+nintendo|nes|n64|gamecube|gcn|genesis|mega\s*drive|dreamcast|saturn|atari|turbografx|pc\s*engine|master\s+system|game\s*gear|sega\s*cd|32x|lynx|jaguar|3do|evercade|neo\s*geo|pc|(?:video\s*)?games?|software|physical\s+(?:edition|release|media|games?|cart(?:ridge)?|disc)|(?:standard|limited|collector'?s?|deluxe|special|retro|classic|steelbook|import|ultimate)\s+editions?|box\s+sets?|bundles?|pre-?orders?)\b/i;
-
-/**
- * Positive storefront taxonomy validator for product_type + tags.
- * When a storefront omits product_type, returns true (defers to title + IGDB checks);
- * when product_type is populated, rejects obvious non-game hardware/merch types and
- * requires positive physical-game/platform taxonomy in either product_type or tags.
- */
-export function isPositiveGameProductType(
-  productType?: string | null,
-  tagsText?: string | null,
-): boolean {
-  const cleanType = decodeHtmlEntities(productType || '').trim();
-  const cleanTags = decodeHtmlEntities(tagsText || '').trim();
-  if (!cleanType) return true;
-  if (HARDWARE_PRODUCT_TYPE_RE.test(cleanType)) return false;
-  if (POSITIVE_GAME_PRODUCT_TYPE_RE.test(cleanType)) return true;
-  return Boolean(cleanTags && POSITIVE_GAME_PRODUCT_TYPE_RE.test(cleanTags));
-}
-
 /**
  * Returns true if a storefront title, product_type, or tags represents non-game
  * hardware/merchandise or a storefront multi-box bundle rather than a single
@@ -461,26 +424,15 @@ export function isStorefrontNonGameOrMultiBoxBundle(
   title: string,
   productType?: string | null,
   tagsText?: string | null,
+  structured?: {
+    store?: string | null;
+    categories?: string[] | null;
+    attributes?: Record<string, string> | null;
+    categoryHint?: 'game' | 'toy' | null;
+    platform?: string | null;
+  },
 ): boolean {
-  const cleanTitle = decodeHtmlEntities(title || '');
-  const cleanType = decodeHtmlEntities(productType || '');
-  if (!isPositiveGameProductType(cleanType, tagsText)) return true;
-  if (HARDWARE_PRODUCT_TYPE_RE.test(cleanType)) return true;
-  // Safe regex boundary: strips explicit "- Complete in Box with Game..." wrapper suffix and + Merch add-ons
-  // so single games bundled with physical merch ("Game + Vinyl Soundtrack") are not falsely classified as standalone merch.
-  const titleWithoutMerchAddons = stripMerchAddonSuffix(
-    cleanTitle
-      .replace(/\s*[-–—]\s*Complete\s+in\s+Box\s+with\s+Game\b.*$/i, '')
-      .trim(),
-  );
-  if (
-    RETAIL_HARDWARE_AND_ACCESSORY_RE.test(
-      `${titleWithoutMerchAddons} ${cleanType}`,
-    )
-  ) {
-    return true;
-  }
-  return STOREFRONT_MULTI_BOX_BUNDLE_RE.test(cleanTitle);
+  return classifyIsNonGameOrBundle(title, productType, tagsText, structured);
 }
 
 /**
@@ -492,8 +444,15 @@ export function isNonGameRetailTitle(
   title: string,
   productType?: string | null,
   tagsText?: string | null,
+  structured?: {
+    store?: string | null;
+    categories?: string[] | null;
+    attributes?: Record<string, string> | null;
+    categoryHint?: 'game' | 'toy' | null;
+    platform?: string | null;
+  },
 ): boolean {
-  return isStorefrontNonGameOrMultiBoxBundle(title, productType, tagsText);
+  return classifyIsNonGameOrBundle(title, productType, tagsText, structured);
 }
 
 const MONTH_NAME_MAP: Record<string, string> = {
@@ -624,7 +583,12 @@ function parseVgpProductToRetailItem(
     ? Math.round(((regularPriceUsd - salePriceUsd) / regularPriceUsd) * 100)
     : 0;
 
-  const tagStr = Array.isArray(prod.tags) ? prod.tags.join(' ') : '';
+  const tags = Array.isArray(prod.tags)
+    ? prod.tags
+        .map((t) => decodeHtmlEntities(String(t || '')).trim())
+        .filter(Boolean)
+    : [];
+  const tagStr = tags.join(' ');
   const releaseDate =
     parseRetailReleaseDate(prod.body_html) ||
     parseRetailReleaseDate(prod.title);
@@ -632,6 +596,14 @@ function parseVgpProductToRetailItem(
     options?.isPreOrder ||
     // Safe regex boundary: matches Shopify storefront `pre-order`/`preorder` status token in title/tags.
     /\bpre[\s-]?order\b/i.test(`${prod.title} ${tagStr}`);
+  const classified = classifyStorefrontProduct({
+    store: 'VGP',
+    title: prod.title,
+    productType: prod.product_type,
+    tags,
+    categoryHint,
+    platform: prod.product_type || undefined,
+  });
 
   return {
     store: 'VGP',
@@ -645,6 +617,12 @@ function parseVgpProductToRetailItem(
     url: `https://videogamesplus.ca/products/${prod.handle}`,
     platform: prod.product_type || undefined,
     productType: prod.product_type || undefined,
+    ...(tags.length > 0 ? { tags } : {}),
+    ...(classified.condition ? { condition: classified.condition } : {}),
+    ...(classified.region ? { region: classified.region } : {}),
+    ...(classified.manufacturer
+      ? { manufacturer: classified.manufacturer }
+      : {}),
     onlineAvailability: bestVar.available,
     categoryHint,
     ...(isPreOrder ? { isPreOrder: true } : {}),
@@ -753,7 +731,10 @@ async function fetchVgpNewPreOrdersWithStatus(
       if (products.length === 0) break;
 
       for (const prod of products) {
-        if (isNonGameRetailTitle(prod.title, prod.product_type)) continue;
+        const tagStr = Array.isArray(prod.tags) ? prod.tags.join(' ') : '';
+        if (isNonGameRetailTitle(prod.title, prod.product_type, tagStr)) {
+          continue;
+        }
         const item = parseVgpProductToRetailItem(
           prod,
           cadToUsdRate,
@@ -763,7 +744,13 @@ async function fetchVgpNewPreOrdersWithStatus(
             allowUnavailable: true,
           },
         );
-        if (!item || isStandaloneToyListing(item)) continue;
+        if (
+          !item ||
+          isStandaloneToyListing(item) ||
+          isNonGameRetailTitle(item.name, item.productType, tagStr, item)
+        ) {
+          continue;
+        }
         if (
           item.isPreOrder ||
           (item.releaseDate && item.releaseDate >= todayIso)
@@ -847,9 +834,13 @@ async function fetchVgpDealsWithStatus(
     if (products.length === 0) break;
 
     for (const prod of products) {
-      if (isNonGameRetailTitle(prod.title, prod.product_type)) continue;
+      const tagStr = Array.isArray(prod.tags) ? prod.tags.join(' ') : '';
+      if (isNonGameRetailTitle(prod.title, prod.product_type, tagStr)) continue;
       const item = parseVgpProductToRetailItem(prod, cadToUsdRate, true);
-      if (item) {
+      if (
+        item &&
+        !isNonGameRetailTitle(item.name, item.productType, tagStr, item)
+      ) {
         deals.push(item);
       }
     }
@@ -1017,6 +1008,8 @@ interface PnpWooProduct {
     currency_code: string;
     currency_minor_unit?: number;
   };
+  categories?: Array<{ name?: string; slug?: string }>;
+  tags?: Array<{ name?: string }>;
   attributes?: Array<{
     name: string;
     taxonomy: string;
@@ -1051,11 +1044,31 @@ function parsePnpProductToRetailItem(
     ? Math.round(((regularPriceUsd - salePriceUsd) / regularPriceUsd) * 100)
     : 0;
 
+  const attributes: Record<string, string> = {};
+  for (const attr of prod.attributes || []) {
+    const key = decodeHtmlEntities(attr.name || '').trim();
+    const val = (attr.terms || [])
+      .map((t) => decodeHtmlEntities(t.name || '').trim())
+      .filter(Boolean)
+      .join(', ');
+    if (key && val) {
+      attributes[key] = val;
+    }
+  }
+  const categories = (prod.categories || [])
+    .map((c) => decodeHtmlEntities(c.name || '').trim())
+    .filter(Boolean);
+  const tags = (prod.tags || [])
+    .map((t) => decodeHtmlEntities(t.name || '').trim())
+    .filter(Boolean);
+
   // Extract platform attribute if available
   const platAttr = (prod.attributes || []).find(
     (a) => a.taxonomy === 'pa_platform' || a.name?.toLowerCase() === 'platform',
   );
-  const platName = platAttr?.terms?.[0]?.name;
+  const platName = platAttr?.terms?.[0]?.name
+    ? decodeHtmlEntities(platAttr.terms[0].name).trim()
+    : undefined;
 
   const decodedName = decodeHtmlEntities(prod.name);
   const releaseDate =
@@ -1065,6 +1078,20 @@ function parsePnpProductToRetailItem(
   const isPreOrder =
     // Safe regex boundary: matches WooCommerce/PNP storefront `pre-order`/`preorder` status token in decoded title.
     options?.isPreOrder || /\bpre[\s-]?order\b/i.test(decodedName);
+
+  const pnpProductType = attributes['Product Type'] || undefined;
+  const manufacturer = normalizeStoreManufacturer(attributes['Manufacturer']);
+  const classified = classifyStorefrontProduct({
+    store: 'PNP Games',
+    title: decodedName,
+    platform: platName,
+    productType: pnpProductType,
+    categories,
+    tags,
+    attributes,
+    manufacturer,
+    categoryHint,
+  });
 
   return {
     store: 'PNP Games',
@@ -1076,6 +1103,13 @@ function parsePnpProductToRetailItem(
     percentSavings: discountPct,
     url: prod.permalink,
     platform: platName || undefined,
+    ...(pnpProductType ? { productType: pnpProductType } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+    ...(categories.length > 0 ? { categories } : {}),
+    ...(Object.keys(attributes).length > 0 ? { attributes } : {}),
+    ...(classified.condition ? { condition: classified.condition } : {}),
+    ...(classified.region ? { region: classified.region } : {}),
+    ...(manufacturer ? { manufacturer } : {}),
     onlineAvailability: Boolean(prod.is_in_stock),
     categoryHint,
     ...(isPreOrder ? { isPreOrder: true } : {}),
@@ -1132,7 +1166,6 @@ async function fetchPnpPreOrdersWithStatus(
     if (!Array.isArray(products) || products.length === 0) break;
 
     for (const prod of products) {
-      if (isNonGameRetailTitle(prod.name)) continue;
       const item = parsePnpProductToRetailItem(
         prod,
         cadToUsdRate,
@@ -1140,7 +1173,18 @@ async function fetchPnpPreOrdersWithStatus(
         'game',
         { allowOutOfStock: true, isPreOrder: true },
       );
-      if (!item || isStandaloneToyListing(item)) continue;
+      if (
+        !item ||
+        isStandaloneToyListing(item) ||
+        isNonGameRetailTitle(
+          item.name,
+          item.productType,
+          item.tags?.join(' '),
+          item,
+        )
+      ) {
+        continue;
+      }
       items.push(item);
     }
 
@@ -1216,9 +1260,16 @@ async function fetchPnpDealsWithStatus(
     if (!Array.isArray(products) || products.length === 0) break;
 
     for (const prod of products) {
-      if (isNonGameRetailTitle(prod.name)) continue;
       const item = parsePnpProductToRetailItem(prod, cadToUsdRate, true);
-      if (item) {
+      if (
+        item &&
+        !isNonGameRetailTitle(
+          item.name,
+          item.productType,
+          item.tags?.join(' '),
+          item,
+        )
+      ) {
         deals.push(item);
       }
     }
@@ -1649,9 +1700,10 @@ export async function fetchRetailBackCatalogSlice(
       const data = (await res.json()) as { products?: VgpShopifyProduct[] };
       const products = Array.isArray(data?.products) ? data.products : [];
       for (const prod of products) {
+        const tagStr = Array.isArray(prod.tags) ? prod.tags.join(' ') : '';
         if (
           !prod.title ||
-          isNonGameRetailTitle(prod.title, prod.product_type)
+          isNonGameRetailTitle(prod.title, prod.product_type, tagStr)
         ) {
           continue;
         }
@@ -1662,7 +1714,13 @@ export async function fetchRetailBackCatalogSlice(
           'game',
           { allowUnavailable: true },
         );
-        if (!item || isStandaloneToyListing(item)) continue;
+        if (
+          !item ||
+          isStandaloneToyListing(item) ||
+          isNonGameRetailTitle(item.name, item.productType, tagStr, item)
+        ) {
+          continue;
+        }
         const resolvedPlat =
           resolveRetailPlatformId(item.platform, item.name) ??
           target.platformId;
@@ -1688,8 +1746,6 @@ export async function fetchRetailBackCatalogSlice(
     const list = Array.isArray(products) ? products : [];
     for (const prod of list) {
       if (!prod.name) continue;
-      const decodedName = decodeHtmlEntities(prod.name).trim();
-      if (!decodedName || isNonGameRetailTitle(decodedName)) continue;
       const item = parsePnpProductToRetailItem(
         prod,
         DEFAULT_CAD_TO_USD_RATE,
@@ -1697,7 +1753,18 @@ export async function fetchRetailBackCatalogSlice(
         'game',
         { allowOutOfStock: true },
       );
-      if (!item || isStandaloneToyListing(item)) continue;
+      if (
+        !item ||
+        isStandaloneToyListing(item) ||
+        isNonGameRetailTitle(
+          item.name,
+          item.productType,
+          item.tags?.join(' '),
+          item,
+        )
+      ) {
+        continue;
+      }
       const resolvedPlat = resolveRetailPlatformId(item.platform, item.name);
       if (resolvedPlat === target.platformId) {
         items.push(item);
@@ -1748,38 +1815,21 @@ export interface CandidateToy {
   region?: string | null;
 }
 
-// Safe regex boundary: matches closed toy-line product markers (`amiibo`, Skylanders figure subtypes, Starlink packs).
-const STANDALONE_TOY_PRODUCT_REGEX =
-  /\b(amiibo|skylanders?\s+(?:trap|creation\s+crystal|sensei|superchargers?\s+vehicle|giants?\s+figure|swap\s+force\s+figure)|starlink\s*:?\s*(?:battle\s+for\s+atlas\s*)?(?:weapon|starship|ship|pilot)\s+pack)\b/i;
-
-// Safe regex boundary: detects retail game+toy retail bundle packaging (`Starter Pack`, `Game + amiibo`, etc.).
-const GAME_WITH_TOY_BUNDLE_REGEX =
-  /\b(starter\s+pack|game\s*(?:&|and|\+)\s*amiibo|bundle|collector'?s\s+edition|limited\s+edition)\b/i;
-
-// Safe regex boundary: rejects non-toy protective/storage accessories (`Carrying Case`, `Protector`, `Binder`, etc.).
-const TOY_ACCESSORY_EXCLUSION_REGEX =
-  /\b(carrying\s+case|storage\s+case|display\s+case|clear\s+box|protector|pouch|travel\s+bag|nfc\s+reader|binder|album|diorama\s+kit)\b/i;
-
 /**
  * Returns true if the product title or categoryHint indicates a standalone toy/amiibo figure
  * rather than a video game.
  */
 export function isStandaloneToyListing(product: RetailDealItem): boolean {
-  if ('categoryHint' in product && product.categoryHint === 'toy') {
-    return !GAME_WITH_TOY_BUNDLE_REGEX.test(product.name);
-  }
-  const decoded = decodeHtmlEntities(product.name || '');
-  if (
-    STANDALONE_TOY_PRODUCT_REGEX.test(decoded) &&
-    !GAME_WITH_TOY_BUNDLE_REGEX.test(decoded)
-  ) {
-    return true;
-  }
-  // Safe regex boundary: matches explicit `amiibo` platform field from Shopify/WooCommerce retail feed metadata.
-  if (product.platform && /\bamiibo\b/i.test(product.platform)) {
-    return !GAME_WITH_TOY_BUNDLE_REGEX.test(decoded);
-  }
-  return false;
+  return isStandaloneToyListingFromInput({
+    store: product.store,
+    title: product.name,
+    platform: product.platform,
+    productType: product.productType,
+    tags: product.tags,
+    categories: product.categories,
+    attributes: product.attributes,
+    categoryHint: product.categoryHint,
+  });
 }
 
 /**
@@ -1794,7 +1844,12 @@ export function matchRetailGameProduct(
   if (
     isStandaloneToyListing(product) ||
     (product.categoryHint !== 'toy' &&
-      isStorefrontNonGameOrMultiBoxBundle(product.name, product.productType))
+      isStorefrontNonGameOrMultiBoxBundle(
+        product.name,
+        product.productType,
+        Array.isArray(product.tags) ? product.tags.join(' ') : undefined,
+        product,
+      ))
   ) {
     return null;
   }
@@ -1962,6 +2017,14 @@ function seriesMatchesHint(
   );
 }
 
+// Safe regex boundary: detects retail game+toy retail bundle packaging (`Starter Pack`, `Game + amiibo`, etc.).
+const GAME_WITH_TOY_BUNDLE_REGEX =
+  /\b(starter\s+pack|game\s*(?:&|and|\+)\s*amiibo|bundle|collector'?s\s+edition|limited\s+edition)\b/i;
+
+// Safe regex boundary: rejects non-toy protective/storage accessories (`Carrying Case`, `Protector`, `Binder`, etc.).
+const TOY_ACCESSORY_EXCLUSION_REGEX =
+  /\b(carrying\s+case|storage\s+case|display\s+case|clear\s+box|protector|pouch|travel\s+bag|nfc\s+reader|binder|album|diorama\s+kit)\b/i;
+
 /**
  * Matches a retail product listing to a candidate toy from the database.
  * Returns the matched toy's `id` (slug) or null if no confident match is found.
@@ -1978,7 +2041,10 @@ export function matchRetailToyProduct(
     return null;
   }
   // Safe regex boundary: closed set of secondhand condition tags on storefront listings.
-  if (/\b(used|pre-owned|preowned|loose)\b/i.test(rawName)) {
+  if (
+    product.condition === 'used' ||
+    /\b(used|pre-owned|preowned|loose)\b/i.test(rawName)
+  ) {
     return null;
   }
 

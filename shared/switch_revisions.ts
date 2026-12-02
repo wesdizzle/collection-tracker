@@ -889,7 +889,8 @@ export function parseSwitchRevisionsCsv(
         rom_crc: null,
         serial_code: serialCode,
         barcode: null,
-        publisher: comments,
+        publisher: null,
+        notes: comments,
         source: 'nintendo_revised',
       });
     } else {
@@ -897,8 +898,8 @@ export function parseSwitchRevisionsCsv(
       if (!existing.serial_code && serialCode) {
         existing.serial_code = serialCode;
       }
-      if (!existing.publisher && comments) {
-        existing.publisher = comments;
+      if (!existing.notes && comments) {
+        existing.notes = comments;
       }
     }
   };

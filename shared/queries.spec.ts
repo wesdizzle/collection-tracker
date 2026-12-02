@@ -513,8 +513,8 @@ describe('resolveLocalizedReleaseTitle', () => {
         `INSERT INTO games (id, stable_id, title, platform_id) VALUES ('1', 1, 'Demo Game Base', 13)`,
       ).run();
       db.prepare(
-        `INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source, serial_code, canonical_title, publisher)
-         VALUES ('r1', 1, 'USA', 999, 'dat', 'SLUS-001', 'Demo Game Canonical', 'Demo Pub')`,
+        `INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source, serial_code, canonical_title, publisher, notes)
+         VALUES ('r1', 1, 'USA', 999, 'dat', 'SLUS-001', 'Demo Game Canonical', 'Demo Pub', 'Complete on cart')`,
       ).run();
 
       const listPlan = db
@@ -563,7 +563,8 @@ describe('resolveLocalizedReleaseTitle', () => {
       expect(releasesRow['is_source_verified']).toBe(1);
       expect(releasesRow['serial_code']).toBe('SLUS-001');
       expect(releasesRow['title']).toBe('Demo Game Canonical');
-      expect(releasesRow['comments']).toBe('Demo Pub');
+      expect(releasesRow['publisher']).toBe('Demo Pub');
+      expect(releasesRow['comments']).toBe('Complete on cart');
 
       // Phase 5 Category B bidirectional version_parent companion queries remain index-backed
       db.exec(`

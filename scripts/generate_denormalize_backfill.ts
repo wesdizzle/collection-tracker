@@ -32,6 +32,7 @@ interface BackfillCandidateRow {
   target_serial: string | null;
   target_title: string | null;
   target_publisher: string | null;
+  target_notes: string | null;
   needs_clear: number;
 }
 
@@ -89,6 +90,7 @@ export function generateDenormalizeBackfill(
       'serial_code',
       'canonical_title',
       'publisher',
+      'notes',
     ];
     const missingCols = requiredCols.filter((c) => !grCols.has(c));
     if (missingCols.length > 0) {
@@ -113,6 +115,7 @@ export function generateDenormalizeBackfill(
                 cr.serial_code AS target_serial,
                 cr.raw_title AS target_title,
                 cr.publisher AS target_publisher,
+                cr.notes AS target_notes,
                 CASE
                   WHEN gr.canonical_release_id IS NULL OR cr.id IS NULL THEN 1
                   ELSE 0
@@ -127,6 +130,7 @@ export function generateDenormalizeBackfill(
              OR gr.serial_code IS NOT cr.serial_code
              OR gr.canonical_title IS NOT cr.raw_title
              OR gr.publisher IS NOT cr.publisher
+             OR gr.notes IS NOT cr.notes
            )
          ) OR (
            (gr.canonical_release_id IS NULL OR cr.id IS NULL)
@@ -135,6 +139,7 @@ export function generateDenormalizeBackfill(
              OR gr.serial_code IS NOT NULL
              OR gr.canonical_title IS NOT NULL
              OR gr.publisher IS NOT NULL
+             OR gr.notes IS NOT NULL
            )
          )
          ORDER BY gr.id ASC`,
@@ -149,7 +154,7 @@ export function generateDenormalizeBackfill(
       if (row.needs_clear === 1) {
         totalClearedRows++;
         statements.push(
-          `UPDATE game_releases SET verified_source = NULL, serial_code = NULL, canonical_title = NULL, publisher = NULL WHERE id = ${escapeSql(row.id)} AND (verified_source IS NOT NULL OR serial_code IS NOT NULL OR canonical_title IS NOT NULL OR publisher IS NOT NULL);`,
+          `UPDATE game_releases SET verified_source = NULL, serial_code = NULL, canonical_title = NULL, publisher = NULL, notes = NULL WHERE id = ${escapeSql(row.id)} AND (verified_source IS NOT NULL OR serial_code IS NOT NULL OR canonical_title IS NOT NULL OR publisher IS NOT NULL OR notes IS NOT NULL);`,
         );
       } else {
         totalBackfilledRows++;
@@ -157,8 +162,9 @@ export function generateDenormalizeBackfill(
         const serSql = escapeSql(row.target_serial);
         const titleSql = escapeSql(row.target_title);
         const pubSql = escapeSql(row.target_publisher);
+        const notesSql = escapeSql(row.target_notes);
         statements.push(
-          `UPDATE game_releases SET verified_source = ${srcSql}, serial_code = ${serSql}, canonical_title = ${titleSql}, publisher = ${pubSql} WHERE id = ${escapeSql(row.id)} AND (verified_source IS NOT ${srcSql} OR serial_code IS NOT ${serSql} OR canonical_title IS NOT ${titleSql} OR publisher IS NOT ${pubSql});`,
+          `UPDATE game_releases SET verified_source = ${srcSql}, serial_code = ${serSql}, canonical_title = ${titleSql}, publisher = ${pubSql}, notes = ${notesSql} WHERE id = ${escapeSql(row.id)} AND (verified_source IS NOT ${srcSql} OR serial_code IS NOT ${serSql} OR canonical_title IS NOT ${titleSql} OR publisher IS NOT ${pubSql} OR notes IS NOT ${notesSql});`,
         );
       }
     }

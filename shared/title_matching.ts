@@ -1120,7 +1120,7 @@ const METADATA_BRACKET_INNER_RE =
 
 // Safe regex boundary: closed trailing retail condition/region/edition storefront tags at end of title.
 const TRAILING_STORE_TAG_RE =
-  /\s*(?:[,:\-–—]\s*(?:pal(?:\s+import)?|eur(?:ope)?(?:\s+import)?|uk(?:\s+import)?|jpn?(?:\s+import)?|asia(?:n)?(?:\s+(?:english|import))?|dlc\s+may\s+not\s+be\s+included|brand\s+new|new|used|pre-?owned|cib|loose|complete|sealed|disc\s+only|regular\s+edition|(?:event\s+)?exclusive|retail|various\s+platforms|eu\/na|eu\/us)|\s+(?:pal(?:\s+import)?|eur(?:ope)?(?:\s+import)?|uk(?:\s+import)?|jpn?(?:\s+import)?|asia(?:n)?(?:\s+(?:english|import))?|dlc\s+may\s+not\s+be\s+included|brand\s+new|pre-?owned|eu\/na|eu\/us))\s*$/i;
+  /\s*(?:[,:\-–—]\s*(?:pal(?:\s+import)?|eur(?:ope)?(?:\s+import)?|uk(?:\s+import)?|jpn?(?:\s+import)?|asia(?:n)?(?:\s+(?:english|import))?|import|dlc\s+may\s+not\s+be\s+included|online\s+only|brand\s+new(?:\s*(?:&|and)\s*sealed)?|factory\s+sealed|new|used|pre-?owned|cib|loose|complete|sealed|disc\s+only|no\s+manual|regular\s+edition|(?:event\s+)?exclusive|retail|various\s+platforms|eu\/na|eu\/us)|\s+(?:pal(?:\s+import)?|eur(?:ope)?(?:\s+import)?|uk(?:\s+import)?|jpn?(?:\s+import)?|asia(?:n)?(?:\s+(?:english|import))?|dlc\s+may\s+not\s+be\s+included|online\s+only|brand\s+new(?:\s*(?:&|and)\s*sealed)?|pre-?owned|eu\/na|eu\/us)|[-–—]\s*Complete(?:\s+in\s+Box)?\s+with\s+(?:Game|Display|Poster|Stickers|Soundtrack|Steelbook|Art\s*Book|Map|Watch|Guitar|Drums|Microphone|Figure)\b.*$)\s*$/i;
 
 // Safe regex boundary: anchored leading retail banner prefixes (`Online Exclusive Edition:`, `Backers - DE#N:`).
 const LEADING_STORE_BANNER_PREFIX_RE =

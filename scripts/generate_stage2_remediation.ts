@@ -198,6 +198,7 @@ interface CanonicalRow {
   serial_code: string | null;
   barcode: string | null;
   publisher: string | null;
+  notes: string | null;
   source: string;
   created_at: string | null;
   also_released_as: string | null;
@@ -390,7 +391,7 @@ function recomputeAndConsolidateCanonicalReleases(
   const rows = db
     .prepare(
       `SELECT id, platform_id, raw_title, normalized_title, region, variants,
-              rom_name, rom_crc, serial_code, barcode, publisher, source,
+              rom_name, rom_crc, serial_code, barcode, publisher, notes, source,
               created_at, also_released_as, packin_host_normalized_title,
               redump_disc_id
        FROM canonical_releases
@@ -454,6 +455,7 @@ function recomputeAndConsolidateCanonicalReleases(
      SET serial_code = COALESCE(serial_code, ?),
          barcode = COALESCE(barcode, ?),
          publisher = COALESCE(publisher, ?),
+         notes = COALESCE(notes, ?),
          also_released_as = COALESCE(also_released_as, ?),
          packin_host_normalized_title = COALESCE(packin_host_normalized_title, ?),
          redump_disc_id = COALESCE(redump_disc_id, ?)
@@ -466,7 +468,8 @@ function recomputeAndConsolidateCanonicalReleases(
          verified_source = ?,
          serial_code = ?,
          canonical_title = ?,
-         publisher = ?
+         publisher = ?,
+         notes = ?
      WHERE id = ?`,
   );
   const unlinkReleaseStmt = db.prepare(
@@ -475,7 +478,8 @@ function recomputeAndConsolidateCanonicalReleases(
          verified_source = NULL,
          serial_code = NULL,
          canonical_title = NULL,
-         publisher = NULL
+         publisher = NULL,
+         notes = NULL
      WHERE id = ?`,
   );
   const deleteUserReleaseZeroStmt = db.prepare(
@@ -578,6 +582,7 @@ function recomputeAndConsolidateCanonicalReleases(
         candidate.serial_code,
         candidate.barcode,
         candidate.publisher,
+        candidate.notes ?? null,
         candidate.also_released_as,
         candidate.packin_host_normalized_title,
         candidate.redump_disc_id,
@@ -586,6 +591,7 @@ function recomputeAndConsolidateCanonicalReleases(
       matchKeeper.serial_code ||= candidate.serial_code;
       matchKeeper.barcode ||= candidate.barcode;
       matchKeeper.publisher ||= candidate.publisher;
+      matchKeeper.notes ||= candidate.notes;
       matchKeeper.also_released_as ||= candidate.also_released_as;
 
       for (const lr of linked) {
@@ -623,6 +629,7 @@ function recomputeAndConsolidateCanonicalReleases(
               matchKeeper.serial_code,
               matchKeeper.raw_title,
               matchKeeper.publisher,
+              matchKeeper.notes ?? null,
               lr.id,
             );
           } else {
@@ -640,6 +647,7 @@ function recomputeAndConsolidateCanonicalReleases(
             matchKeeper.serial_code,
             matchKeeper.raw_title,
             matchKeeper.publisher,
+            matchKeeper.notes ?? null,
             lr.id,
           );
         }
@@ -665,7 +673,8 @@ function runC4dUnlinkAndRomancingPrep(
          verified_source = NULL,
          serial_code = NULL,
          canonical_title = NULL,
-         publisher = NULL
+         publisher = NULL,
+         notes = NULL
      WHERE id = '57049-3' AND canonical_release_id IS NOT NULL`,
   ).run();
 
@@ -727,7 +736,8 @@ function runC4dUnlinkAndRomancingPrep(
          verified_source = NULL,
          serial_code = NULL,
          canonical_title = NULL,
-         publisher = NULL
+         publisher = NULL,
+         notes = NULL
      WHERE id = ?`,
   );
 
@@ -798,7 +808,7 @@ function applyOd1TheMessengerFix(db: Database.Database): {
 
   const cr1191406 = db
     .prepare(
-      `SELECT id, raw_title, serial_code, publisher, source FROM canonical_releases WHERE id = 1191406`,
+      `SELECT id, raw_title, serial_code, publisher, notes, source FROM canonical_releases WHERE id = 1191406`,
     )
     .get() as
     | {
@@ -806,12 +816,13 @@ function applyOd1TheMessengerFix(db: Database.Database): {
         raw_title: string;
         serial_code: string | null;
         publisher: string | null;
+        notes: string | null;
         source: string;
       }
     | undefined;
   const cr1191405 = db
     .prepare(
-      `SELECT id, raw_title, serial_code, publisher, source FROM canonical_releases WHERE id = 1191405`,
+      `SELECT id, raw_title, serial_code, publisher, notes, source FROM canonical_releases WHERE id = 1191405`,
     )
     .get() as
     | {
@@ -819,6 +830,7 @@ function applyOd1TheMessengerFix(db: Database.Database): {
         raw_title: string;
         serial_code: string | null;
         publisher: string | null;
+        notes: string | null;
         source: string;
       }
     | undefined;
@@ -833,7 +845,8 @@ function applyOd1TheMessengerFix(db: Database.Database): {
              verified_source = ?,
              serial_code = ?,
              canonical_title = ?,
-             publisher = ?
+             publisher = ?,
+             notes = ?
          WHERE id = '1668-1'`,
       )
       .run(
@@ -842,6 +855,7 @@ function applyOd1TheMessengerFix(db: Database.Database): {
         cr1191406.serial_code,
         cr1191406.raw_title,
         cr1191406.publisher,
+        cr1191406.notes ?? null,
       );
     updated1668_1 = info.changes > 0;
   }
@@ -856,7 +870,8 @@ function applyOd1TheMessengerFix(db: Database.Database): {
              verified_source = ?,
              serial_code = ?,
              canonical_title = ?,
-             publisher = ?
+             publisher = ?,
+             notes = ?
          WHERE id = '1667-1'`,
       )
       .run(
@@ -865,6 +880,7 @@ function applyOd1TheMessengerFix(db: Database.Database): {
         cr1191405.serial_code,
         cr1191405.raw_title,
         cr1191405.publisher,
+        cr1191405.notes ?? null,
       );
     updated1667_1 = info.changes > 0;
   }
@@ -913,7 +929,7 @@ function linkNonDatAndKnownPostReconcile(
     | undefined;
   const cr1208102 = db
     .prepare(
-      `SELECT id, raw_title, serial_code, publisher, source FROM canonical_releases WHERE id = 1208102`,
+      `SELECT id, raw_title, serial_code, publisher, notes, source FROM canonical_releases WHERE id = 1208102`,
     )
     .get() as
     | {
@@ -921,6 +937,7 @@ function linkNonDatAndKnownPostReconcile(
         raw_title: string;
         serial_code: string | null;
         publisher: string | null;
+        notes: string | null;
         source: string;
       }
     | undefined;
@@ -937,7 +954,8 @@ function linkNonDatAndKnownPostReconcile(
              verified_source = ?,
              serial_code = ?,
              canonical_title = ?,
-             publisher = ?
+             publisher = ?,
+             notes = ?
          WHERE id = '62096-1'`,
       ).run(
         cr1208102.id,
@@ -945,6 +963,7 @@ function linkNonDatAndKnownPostReconcile(
         cr1208102.serial_code,
         cr1208102.raw_title,
         cr1208102.publisher,
+        cr1208102.notes,
       );
       linkedCount++;
     }
@@ -973,7 +992,7 @@ function linkNonDatAndKnownPostReconcile(
   const canonicals = db
     .prepare(
       `SELECT id, platform_id, raw_title, normalized_title, region, variants,
-              rom_name, rom_crc, serial_code, barcode, publisher, source,
+              rom_name, rom_crc, serial_code, barcode, publisher, notes, source,
               created_at, also_released_as, packin_host_normalized_title,
               redump_disc_id
        FROM canonical_releases
@@ -1057,6 +1076,7 @@ function linkNonDatAndKnownPostReconcile(
          serial_code = ?,
          canonical_title = ?,
          publisher = ?,
+         notes = ?,
          barcode = COALESCE(barcode, ?),
          variants = COALESCE(variants, ?)
      WHERE id = ?`,
@@ -1260,6 +1280,7 @@ function linkNonDatAndKnownPostReconcile(
       winner.serial_code,
       winner.raw_title,
       winner.publisher,
+      winner.notes ?? null,
       winner.barcode,
       rel.variants ? null : winner.variants,
       rel.id,
@@ -1297,6 +1318,7 @@ function consolidateSameGameDuplicateReleases(
     verified_source: string | null;
     canonical_title: string | null;
     publisher: string | null;
+    notes: string | null;
     c_raw_title: string | null;
     c_variants: string | null;
   }
@@ -1329,7 +1351,7 @@ function consolidateSameGameDuplicateReleases(
     `SELECT gr.id, gr.game_id, g.title AS game_title, g.platform_id,
             gr.region, gr.variants, gr.rom_name, gr.rom_crc, gr.barcode,
             gr.serial_code, gr.canonical_release_id, gr.verified_source,
-            gr.canonical_title, gr.publisher,
+            gr.canonical_title, gr.publisher, gr.notes,
             cr.raw_title AS c_raw_title, cr.variants AS c_variants
      FROM game_releases gr
      JOIN games g ON g.stable_id = gr.game_id
@@ -1352,6 +1374,7 @@ function consolidateSameGameDuplicateReleases(
          serial_code = ?,
          canonical_title = ?,
          publisher = ?,
+         notes = ?,
          barcode = COALESCE(barcode, ?),
          rom_name = COALESCE(rom_name, ?),
          rom_crc = COALESCE(rom_crc, ?),
@@ -1462,6 +1485,7 @@ function consolidateSameGameDuplicateReleases(
         sibling.serial_code,
         sibling.canonical_title ?? sibling.c_raw_title,
         sibling.publisher,
+        sibling.notes ?? null,
         sibling.barcode,
         sibling.rom_name,
         sibling.rom_crc,

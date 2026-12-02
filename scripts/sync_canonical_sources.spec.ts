@@ -303,7 +303,7 @@ describe('syncCanonicalSources (Multi-Source Adapter Integration)', () => {
 
     expect(summary.linkedNonDatReleases).toBe(1);
 
-    // DAT row absorbed missing barcode + publisher from retail_catalog without creating a duplicate row
+    // DAT row absorbed missing barcode from retail_catalog without overwriting publisher with retail shop name ('VGP')
     const celesteRows = db
       .prepare(
         "SELECT id, source, barcode, publisher FROM canonical_releases WHERE platform_id = 34 AND normalized_title = 'celeste'",
@@ -319,7 +319,7 @@ describe('syncCanonicalSources (Multi-Source Adapter Integration)', () => {
       id: 10,
       source: 'dat',
       barcode: '810105671111',
-      publisher: 'VGP',
+      publisher: null,
     });
 
     // Returnal (id 20) upgraded from ps5db -> serialstation in place, keeping publisher & game_releases link
@@ -689,9 +689,96 @@ describe('syncCanonicalSources (Multi-Source Adapter Integration)', () => {
         `SELECT id, raw_title, publisher FROM canonical_releases WHERE source = 'retail_catalog' AND lower(raw_title) LIKE '%deluxe%'`,
       )
       .get() as
-      | { id: number; raw_title: string; publisher: string }
+      | { id: number; raw_title: string; publisher: string | null }
       | undefined;
     expect(retailDeluxe).toBeDefined();
     expect(retailDeluxe?.raw_title).toBe('Borderlands 3 Deluxe');
+    expect(retailDeluxe?.publisher).toBeNull();
+  });
+
+  it('propagates canonical notes independently from publisher across DAT/Switch sync and preserves cleaned PNP Manufacturer', async () => {
+    fs.writeFileSync(
+      path.join(sourcesDir, 'retail_backcatalog.json'),
+      JSON.stringify({
+        fetchedAt: '2026-12-01T00:00:00Z',
+        boutique: [],
+        lgn: [],
+        retail: [
+          {
+            store: 'PNP Games',
+            sku: 'PNP-YUMIA-P5',
+            upc: '040198003483',
+            name: 'Atelier Yumia - Standard or Launch Edition - PlayStation 5',
+            regularPrice: 69.99,
+            salePrice: 69.99,
+            onSale: false,
+            percentSavings: 0,
+            url: 'https://pnpgamesonline.com/product/atelier-yumia-ps5',
+            platform: 'PlayStation 5',
+            categories: ['PS5 - NEW - GAMES'],
+            attributes: {
+              'Product Type': 'Game',
+              Condition: 'New',
+              Manufacturer: 'Koei Tecmo (EU Import)',
+            },
+            manufacturer: 'Koei Tecmo',
+            onlineAvailability: true,
+          },
+        ],
+      }),
+      'utf8',
+    );
+
+    db.exec(`
+      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, serial_code, publisher, notes, source)
+      VALUES (901, 26, '1-2-Switch', '12switch', 'USA', 'Rev 001 (v1.1.0)', 'LA-H-AACCA-USA', NULL, 'Complete on cart', 'nintendo_revised');
+      INSERT INTO games (stable_id, id, title, platform_id) VALUES (9010, '9010', '1-2-Switch', 26);
+      INSERT INTO game_releases (id, game_id, region, canonical_release_id) VALUES ('9010-1', 9010, 'USA', 901);
+    `);
+
+    const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(tmpDir);
+    try {
+      await syncCanonicalSources({
+        db,
+        sources: ['retail'],
+        sourcesDir,
+        dryRun: false,
+        skipReconcile: true,
+        sqlOutputPath,
+      });
+    } finally {
+      cwdSpy.mockRestore();
+    }
+
+    const pnpCanon = db
+      .prepare(
+        `SELECT raw_title, variants, region, publisher, notes FROM canonical_releases WHERE source = 'retail_catalog'`,
+      )
+      .get() as {
+      raw_title: string;
+      variants: string | null;
+      region: string | null;
+      publisher: string | null;
+      notes: string | null;
+    };
+    expect(pnpCanon).toEqual({
+      raw_title: 'Atelier Yumia',
+      variants: null,
+      region: 'Europe',
+      publisher: 'Koei Tecmo',
+      notes: null,
+    });
+
+    const syncedSwitchRelease = db
+      .prepare(
+        `SELECT verified_source, serial_code, publisher, notes FROM game_releases WHERE id = '9010-1'`,
+      )
+      .get();
+    expect(syncedSwitchRelease).toEqual({
+      verified_source: 'nintendo_revised',
+      serial_code: 'LA-H-AACCA-USA',
+      publisher: null,
+      notes: 'Complete on cart',
+    });
   });
 });

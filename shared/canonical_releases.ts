@@ -27,7 +27,6 @@ import {
   extractLanguageTuple,
   extractRegions,
   extractVariants,
-  isCuratedPsvrDemoDiscTitle,
   isIgnoredFormatRelease,
 } from './source_format.js';
 import {
@@ -39,6 +38,8 @@ import {
   type VoucherBundleDefinition,
 } from './special_labels.js';
 import { normalizeLegacyPlatformId } from './igdb_platforms.js';
+import { isCanonicalNoiseTitle } from './storefront_classifier.js';
+export { isCanonicalNoiseTitle };
 export { VOUCHER_BUNDLES_MISSING_IN_SOURCES, type VoucherBundleDefinition };
 
 export interface CanonicalRelease {
@@ -56,6 +57,7 @@ export interface CanonicalRelease {
   serial_code?: string | null;
   barcode?: string | null;
   publisher?: string | null;
+  notes?: string | null;
   source:
     | 'dat'
     | 'nintendo_revised'
@@ -783,6 +785,7 @@ export function deduplicateDatReleases(
           serial_code: serial || null,
           barcode: null,
           publisher: rel.publisher || null,
+          notes: null,
           source: 'dat',
         },
       });
@@ -849,6 +852,7 @@ export function deduplicateDatReleases(
       prev.serial_code = entry.serial_code;
     }
     if (!prev.publisher && entry.publisher) prev.publisher = entry.publisher;
+    if (!prev.notes && entry.notes) prev.notes = entry.notes;
   }
 
   return dedupedByCrc;
@@ -1634,74 +1638,6 @@ export function getCanonicalSourceTier(
     default:
       return 0;
   }
-}
-
-// Safe regex boundary: pre-linking non-DAT feed filter that discards raw demo, kiosk,
-// budget-reprint, and code-in-a-box strings before IGDB/catalog entity resolution.
-const NOISE_EDITION_RE =
-  /^(?:(?:playstation\s+)?essentials|platinum|the\s+best|budget|demo|trial|beta|alpha)$|\b(?:playstation\s+hits|greatest\s+hits|playstation\s+essentials|platinum\s+hits|best\s+hits|bighit(?:\s+series)?|nintendo\s+selects|player'?s?\s+choice|value\s+selection|welcome\s+price|kiosk(?:\s+(?:demo|disc))?|demo\s*(?:disc|version|edition)|trial\s*(?:disc|version|edition)|beta\s*(?:test|version|build)|alpha\s*(?:test|version|build)|promo(?:tional)?(?:\s+(?:copy|disc))?|press\s*(?:kit|disc)|review\s*(?:copy|disc)|not\s+for\s+resale|nfr|prototype|code[\s-]+in[\s-]+(?:a[\s-]+)?box|ciab)\b/i;
-
-// Safe regex boundary: closed non-retail/reprint tag inside brackets `[...]` / `(...)` stripped during noise evaluation.
-const BRACKET_NOISE_TAG_RE =
-  /[([][^)\]]*\b(?:beta|proto|prototype|demo|kiosk|sample|taikenban|trial(?:\s+(?:version|edition|disc))?|promo(?:tional)?|nfr|not\s+for\s+resale|press\s*(?:kit|disc)|review\s*(?:copy|disc)|playstation\s+hits|greatest\s+hits|playstation\s+essentials|essentials|platinum(?:\s+hits)?|the\s+best|best\s+hits|bighit(?:\s+series)?|nintendo\s+selects|player'?s?\s+choice|value\s+selection|welcome\s+price)\b[^)\]]*[)\]]/i;
-
-// Safe regex boundary: matches trailing delimited budget-reprint label suffixes when normalizing feed noise.
-const TRAILING_BUDGET_REPRINT_RE =
-  /(?:\s*[:\-–—]\s*|\s+)(?:playstation\s+hits|greatest\s+hits|playstation\s+essentials|platinum\s+hits|best\s+hits|the\s+best|bighit\s+series|nintendo\s+selects|player'?s?\s+choice|value\s+selection|welcome\s+price)$/i;
-
-const PLAYSTATION_PLATFORMS = new Set([29, 30, 31, 32, 33, 34, 35]);
-
-// Safe regex boundary: matches trailing delimited PlayStation reprint/demo suffixes without matching genuine anthology titles such as "...: Classics".
-const TRAILING_PS_REPRINT_RE =
-  /\s*[:\-–—]\s*(?:platinum|(?:playstation\s+)?essentials|demo(?:\s+disc)?|trial(?:\s+disc)?|not\s+for\s+resale|nfr|promo(?:tional)?|press\s*kit|review\s*copy)$/i;
-
-// Safe regex boundary: matches explicit non-game voucher/merch/demo merchandise phrases in unstructured storefront titles.
-const EXPLICIT_NON_GAME_TITLE_RE =
-  /\b(?:playable\s+demo|demo\s+disc|trial\s+(?:edition|version|disc)|kiosk\s+(?:demo|disc)|not\s+for\s+resale|digital\s+(?:download\s+)?code|voucher\s+only|download\s+only|code[\s-]+in[\s-]+(?:a[\s-]+)?box|season\s+pass\s+only|soundtrack\s+(?:cd|vinyl|lp|only)|art\s*book\s+only|strategy\s+guide)\b/i;
-
-/**
- * Shared conservative noise/demo/budget-reprint filter across non-DAT sources
- * (`serialstation`, `ps5db`, `retail_catalog`, `lgn`) consistent with Redump/No-Intro DAT filtering.
- * Preserves real titles containing words like "Platinum" (e.g. "Pokémon Platinum") and the three
- * curated boxed PSVR Demo Discs on PS4 (`platformId = 34`).
- */
-export function isCanonicalNoiseTitle(
-  rawTitle: string,
-  platformId?: number | null,
-  edition?: string | null,
-): boolean {
-  const title = (rawTitle || '').trim();
-  if (!title) return true;
-
-  if (platformId === 34 && isCuratedPsvrDemoDiscTitle(title)) {
-    return false;
-  }
-
-  if (edition && NOISE_EDITION_RE.test(edition)) {
-    return true;
-  }
-
-  if (isIgnoredFormatRelease(title, '', platformId ?? undefined)) {
-    return true;
-  }
-
-  if (
-    BRACKET_NOISE_TAG_RE.test(title) ||
-    TRAILING_BUDGET_REPRINT_RE.test(title) ||
-    EXPLICIT_NON_GAME_TITLE_RE.test(title)
-  ) {
-    return true;
-  }
-
-  if (
-    platformId != null &&
-    PLAYSTATION_PLATFORMS.has(platformId) &&
-    TRAILING_PS_REPRINT_RE.test(title)
-  ) {
-    return true;
-  }
-
-  return false;
 }
 
 export interface LinkingGameDescriptor {

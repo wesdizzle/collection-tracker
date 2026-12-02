@@ -10713,6 +10713,19 @@ describe('Worker API Logic', () => {
         expect(barcodedGame).toBeDefined();
         expect(barcodedGame.retail_store).toBe('VGP');
 
+        const barcodedRelPub = db
+          .prepare(
+            `SELECT publisher, verified_source FROM game_releases WHERE game_id = ?`,
+          )
+          .get(barcodedGame.stable_id) as {
+          publisher: string | null;
+          verified_source: string | null;
+        };
+        expect(barcodedRelPub).toEqual({
+          publisher: null,
+          verified_source: 'retail_catalog',
+        });
+
         const rejectedGame = db
           .prepare(`SELECT 1 FROM games WHERE title LIKE '%Random Unverified%'`)
           .get();
@@ -13032,18 +13045,28 @@ describe('Worker API Logic', () => {
         comboId,
       );
 
-      // Add a PSVR curated exemption and a GBA USA unlinked game
+      // Add a PSVR curated exemption, a GBA USA unlinked game, and storefront telemetry fixtures
       db.prepare(
-        `INSERT INTO games (id, title, platform_id, image_url, region) VALUES
-          ('psvr-1', 'PlayStation VR Demo Disc', 26, '/covers/psvr1.jpg', 'USA'),
-          ('gba-miss', 'Unlinked GBA Title', 19, NULL, 'USA')`,
+        `INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source, created_at)
+         VALUES (99501, 26, 'Old Unlinked Store Title', 'oldunlinkedstoretitle', 'USA', 'retail_catalog', datetime('now', '-20 days'))`,
+      ).run();
+      db.prepare(
+        `INSERT INTO games (id, title, platform_id, image_url, region, retail_store) VALUES
+          ('psvr-1', 'PlayStation VR Demo Disc', 26, '/covers/psvr1.jpg', 'USA', NULL),
+          ('gba-miss', 'Unlinked GBA Title', 19, NULL, 'USA', NULL),
+          ('vgp-sole', 'VGP Only Unlinked IGDB', 26, NULL, 'USA', 'VGP')`,
       ).run();
 
       const stats = await recomputeCatalogCoverageStats(mockEnv);
       expect(stats.igdb.modernWestern.comboLinkedCount).toBe(1);
       expect(stats.igdb.modernWestern.igdbLinkedCount).toBe(3);
       expect(stats.igdb.modernWestern.exemptCuratedCount).toBe(1);
-      expect(stats.igdb.usaEnglishWestern.missingIgdbCount).toBe(1);
+      expect(stats.igdb.usaEnglishWestern.missingIgdbCount).toBe(2);
+      expect(stats.storefront).toEqual({
+        unlinkedTotal: 1,
+        unlinkedOlderThan14d: 1,
+        soleStorefrontGamesMissingIgdb: 1,
+      });
 
       const seedStatus = await getBroadCatalogSeedStatus(mockEnv, {
         includeTableBounds: false,
@@ -16258,16 +16281,22 @@ describe('Worker API Logic', () => {
       }
     });
 
-    it('syncWorkerSwitchRevisions persists publisher and links World revisions with serial_code while skipping World without serial_code', async () => {
+    it('syncWorkerSwitchRevisions persists comments in notes, clears publisher, and links World revisions with serial_code while skipping World without serial_code', async () => {
       db.exec(`
         INSERT INTO games (stable_id, id, title, platform_id) VALUES
           (9801, '9801', 'Rune Factory 5', 26),
-          (9802, '9802', 'World No Serial Game', 26);
+          (9802, '9802', 'World No Serial Game', 26),
+          (9803, '9803', 'Legacy Comment Switch Game', 26);
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, serial_code, publisher, notes, source)
+        VALUES (98030, 26, 'Legacy Comment Switch Game', '${normalizeTitleForMatching('Legacy Comment Switch Game')}', 'Europe', 'Rev 000 (v1.0.0)', 'LA-H-LEG01-EUR', 'EUR COPIES ONLY', NULL, 'nintendo_revised');
+        INSERT INTO game_releases (id, game_id, region, variants, canonical_release_id, verified_source, serial_code, canonical_title, publisher, notes)
+        VALUES ('9803-1', 9803, 'Europe', 'Rev 000 (v1.0.0)', 98030, 'nintendo_revised', 'LA-H-LEG01-EUR', 'Legacy Comment Switch Game', 'EUR COPIES ONLY', NULL);
       `);
       const mainCsv = [
-        'Game Name,Rev,Version on Cart,Download Required,Download Size,Region,Cart Code,Comments',
+        'Game Name,Rev,Version on Cart,Download Required,Download Size,Regions,Cart Code,Comments',
         '"Rune Factory 5","001","1.0.1","No","0 MB","World","LA-H-WLD01-WLD","Marvelous"',
         '"World No Serial Game","000","1.0.0","No","0 MB","World","","Mystery Pub"',
+        '"Legacy Comment Switch Game","000","1.0.0","No","0 MB","EUR","LA-H-LEG01-EUR","EUR COPIES ONLY"',
       ].join('\n');
       const emptyCsv =
         'Game Name,Rev,Version on Cart,Download Required,Download Size,Region,Cart Code,Comments\n';
@@ -16294,19 +16323,41 @@ describe('Worker API Logic', () => {
         await syncWorkerSwitchRevisions(mockEnv);
         const linkedWorldWithSerial = db
           .prepare(
-            `SELECT region, serial_code, publisher, verified_source FROM game_releases WHERE game_id = 9801`,
+            `SELECT region, serial_code, publisher, notes, verified_source FROM game_releases WHERE game_id = 9801`,
           )
           .all() as Array<{
           region: string | null;
           serial_code: string | null;
           publisher: string | null;
+          notes: string | null;
           verified_source: string | null;
         }>;
         expect(linkedWorldWithSerial).toHaveLength(1);
         expect(linkedWorldWithSerial[0]).toMatchObject({
           serial_code: 'LA-H-WLD01-WLD',
-          publisher: 'Marvelous',
+          publisher: null,
+          notes: 'Marvelous',
           verified_source: 'nintendo_revised',
+        });
+
+        const migratedLegacy = db
+          .prepare(
+            `SELECT cr.publisher AS cr_pub, cr.notes AS cr_notes, gr.publisher AS gr_pub, gr.notes AS gr_notes
+             FROM game_releases gr
+             JOIN canonical_releases cr ON cr.id = gr.canonical_release_id
+             WHERE gr.game_id = 9803`,
+          )
+          .get() as {
+          cr_pub: string | null;
+          cr_notes: string | null;
+          gr_pub: string | null;
+          gr_notes: string | null;
+        };
+        expect(migratedLegacy).toEqual({
+          cr_pub: null,
+          cr_notes: 'EUR COPIES ONLY',
+          gr_pub: null,
+          gr_notes: 'EUR COPIES ONLY',
         });
 
         const skippedWorldNoSerial = db
@@ -16359,18 +16410,20 @@ describe('Worker API Logic', () => {
         await syncWorkerRetailBackCatalog(mockEnv);
         const row = db
           .prepare(
-            `SELECT platform_id, raw_title, barcode, source FROM canonical_releases WHERE platform_id = 49 AND barcode = '885370804645'`,
+            `SELECT platform_id, raw_title, barcode, publisher, source FROM canonical_releases WHERE platform_id = 49 AND barcode = '885370804645'`,
           )
           .get() as {
           platform_id: number;
           raw_title: string;
           barcode: string;
+          publisher: string | null;
           source: string;
         };
         expect(row).toEqual({
           platform_id: 49,
           raw_title: 'Sunset Overdrive Day One Edition',
           barcode: '885370804645',
+          publisher: null,
           source: 'retail_catalog',
         });
         const cursorRow = db

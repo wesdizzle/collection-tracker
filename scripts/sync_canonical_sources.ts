@@ -315,7 +315,7 @@ export async function syncCanonicalSources(
     const existingStmt = db.prepare(`
       SELECT id, raw_title, normalized_title, region, variants, also_released_as,
              packin_host_normalized_title, redump_disc_id, rom_name, rom_crc,
-             serial_code, barcode, publisher, source
+             serial_code, barcode, publisher, notes, source
       FROM canonical_releases
       WHERE platform_id = ? AND source = 'dat'
     `);
@@ -326,8 +326,8 @@ export async function syncCanonicalSources(
       INSERT INTO canonical_releases (
         platform_id, raw_title, normalized_title, region, variants, also_released_as,
         packin_host_normalized_title, redump_disc_id, rom_name, rom_crc,
-        serial_code, barcode, publisher, source
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'dat')
+        serial_code, barcode, publisher, notes, source
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'dat')
     `);
 
     const updateStmt = isDryRun
@@ -337,7 +337,7 @@ export async function syncCanonicalSources(
       SET raw_title = ?, normalized_title = ?, region = ?, variants = ?,
           also_released_as = ?, packin_host_normalized_title = ?, redump_disc_id = ?,
           rom_name = ?, rom_crc = ?, serial_code = ?, barcode = ?,
-          publisher = ?
+          publisher = ?, notes = ?
       WHERE id = ?
     `);
 
@@ -350,7 +350,7 @@ export async function syncCanonicalSources(
     const unlinkRomNameExpr =
       "CASE WHEN LOWER(COALESCE(rom_name, '')) LIKE '%.psv' THEN rom_name ELSE NULL END";
     const unlinkSetSql = hasDenormalizedCols
-      ? `canonical_release_id = NULL, verified_source = NULL, serial_code = NULL, canonical_title = NULL, publisher = NULL, rom_crc = NULL, rom_name = ${unlinkRomNameExpr}`
+      ? `canonical_release_id = NULL, verified_source = NULL, serial_code = NULL, canonical_title = NULL, publisher = NULL, notes = NULL, rom_crc = NULL, rom_name = ${unlinkRomNameExpr}`
       : `canonical_release_id = NULL, rom_crc = NULL, rom_name = ${unlinkRomNameExpr}`;
 
     const hasLinkedReleaseStmt = db.prepare(
@@ -380,7 +380,8 @@ export async function syncCanonicalSources(
                  verified_source = 'dat',
                  serial_code = ?,
                  canonical_title = ?,
-                 publisher = ?
+                 publisher = ?,
+                 notes = ?
              WHERE canonical_release_id = ?`,
           )
         : db.prepare(
@@ -522,6 +523,7 @@ export async function syncCanonicalSources(
         serial_code: string | null;
         barcode: string | null;
         publisher: string | null;
+        notes: string | null;
         source: string;
       }>;
 
@@ -666,6 +668,7 @@ export async function syncCanonicalSources(
         const serialVal = rel.serial_code || null;
         const barcodeVal = rel.barcode || null;
         const publisherVal = rel.publisher || null;
+        const notesVal = rel.notes || null;
 
         if (!existing) {
           if (insertStmt) {
@@ -683,10 +686,11 @@ export async function syncCanonicalSources(
               serialVal,
               barcodeVal,
               publisherVal,
+              notesVal,
             );
           }
           sqlStatements.push(
-            `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, variants, also_released_as, packin_host_normalized_title, redump_disc_id, rom_name, rom_crc, serial_code, barcode, publisher, source) VALUES (${plat.id}, ${escapeSql(rel.raw_title)}, ${escapeSql(rel.normalized_title)}, ${escapeSql(regionVal)}, ${escapeSql(variantsVal)}, ${escapeSql(alsoReleasedVal)}, ${escapeSql(packinVal)}, ${escapeSql(redumpIdVal)}, ${escapeSql(romNameVal)}, ${escapeSql(romCrcVal)}, ${escapeSql(serialVal)}, ${escapeSql(barcodeVal)}, ${escapeSql(publisherVal)}, 'dat') ON CONFLICT DO NOTHING;`,
+            `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, variants, also_released_as, packin_host_normalized_title, redump_disc_id, rom_name, rom_crc, serial_code, barcode, publisher, notes, source) VALUES (${plat.id}, ${escapeSql(rel.raw_title)}, ${escapeSql(rel.normalized_title)}, ${escapeSql(regionVal)}, ${escapeSql(variantsVal)}, ${escapeSql(alsoReleasedVal)}, ${escapeSql(packinVal)}, ${escapeSql(redumpIdVal)}, ${escapeSql(romNameVal)}, ${escapeSql(romCrcVal)}, ${escapeSql(serialVal)}, ${escapeSql(barcodeVal)}, ${escapeSql(publisherVal)}, ${escapeSql(notesVal)}, 'dat') ON CONFLICT DO NOTHING;`,
           );
           insertedCount++;
           platInserted++;
@@ -703,7 +707,8 @@ export async function syncCanonicalSources(
             existing.rom_crc !== romCrcVal ||
             existing.serial_code !== serialVal ||
             existing.barcode !== barcodeVal ||
-            existing.publisher !== publisherVal;
+            existing.publisher !== publisherVal ||
+            existing.notes !== notesVal;
 
           if (hasDiff) {
             if (updateStmt) {
@@ -720,6 +725,7 @@ export async function syncCanonicalSources(
                 serialVal,
                 barcodeVal,
                 publisherVal,
+                notesVal,
                 existing.id,
               );
             }
@@ -727,7 +733,7 @@ export async function syncCanonicalSources(
               ? `WHERE platform_id = ${plat.id} AND rom_name = ${escapeSql(existing.rom_name)}`
               : `WHERE id = ${existing.id}`;
             sqlStatements.push(
-              `UPDATE canonical_releases SET raw_title = ${escapeSql(rel.raw_title)}, normalized_title = ${escapeSql(rel.normalized_title)}, region = ${escapeSql(regionVal)}, variants = ${escapeSql(variantsVal)}, also_released_as = ${escapeSql(alsoReleasedVal)}, packin_host_normalized_title = ${escapeSql(packinVal)}, redump_disc_id = ${escapeSql(redumpIdVal)}, rom_name = ${escapeSql(romNameVal)}, rom_crc = ${escapeSql(romCrcVal)}, serial_code = ${escapeSql(serialVal)}, barcode = ${escapeSql(barcodeVal)}, publisher = ${escapeSql(publisherVal)} ${whereClause};`,
+              `UPDATE canonical_releases SET raw_title = ${escapeSql(rel.raw_title)}, normalized_title = ${escapeSql(rel.normalized_title)}, region = ${escapeSql(regionVal)}, variants = ${escapeSql(variantsVal)}, also_released_as = ${escapeSql(alsoReleasedVal)}, packin_host_normalized_title = ${escapeSql(packinVal)}, redump_disc_id = ${escapeSql(redumpIdVal)}, rom_name = ${escapeSql(romNameVal)}, rom_crc = ${escapeSql(romCrcVal)}, serial_code = ${escapeSql(serialVal)}, barcode = ${escapeSql(barcodeVal)}, publisher = ${escapeSql(publisherVal)}, notes = ${escapeSql(notesVal)} ${whereClause};`,
             );
             const romChanged =
               existing.rom_name !== romNameVal ||
@@ -736,7 +742,8 @@ export async function syncCanonicalSources(
               hasDenormalizedCols &&
               (existing.raw_title !== rel.raw_title ||
                 existing.serial_code !== serialVal ||
-                existing.publisher !== publisherVal);
+                existing.publisher !== publisherVal ||
+                existing.notes !== notesVal);
             if (
               (romChanged || denormChanged) &&
               hasLinkedReleaseStmt.get(existing.id)
@@ -752,6 +759,7 @@ export async function syncCanonicalSources(
                     serialVal,
                     rel.raw_title,
                     publisherVal,
+                    notesVal,
                     existing.id,
                   );
                 } else {
@@ -773,7 +781,7 @@ export async function syncCanonicalSources(
                 : 'NULL';
               if (hasDenormalizedCols) {
                 sqlStatements.push(
-                  `UPDATE game_releases SET rom_name = ${escapeSql(romNameVal)}, rom_crc = ${guardedSqlCrcExpr}, verified_source = 'dat', serial_code = ${escapeSql(serialVal)}, canonical_title = ${escapeSql(rel.raw_title)}, publisher = ${escapeSql(publisherVal)} ${linkedWhere};`,
+                  `UPDATE game_releases SET rom_name = ${escapeSql(romNameVal)}, rom_crc = ${guardedSqlCrcExpr}, verified_source = 'dat', serial_code = ${escapeSql(serialVal)}, canonical_title = ${escapeSql(rel.raw_title)}, publisher = ${escapeSql(publisherVal)}, notes = ${escapeSql(notesVal)} ${linkedWhere};`,
                 );
               } else {
                 sqlStatements.push(
@@ -837,6 +845,7 @@ export async function syncCanonicalSources(
           serial_code: string | null;
           barcode: string | null;
           publisher: string | null;
+          notes: string | null;
           source: string;
           rom_name: string | null;
         };
@@ -865,7 +874,7 @@ export async function syncCanonicalSources(
 
         const selectAllVerifiedPlatStmt = db.prepare(`
           SELECT id, platform_id, raw_title, normalized_title, region, variants,
-                 serial_code, barcode, publisher, source, rom_name
+                 serial_code, barcode, publisher, notes, source, rom_name
           FROM canonical_releases
           WHERE platform_id = ?
         `);
@@ -1005,7 +1014,7 @@ export async function syncCanonicalSources(
 
         const selectNonDatExistingStmt = db.prepare(`
           SELECT id, platform_id, raw_title, normalized_title, region, variants,
-                 serial_code, barcode, publisher, source, rom_name
+                 serial_code, barcode, publisher, notes, source, rom_name
           FROM canonical_releases
           WHERE platform_id = ? AND source = ?
         `);
@@ -1014,15 +1023,15 @@ export async function syncCanonicalSources(
           : db.prepare(`
               INSERT INTO canonical_releases (
                 platform_id, raw_title, normalized_title, region, variants,
-                serial_code, barcode, publisher, source
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                serial_code, barcode, publisher, notes, source
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `);
         const updateNonDatStmt = isDryRun
           ? null
           : db.prepare(`
               UPDATE canonical_releases
               SET raw_title = ?, normalized_title = ?, region = ?, variants = ?,
-                  serial_code = ?, barcode = ?, publisher = ?
+                  serial_code = ?, barcode = ?, publisher = ?, notes = ?
               WHERE id = ?
             `);
         const enrichOtherStmt = isDryRun
@@ -1031,7 +1040,8 @@ export async function syncCanonicalSources(
               UPDATE canonical_releases
               SET serial_code = COALESCE(serial_code, ?),
                   barcode = COALESCE(barcode, ?),
-                  publisher = COALESCE(publisher, ?)
+                  publisher = COALESCE(publisher, ?),
+                  notes = COALESCE(notes, ?)
               WHERE id = ?
             `);
         const upgradeOtherStmt = isDryRun
@@ -1039,7 +1049,7 @@ export async function syncCanonicalSources(
           : db.prepare(`
               UPDATE canonical_releases
               SET source = ?, raw_title = ?, normalized_title = ?, region = ?, variants = ?,
-                  serial_code = ?, barcode = ?, publisher = ?
+                  serial_code = ?, barcode = ?, publisher = ?, notes = ?
               WHERE id = ?
             `);
         const repointReleaseStmt = isDryRun
@@ -1047,7 +1057,7 @@ export async function syncCanonicalSources(
           : hasDenormalizedCols
             ? db.prepare(
                 `UPDATE game_releases
-                 SET canonical_release_id = ?, verified_source = ?, serial_code = ?, canonical_title = ?, publisher = ?
+                 SET canonical_release_id = ?, verified_source = ?, serial_code = ?, canonical_title = ?, publisher = ?, notes = ?
                  WHERE canonical_release_id = ?
                    AND NOT EXISTS (
                      SELECT 1 FROM game_releases gr2
@@ -1091,13 +1101,14 @@ export async function syncCanonicalSources(
             ? null
             : db.prepare(
                 `UPDATE game_releases
-                 SET verified_source = ?, serial_code = ?, canonical_title = ?, publisher = ?
+                 SET verified_source = ?, serial_code = ?, canonical_title = ?, publisher = ?, notes = ?
                  WHERE canonical_release_id = ?
                    AND (
                      verified_source IS NOT ?
                      OR serial_code IS NOT ?
                      OR canonical_title IS NOT ?
                      OR publisher IS NOT ?
+                     OR notes IS NOT ?
                    )`,
               );
         const emitLinkedDenormPropagation = (target: IndexedCanonicalRow) => {
@@ -1109,16 +1120,18 @@ export async function syncCanonicalSources(
               target.serial_code,
               target.raw_title,
               target.publisher,
+              target.notes,
               target.id,
               target.source,
               target.serial_code,
               target.raw_title,
               target.publisher,
+              target.notes,
             );
           }
           const updatedWhere = buildCanonicalNaturalWhere(target);
           sqlStatements.push(
-            `UPDATE game_releases SET verified_source = ${escapeSql(target.source)}, serial_code = ${escapeSql(target.serial_code)}, canonical_title = ${escapeSql(target.raw_title)}, publisher = ${escapeSql(target.publisher)} WHERE canonical_release_id = (SELECT id FROM canonical_releases WHERE ${updatedWhere} ORDER BY id ASC LIMIT 1) AND (verified_source IS NOT ${escapeSql(target.source)} OR serial_code IS NOT ${escapeSql(target.serial_code)} OR canonical_title IS NOT ${escapeSql(target.raw_title)} OR publisher IS NOT ${escapeSql(target.publisher)});`,
+            `UPDATE game_releases SET verified_source = ${escapeSql(target.source)}, serial_code = ${escapeSql(target.serial_code)}, canonical_title = ${escapeSql(target.raw_title)}, publisher = ${escapeSql(target.publisher)}, notes = ${escapeSql(target.notes)} WHERE canonical_release_id = (SELECT id FROM canonical_releases WHERE ${updatedWhere} ORDER BY id ASC LIMIT 1) AND (verified_source IS NOT ${escapeSql(target.source)} OR serial_code IS NOT ${escapeSql(target.serial_code)} OR canonical_title IS NOT ${escapeSql(target.raw_title)} OR publisher IS NOT ${escapeSql(target.publisher)} OR notes IS NOT ${escapeSql(target.notes)});`,
           );
         };
         const syncedNonDatPlatforms = new Set<number>();
@@ -1188,6 +1201,7 @@ export async function syncCanonicalSources(
             serialVal: string | null,
             barcodeVal: string | null,
             publisherVal: string | null,
+            notesVal: string | null,
           ) => {
             const addSerial =
               !target.serial_code && serialVal ? serialVal : null;
@@ -1195,9 +1209,10 @@ export async function syncCanonicalSources(
               !target.barcode && barcodeVal ? barcodeVal : null;
             const addPublisher =
               !target.publisher && publisherVal ? publisherVal : null;
-            if (!addSerial && !addBarcode && !addPublisher) return;
+            const addNotes = !target.notes && notesVal ? notesVal : null;
+            if (!addSerial && !addBarcode && !addPublisher && !addNotes) return;
 
-            const guardKey = `${target.id}::${addSerial || ''}::${addBarcode || ''}::${addPublisher || ''}`;
+            const guardKey = `${target.id}::${addSerial || ''}::${addBarcode || ''}::${addPublisher || ''}::${addNotes || ''}`;
             if (enrichedKeyGuard.has(guardKey)) return;
             enrichedKeyGuard.add(guardKey);
 
@@ -1207,15 +1222,17 @@ export async function syncCanonicalSources(
                 addSerial,
                 addBarcode,
                 addPublisher,
+                addNotes,
                 target.id,
               );
             }
             sqlStatements.push(
-              `UPDATE canonical_releases SET serial_code = COALESCE(serial_code, ${escapeSql(addSerial)}), barcode = COALESCE(barcode, ${escapeSql(addBarcode)}), publisher = COALESCE(publisher, ${escapeSql(addPublisher)}) WHERE id = (SELECT id FROM canonical_releases WHERE ${targetWhere} ORDER BY id ASC LIMIT 1);`,
+              `UPDATE canonical_releases SET serial_code = COALESCE(serial_code, ${escapeSql(addSerial)}), barcode = COALESCE(barcode, ${escapeSql(addBarcode)}), publisher = COALESCE(publisher, ${escapeSql(addPublisher)}), notes = COALESCE(notes, ${escapeSql(addNotes)}) WHERE id = (SELECT id FROM canonical_releases WHERE ${targetWhere} ORDER BY id ASC LIMIT 1);`,
             );
             if (addSerial) target.serial_code = addSerial;
             if (addBarcode) target.barcode = addBarcode;
             if (addPublisher) target.publisher = addPublisher;
+            if (addNotes) target.notes = addNotes;
             emitLinkedDenormPropagation(target);
             updatedCount++;
             srcUpdated++;
@@ -1227,6 +1244,7 @@ export async function syncCanonicalSources(
             const serialVal = rel.serial_code || null;
             const barcodeVal = rel.barcode || null;
             const publisherVal = rel.publisher || null;
+            const notesVal = rel.notes || null;
 
             const exactKey = `${rel.normalized_title}::${regionVal || ''}::${variantsVal || ''}::${serialVal || ''}`;
             const looseKey = `${rel.normalized_title}::${regionVal || ''}::${variantsVal || ''}`;
@@ -1263,6 +1281,7 @@ export async function syncCanonicalSources(
                   serialVal,
                   barcodeVal,
                   publisherVal,
+                  notesVal,
                 );
                 absorbedByHigherTier.set(existing.id, crossMatch);
                 continue;
@@ -1287,7 +1306,8 @@ export async function syncCanonicalSources(
                 existing.variants !== variantsVal ||
                 existing.serial_code !== serialVal ||
                 existing.barcode !== barcodeVal ||
-                existing.publisher !== publisherVal;
+                existing.publisher !== publisherVal ||
+                existing.notes !== notesVal;
 
               if (hasDiff) {
                 const preUpdateWhere = buildCanonicalNaturalWhere(existing);
@@ -1300,16 +1320,18 @@ export async function syncCanonicalSources(
                     serialVal,
                     barcodeVal,
                     publisherVal,
+                    notesVal,
                     existing.id,
                   );
                 }
                 sqlStatements.push(
-                  `UPDATE canonical_releases SET raw_title = ${escapeSql(rel.raw_title)}, normalized_title = ${escapeSql(rel.normalized_title)}, region = ${escapeSql(regionVal)}, variants = ${escapeSql(variantsVal)}, serial_code = ${escapeSql(serialVal)}, barcode = ${escapeSql(barcodeVal)}, publisher = ${escapeSql(publisherVal)} WHERE id = (SELECT id FROM canonical_releases WHERE ${preUpdateWhere} ORDER BY id ASC LIMIT 1);`,
+                  `UPDATE canonical_releases SET raw_title = ${escapeSql(rel.raw_title)}, normalized_title = ${escapeSql(rel.normalized_title)}, region = ${escapeSql(regionVal)}, variants = ${escapeSql(variantsVal)}, serial_code = ${escapeSql(serialVal)}, barcode = ${escapeSql(barcodeVal)}, publisher = ${escapeSql(publisherVal)}, notes = ${escapeSql(notesVal)} WHERE id = (SELECT id FROM canonical_releases WHERE ${preUpdateWhere} ORDER BY id ASC LIMIT 1);`,
                 );
                 const prevDenormDiff =
                   existing.raw_title !== rel.raw_title ||
                   existing.serial_code !== serialVal ||
-                  existing.publisher !== publisherVal;
+                  existing.publisher !== publisherVal ||
+                  existing.notes !== notesVal;
                 existing.raw_title = rel.raw_title;
                 existing.normalized_title = rel.normalized_title;
                 existing.region = regionVal;
@@ -1317,6 +1339,7 @@ export async function syncCanonicalSources(
                 existing.serial_code = serialVal;
                 existing.barcode = barcodeVal;
                 existing.publisher = publisherVal;
+                existing.notes = notesVal;
                 if (prevDenormDiff) {
                   emitLinkedDenormPropagation(existing);
                 }
@@ -1331,6 +1354,7 @@ export async function syncCanonicalSources(
                   poolMatch.serial_code = serialVal;
                   poolMatch.barcode = barcodeVal;
                   poolMatch.publisher = publisherVal;
+                  poolMatch.notes = notesVal;
                   indexRowIntoPlatPool(platPool.byKey, poolMatch);
                 }
                 updatedCount++;
@@ -1344,6 +1368,7 @@ export async function syncCanonicalSources(
                   serialVal,
                   barcodeVal,
                   publisherVal,
+                  notesVal,
                 );
               } else {
                 // Incoming source has higher authority: upgrade existing row in place preserving ID & links.
@@ -1351,6 +1376,7 @@ export async function syncCanonicalSources(
                 const mergedSerial = serialVal || crossMatch.serial_code;
                 const mergedBarcode = barcodeVal || crossMatch.barcode;
                 const mergedPublisher = publisherVal || crossMatch.publisher;
+                const mergedNotes = notesVal || crossMatch.notes;
                 const mergedRegion = regionVal || crossMatch.region;
                 const mergedVariants = variantsVal || crossMatch.variants;
 
@@ -1364,11 +1390,12 @@ export async function syncCanonicalSources(
                     mergedSerial,
                     mergedBarcode,
                     mergedPublisher,
+                    mergedNotes,
                     crossMatch.id,
                   );
                 }
                 sqlStatements.push(
-                  `UPDATE canonical_releases SET source = ${escapeSql(sourceName)}, raw_title = ${escapeSql(rel.raw_title)}, normalized_title = ${escapeSql(rel.normalized_title)}, region = ${escapeSql(mergedRegion)}, variants = ${escapeSql(mergedVariants)}, serial_code = ${escapeSql(mergedSerial)}, barcode = ${escapeSql(mergedBarcode)}, publisher = ${escapeSql(mergedPublisher)} WHERE id = (SELECT id FROM canonical_releases WHERE ${preUpgradeWhere} ORDER BY id ASC LIMIT 1);`,
+                  `UPDATE canonical_releases SET source = ${escapeSql(sourceName)}, raw_title = ${escapeSql(rel.raw_title)}, normalized_title = ${escapeSql(rel.normalized_title)}, region = ${escapeSql(mergedRegion)}, variants = ${escapeSql(mergedVariants)}, serial_code = ${escapeSql(mergedSerial)}, barcode = ${escapeSql(mergedBarcode)}, publisher = ${escapeSql(mergedPublisher)}, notes = ${escapeSql(mergedNotes)} WHERE id = (SELECT id FROM canonical_releases WHERE ${preUpgradeWhere} ORDER BY id ASC LIMIT 1);`,
                 );
                 if (crossMatch.id > 0) {
                   upgradedIds.add(crossMatch.id);
@@ -1381,6 +1408,7 @@ export async function syncCanonicalSources(
                 crossMatch.serial_code = mergedSerial;
                 crossMatch.barcode = mergedBarcode;
                 crossMatch.publisher = mergedPublisher;
+                crossMatch.notes = mergedNotes;
                 emitLinkedDenormPropagation(crossMatch);
                 indexRowIntoPlatPool(platPool.byKey, crossMatch);
                 updatedCount++;
@@ -1398,12 +1426,13 @@ export async function syncCanonicalSources(
                   serialVal,
                   barcodeVal,
                   publisherVal,
+                  notesVal,
                   sourceName,
                 );
                 insertedId = Number(info.lastInsertRowid);
               }
               sqlStatements.push(
-                `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, variants, serial_code, barcode, publisher, source) VALUES (${platId}, ${escapeSql(rel.raw_title)}, ${escapeSql(rel.normalized_title)}, ${escapeSql(regionVal)}, ${escapeSql(variantsVal)}, ${escapeSql(serialVal)}, ${escapeSql(barcodeVal)}, ${escapeSql(publisherVal)}, ${escapeSql(sourceName)});`,
+                `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, variants, serial_code, barcode, publisher, notes, source) VALUES (${platId}, ${escapeSql(rel.raw_title)}, ${escapeSql(rel.normalized_title)}, ${escapeSql(regionVal)}, ${escapeSql(variantsVal)}, ${escapeSql(serialVal)}, ${escapeSql(barcodeVal)}, ${escapeSql(publisherVal)}, ${escapeSql(notesVal)}, ${escapeSql(sourceName)});`,
               );
               const newRow: IndexedCanonicalRow = {
                 id: insertedId,
@@ -1415,6 +1444,7 @@ export async function syncCanonicalSources(
                 serial_code: serialVal,
                 barcode: barcodeVal,
                 publisher: publisherVal,
+                notes: notesVal,
                 source: sourceName,
                 rom_name: null,
               };
@@ -1471,6 +1501,7 @@ export async function syncCanonicalSources(
                       repointTarget.serial_code,
                       repointTarget.raw_title,
                       repointTarget.publisher,
+                      repointTarget.notes,
                       obsolete.id,
                       repointTarget.id,
                     );
@@ -1492,7 +1523,7 @@ export async function syncCanonicalSources(
               const targetWhere = buildCanonicalNaturalWhere(repointTarget);
               if (hasDenormalizedCols) {
                 sqlStatements.push(
-                  `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE ${targetWhere} ORDER BY id ASC LIMIT 1), verified_source = ${escapeSql(repointTarget.source)}, serial_code = ${escapeSql(repointTarget.serial_code)}, canonical_title = ${escapeSql(repointTarget.raw_title)}, publisher = ${escapeSql(repointTarget.publisher)} WHERE canonical_release_id IN (SELECT id FROM canonical_releases WHERE ${obsoleteWhere}) AND NOT EXISTS (SELECT 1 FROM game_releases gr2 WHERE gr2.game_id = game_releases.game_id AND gr2.canonical_release_id = (SELECT id FROM canonical_releases WHERE ${targetWhere} ORDER BY id ASC LIMIT 1) AND gr2.id != game_releases.id);`,
+                  `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE ${targetWhere} ORDER BY id ASC LIMIT 1), verified_source = ${escapeSql(repointTarget.source)}, serial_code = ${escapeSql(repointTarget.serial_code)}, canonical_title = ${escapeSql(repointTarget.raw_title)}, publisher = ${escapeSql(repointTarget.publisher)}, notes = ${escapeSql(repointTarget.notes)} WHERE canonical_release_id IN (SELECT id FROM canonical_releases WHERE ${obsoleteWhere}) AND NOT EXISTS (SELECT 1 FROM game_releases gr2 WHERE gr2.game_id = game_releases.game_id AND gr2.canonical_release_id = (SELECT id FROM canonical_releases WHERE ${targetWhere} ORDER BY id ASC LIMIT 1) AND gr2.id != game_releases.id);`,
                 );
               } else {
                 sqlStatements.push(
@@ -1545,6 +1576,7 @@ export async function syncCanonicalSources(
             serial_code: string | null;
             barcode: string | null;
             publisher: string | null;
+            notes: string | null;
             source: string;
           };
           const verifiedByPlatKey = new Map<string, LinkCandidateRow[]>();
@@ -1553,7 +1585,7 @@ export async function syncCanonicalSources(
             .join(',');
           const verifiedRows = db
             .prepare(
-              `SELECT id, platform_id, raw_title, normalized_title, region, variants, serial_code, barcode, publisher, source
+              `SELECT id, platform_id, raw_title, normalized_title, region, variants, serial_code, barcode, publisher, notes, source
                FROM canonical_releases
                WHERE platform_id IN (${ph})
                  AND COALESCE(source, '') != 'dat'`,
@@ -1602,6 +1634,7 @@ export async function syncCanonicalSources(
                   serial_code: row.serial_code,
                   barcode: row.barcode,
                   publisher: row.publisher,
+                  notes: row.notes,
                   source: row.source,
                 });
               }
@@ -1763,7 +1796,8 @@ export async function syncCanonicalSources(
                        verified_source = ?,
                        serial_code = ?,
                        canonical_title = ?,
-                       publisher = ?
+                       publisher = ?,
+                       notes = ?
                    WHERE id = ? AND canonical_release_id IS NULL`,
                 )
               : db.prepare(
@@ -1972,6 +2006,7 @@ export async function syncCanonicalSources(
                   best.serial_code,
                   best.raw_title,
                   best.publisher,
+                  best.notes,
                   gr.id,
                 );
               } else {
@@ -1985,7 +2020,7 @@ export async function syncCanonicalSources(
             }
             if (hasDenormalizedCols) {
               sqlStatements.push(
-                `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE platform_id = ${gr.platform_id} AND source = ${escapeSql(best.source)} AND normalized_title = ${escapeSql(best.normalized_title)} AND ${sqlNullableEquals('region', best.region)} AND ${sqlNullableEquals('variants', best.variants)} ORDER BY id ASC LIMIT 1), variants = COALESCE(variants, ${escapeSql(effectiveBestVariants)}), barcode = COALESCE(barcode, ${escapeSql(best.barcode)}), verified_source = ${escapeSql(best.source)}, serial_code = ${escapeSql(best.serial_code)}, canonical_title = ${escapeSql(best.raw_title)}, publisher = ${escapeSql(best.publisher)} WHERE id = ${escapeSql(gr.id)} AND canonical_release_id IS NULL;`,
+                `UPDATE game_releases SET canonical_release_id = (SELECT id FROM canonical_releases WHERE platform_id = ${gr.platform_id} AND source = ${escapeSql(best.source)} AND normalized_title = ${escapeSql(best.normalized_title)} AND ${sqlNullableEquals('region', best.region)} AND ${sqlNullableEquals('variants', best.variants)} ORDER BY id ASC LIMIT 1), variants = COALESCE(variants, ${escapeSql(effectiveBestVariants)}), barcode = COALESCE(barcode, ${escapeSql(best.barcode)}), verified_source = ${escapeSql(best.source)}, serial_code = ${escapeSql(best.serial_code)}, canonical_title = ${escapeSql(best.raw_title)}, publisher = ${escapeSql(best.publisher)}, notes = ${escapeSql(best.notes)} WHERE id = ${escapeSql(gr.id)} AND canonical_release_id IS NULL;`,
               );
             } else {
               sqlStatements.push(
@@ -2012,7 +2047,8 @@ export async function syncCanonicalSources(
                verified_source = (SELECT source FROM canonical_releases WHERE id = game_releases.canonical_release_id),
                serial_code = (SELECT serial_code FROM canonical_releases WHERE id = game_releases.canonical_release_id),
                canonical_title = (SELECT raw_title FROM canonical_releases WHERE id = game_releases.canonical_release_id),
-               publisher = (SELECT publisher FROM canonical_releases WHERE id = game_releases.canonical_release_id)
+               publisher = (SELECT publisher FROM canonical_releases WHERE id = game_releases.canonical_release_id),
+               notes = (SELECT notes FROM canonical_releases WHERE id = game_releases.canonical_release_id)
            WHERE canonical_release_id IS NOT NULL`,
         ).run();
       } else {

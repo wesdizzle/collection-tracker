@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import {
   formatCoverageReport,
   generateCoverageReport,
+  summarizeBackCatalogClassification,
 } from './coverage_report.js';
 
 describe('coverage_report', () => {
@@ -205,5 +206,133 @@ describe('coverage_report', () => {
     } finally {
       db.close();
     }
+  });
+
+  it('tracks storefront unlinked age (>14d), sole-storefront games missing IGDB, and summarizeBackCatalogClassification breakdown', () => {
+    const db = new Database(':memory:');
+    try {
+      const schemaSql = fs.readFileSync(
+        path.resolve(process.cwd(), 'migrations', 'schema.sql'),
+        'utf8',
+      );
+      db.exec(schemaSql);
+      db.exec(`
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, publisher, source, created_at)
+        VALUES
+          (401, 26, 'Old Unlinked Retail', 'oldunlinkedretail', 'USA', NULL, 'retail_catalog', datetime('now', '-30 days')),
+          (402, 26, 'Recent Unlinked LGN', 'recentunlinkedlgn', 'USA', NULL, 'lgn', datetime('now', '-2 days')),
+          (403, 35, 'Linked Retail Release', 'linkedretailrelease', 'USA', NULL, 'retail_catalog', datetime('now', '-30 days'));
+
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id, retail_store)
+        VALUES
+          (501, '501', 'Sole Storefront Unlinked IGDB', 35, NULL, 'VGP'),
+          (502, '502', 'Matched IGDB Retail Game', 35, 999001, 'PNP Games');
+
+        INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source)
+        VALUES
+          ('501-1', 501, 'USA', 403, 'retail_catalog');
+      `);
+
+      const report = generateCoverageReport(db);
+      expect(report.storefrontHealth.unlinkedTotal).toBe(2);
+      expect(report.storefrontHealth.unlinkedOlderThan14d).toBe(1);
+      expect(report.storefrontHealth.soleStorefrontGamesMissingIgdb).toBe(1);
+      expect(report.storefrontHealth.bySource).toEqual([
+        {
+          source: 'lgn',
+          total: 1,
+          unlinkedTotal: 1,
+          unlinkedOlderThan14d: 0,
+        },
+        {
+          source: 'retail_catalog',
+          total: 2,
+          unlinkedTotal: 1,
+          unlinkedOlderThan14d: 1,
+        },
+      ]);
+
+      const formatted = formatCoverageReport(report);
+      expect(formatted).toContain(
+        'Storefront Ingestion Health (retail_catalog / lgn)',
+      );
+      expect(formatted).toContain('Sole-Storefront Games Missing IGDB: 1');
+    } finally {
+      db.close();
+    }
+
+    const summary = summarizeBackCatalogClassification({
+      fetchedAt: '2026-12-02T12:00:00Z',
+      boutique: [
+        {
+          store: 'Limited Run Games',
+          id: 'Limited Run Games_1',
+          rawTitle: 'Switch Limited Run #224: Pentiment',
+          cleanTitle: 'Pentiment',
+          platformId: 26,
+          productUrl: 'https://limitedrungames.com/1',
+          productType: 'Games',
+          tags: ['Nintendo Switch'],
+          isAvailable: true,
+          isPreOrder: false,
+        },
+      ],
+      lgn: [
+        {
+          store: 'Limited Game News',
+          id: 'Limited Game News_2',
+          rawTitle: 'Cool Indie Game',
+          cleanTitle: 'Cool Indie Game',
+          platformId: 26,
+          productUrl: 'https://limitedgamenews.com/2',
+          isAvailable: true,
+          isPreOrder: false,
+        },
+      ],
+      retail: [
+        {
+          store: 'PNP Games',
+          sku: 'PNP-1',
+          name: 'Unicorn Overlord (Switch)',
+          regularPrice: 59.99,
+          salePrice: 59.99,
+          onSale: false,
+          percentSavings: 0,
+          url: 'https://pnpgamesonline.com/1',
+          categories: ['SWITCH - NEW - GAMES'],
+          attributes: { 'Product Type': 'Game', Manufacturer: 'Atlus' },
+          onlineAvailability: true,
+        },
+        {
+          store: 'Game Over Videogames',
+          sku: 'GO-1',
+          name: 'Wolfenstein: The New Order',
+          regularPrice: 14.99,
+          salePrice: 14.99,
+          onSale: false,
+          percentSavings: 0,
+          url: 'https://gameovervideogames.com/1',
+          productType: '-PS4:USED',
+          onlineAvailability: true,
+        },
+      ],
+    });
+
+    expect(summary.totalItems).toBe(4);
+    expect(summary.structuredCount).toBe(3);
+    expect(summary.regexFallbackCount).toBe(1);
+    const pnpRow = summary.byStore.find((r) => r.store === 'PNP Games');
+    expect(pnpRow).toMatchObject({
+      total: 1,
+      structured: 1,
+      publisherPopulated: 1,
+      manufacturerPopulated: 1,
+    });
+    const lgnRow = summary.byStore.find((r) => r.store === 'Limited Game News');
+    expect(lgnRow).toMatchObject({
+      total: 1,
+      regexFallback: 1,
+      publisherPopulated: 0,
+    });
   });
 });

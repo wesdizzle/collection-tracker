@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS canonical_releases (
     serial_code TEXT,
     barcode TEXT,
     publisher TEXT,
+    notes TEXT,
     source TEXT NOT NULL DEFAULT 'dat',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     also_released_as TEXT,
@@ -97,7 +98,8 @@ CREATE TABLE IF NOT EXISTS game_releases (
     verified_source TEXT,
     serial_code TEXT,
     canonical_title TEXT,
-    publisher TEXT
+    publisher TEXT,
+    notes TEXT
 );
 
 CREATE TABLE IF NOT EXISTS toys (

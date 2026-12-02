@@ -65,6 +65,7 @@ export interface GameRelease {
   companion_game_id?: string;
   companion_stable_id?: number;
   companion_game_title?: string;
+  publisher?: string | null;
   comments?: string | null;
 }
 

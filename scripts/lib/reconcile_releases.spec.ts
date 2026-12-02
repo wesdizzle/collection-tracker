@@ -690,5 +690,45 @@ describe('reconcile_releases', () => {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
     });
+
+    it('propagates canonical_releases.notes into game_releases.notes when schema has notes column', () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reconcile-notes-'));
+      const dbPath = path.join(tmpDir, 'test.db');
+      const sqlOut = path.join(tmpDir, 'notes.sql');
+      const db = new Database(dbPath);
+      const schemaSql = fs.readFileSync(
+        path.resolve(process.cwd(), 'migrations', 'schema.sql'),
+        'utf8',
+      );
+      db.exec(schemaSql);
+      db.exec(`
+        INSERT INTO games (stable_id, id, title, platform_id) VALUES
+          (8101, '8101', 'Chrono Trigger', 15);
+        INSERT INTO game_releases (id, game_id, region) VALUES
+          ('8101-1', 8101, 'USA');
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_name, rom_crc, publisher, notes, source) VALUES
+          (81001, 15, 'Chrono Trigger (USA)', '${normalizeTitleForMatching('Chrono Trigger (USA)')}', 'USA', 'Chrono Trigger (USA).sfc', 'abcd1234', 'Square', 'First print cart', 'dat');
+      `);
+
+      try {
+        const res = reconcileGameReleasesWithCanonical(db, {
+          sqlOutputPath: sqlOut,
+        });
+        expect(res.reconciledCount).toBe(1);
+        const rel = db
+          .prepare(
+            `SELECT canonical_release_id, publisher, notes FROM game_releases WHERE id = '8101-1'`,
+          )
+          .get();
+        expect(rel).toEqual({
+          canonical_release_id: 81001,
+          publisher: 'Square',
+          notes: 'First print cart',
+        });
+      } finally {
+        db.close();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
   });
 });

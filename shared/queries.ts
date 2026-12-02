@@ -443,7 +443,7 @@ export function buildGameReleasesByGameIdQuery(
               WHEN r.verified_source IN (${VERIFIED_CANONICAL_SOURCES_SQL}) OR r.rom_name IS NOT NULL THEN 1
               ELSE 0
             END as is_source_verified,
-            r.serial_code as serial_code, r.publisher as comments
+            r.serial_code as serial_code, r.publisher as publisher, r.notes as comments
      FROM game_releases r
      ${userJoin}
      WHERE r.game_id = ?

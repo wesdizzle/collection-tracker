@@ -34,22 +34,22 @@ describe('generateDenormalizeBackfill', () => {
         (104, '104', 'Already Synced', 35),
         (105, '105', 'Special Publisher', 34);
 
-      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, serial_code, publisher, source)
+      INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, serial_code, publisher, notes, source)
       VALUES
-        (10, 34, 'Bloodborne', 'blodborne', 'USA', 'CUSA-00900', 'Sony Computer Entertainment', 'dat'),
-        (11, 35, 'Astro Bot', 'astrobot', 'USA', 'PPSA-21564', 'Sony Interactive Entertainment', 'ps5db'),
-        (12, 27, 'Metroid Prime 4: Beyond', 'metroidprime4beyond', 'USA', 'BEE-001', 'Nintendo', 'nintendo_revised'),
-        (13, 35, 'Already Synced', 'alreadysynced', 'USA', 'PPSA-00001', 'Test Pub', 'ps5db'),
-        (14, 34, 'Tom Clancy''s Ghost Recon', 'tomclancysghostrecon', 'USA', NULL, 'Ubisoft', 'serialstation');
+        (10, 34, 'Bloodborne', 'blodborne', 'USA', 'CUSA-00900', 'Sony Computer Entertainment', NULL, 'dat'),
+        (11, 35, 'Astro Bot', 'astrobot', 'USA', 'PPSA-21564', 'Sony Interactive Entertainment', NULL, 'ps5db'),
+        (12, 27, 'Metroid Prime 4: Beyond', 'metroidprime4beyond', 'USA', 'BEE-001', 'Nintendo', 'Rev 001 Complete', 'nintendo_revised'),
+        (13, 35, 'Already Synced', 'alreadysynced', 'USA', 'PPSA-00001', 'Test Pub', NULL, 'ps5db'),
+        (14, 34, 'Tom Clancy''s Ghost Recon', 'tomclancysghostrecon', 'USA', NULL, 'Ubisoft', NULL, 'serialstation');
 
-      INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source, serial_code, canonical_title, publisher)
+      INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source, serial_code, canonical_title, publisher, notes)
       VALUES
-        ('100-1', 100, 'USA', 10, NULL, NULL, NULL, NULL),
-        ('101-1', 101, 'USA', 11, NULL, NULL, NULL, NULL),
-        ('102-1', 102, 'USA', 12, 'lgn', NULL, 'Old Title', NULL),
-        ('103-1', 103, 'USA', NULL, 'retail_catalog', 'OLD-01', 'Stale Title', 'Old Pub'),
-        ('104-1', 104, 'USA', 13, 'ps5db', 'PPSA-00001', 'Already Synced', 'Test Pub'),
-        ('105-1', 105, 'USA', 14, NULL, NULL, NULL, NULL);
+        ('100-1', 100, 'USA', 10, NULL, NULL, NULL, NULL, NULL),
+        ('101-1', 101, 'USA', 11, NULL, NULL, NULL, NULL, NULL),
+        ('102-1', 102, 'USA', 12, 'lgn', NULL, 'Old Title', NULL, 'Old Note'),
+        ('103-1', 103, 'USA', NULL, 'retail_catalog', 'OLD-01', 'Stale Title', 'Old Pub', 'Stale Note'),
+        ('104-1', 104, 'USA', 13, 'ps5db', 'PPSA-00001', 'Already Synced', 'Test Pub', NULL),
+        ('105-1', 105, 'USA', 14, NULL, NULL, NULL, NULL, NULL);
     `);
   });
 
@@ -94,7 +94,7 @@ describe('generateDenormalizeBackfill', () => {
 
     const clearedRow = db
       .prepare(
-        "SELECT verified_source, serial_code, canonical_title, publisher FROM game_releases WHERE id = '103-1'",
+        "SELECT verified_source, serial_code, canonical_title, publisher, notes FROM game_releases WHERE id = '103-1'",
       )
       .get();
     expect(clearedRow).toEqual({
@@ -102,11 +102,25 @@ describe('generateDenormalizeBackfill', () => {
       serial_code: null,
       canonical_title: null,
       publisher: null,
+      notes: null,
+    });
+
+    const metroidPrime4 = db
+      .prepare(
+        "SELECT verified_source, serial_code, canonical_title, publisher, notes FROM game_releases WHERE id = '102-1'",
+      )
+      .get();
+    expect(metroidPrime4).toEqual({
+      verified_source: 'nintendo_revised',
+      serial_code: 'BEE-001',
+      canonical_title: 'Metroid Prime 4: Beyond',
+      publisher: 'Nintendo',
+      notes: 'Rev 001 Complete',
     });
 
     const ghostRecon = db
       .prepare(
-        "SELECT verified_source, serial_code, canonical_title, publisher FROM game_releases WHERE id = '105-1'",
+        "SELECT verified_source, serial_code, canonical_title, publisher, notes FROM game_releases WHERE id = '105-1'",
       )
       .get();
     expect(ghostRecon).toEqual({
@@ -114,6 +128,7 @@ describe('generateDenormalizeBackfill', () => {
       serial_code: null,
       canonical_title: "Tom Clancy's Ghost Recon",
       publisher: 'Ubisoft',
+      notes: null,
     });
 
     // Re-running after backfill produces 0 rows (fully idempotent)

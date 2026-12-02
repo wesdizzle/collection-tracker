@@ -14,6 +14,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { getCanonicalSourceTier } from '../shared/canonical_releases.js';
+import { classifyStorefrontProduct } from '../shared/storefront_classifier.js';
+import { RetailBackCatalogSnapshot } from './lib/sources/retail_backcatalog.js';
 import {
   areCanonicalTitlesSequelCompatible,
   buildCanonicalLinkerMatchKeys,
@@ -97,6 +99,39 @@ export interface IgdbCoverageReport {
   sampleDuplicateSiblings: IgdbDuplicateSiblingSample[];
 }
 
+export interface StorefrontSourceHealthRow {
+  source: string;
+  total: number;
+  unlinkedTotal: number;
+  unlinkedOlderThan14d: number;
+}
+
+export interface StorefrontHealthSummary {
+  unlinkedTotal: number;
+  unlinkedOlderThan14d: number;
+  soleStorefrontGamesMissingIgdb: number;
+  bySource: StorefrontSourceHealthRow[];
+}
+
+export interface BackCatalogStoreBreakdown {
+  store: string;
+  total: number;
+  structured: number;
+  regexFallback: number;
+  structuredPct: number;
+  publisherPopulated: number;
+  manufacturerPopulated: number;
+}
+
+export interface BackCatalogClassificationSummary {
+  fetchedAt: string;
+  totalItems: number;
+  structuredCount: number;
+  regexFallbackCount: number;
+  structuredPct: number;
+  byStore: BackCatalogStoreBreakdown[];
+}
+
 export interface CoverageReport {
   overall: {
     totalGames: number;
@@ -113,6 +148,7 @@ export interface CoverageReport {
   platforms: PlatformCoverageRow[];
   xboxGaps: XboxPlatformGapReport[];
   igdbCoverage: IgdbCoverageReport;
+  storefrontHealth: StorefrontHealthSummary;
 }
 
 function roundPct(numerator: number, denominator: number): number {
@@ -787,6 +823,71 @@ export function generateCoverageReport(db: Database.Database): CoverageReport {
     };
   };
 
+  const crCols = new Set(
+    (
+      db.pragma('table_info(canonical_releases)') as Array<{ name: string }>
+    ).map((c) => c.name),
+  );
+  const storeSourceRows = db
+    .prepare(
+      `SELECT cr.source AS source,
+              COUNT(*) AS total,
+              SUM(CASE WHEN NOT EXISTS (
+                SELECT 1 FROM game_releases gr WHERE gr.canonical_release_id = cr.id
+              ) THEN 1 ELSE 0 END) AS unlinked_total,
+              ${
+                crCols.has('created_at')
+                  ? `SUM(CASE WHEN cr.created_at IS NOT NULL AND cr.created_at <= datetime('now', '-14 days') AND NOT EXISTS (
+                      SELECT 1 FROM game_releases gr WHERE gr.canonical_release_id = cr.id
+                    ) THEN 1 ELSE 0 END)`
+                  : '0'
+              } AS unlinked_older_14d
+       FROM canonical_releases cr
+       WHERE cr.source IN ('retail_catalog', 'lgn')
+       GROUP BY cr.source
+       ORDER BY cr.source ASC`,
+    )
+    .all() as Array<{
+    source: string;
+    total: number;
+    unlinked_total: number;
+    unlinked_older_14d: number;
+  }>;
+
+  let soleStorefrontGamesMissingIgdb = 0;
+  if (gamesCols.has('retail_store') && gamesCols.has('igdb_id')) {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM games g
+         WHERE (g.igdb_id IS NULL OR g.igdb_id <= 0)
+           AND TRIM(COALESCE(g.retail_store, '')) != ''
+           AND NOT EXISTS (
+             SELECT 1 FROM game_releases gr
+             WHERE gr.game_id = g.stable_id
+               AND COALESCE(${hasDenormalizedSource ? 'gr.verified_source' : "''"}, '') NOT IN ('', 'retail_catalog', 'lgn')
+           )`,
+      )
+      .get() as { cnt: number } | undefined;
+    soleStorefrontGamesMissingIgdb = Number(row?.cnt) || 0;
+  }
+
+  const bySource: StorefrontSourceHealthRow[] = storeSourceRows.map((r) => ({
+    source: r.source,
+    total: Number(r.total) || 0,
+    unlinkedTotal: Number(r.unlinked_total) || 0,
+    unlinkedOlderThan14d: Number(r.unlinked_older_14d) || 0,
+  }));
+  const storefrontHealth: StorefrontHealthSummary = {
+    unlinkedTotal: bySource.reduce((sum, s) => sum + s.unlinkedTotal, 0),
+    unlinkedOlderThan14d: bySource.reduce(
+      (sum, s) => sum + s.unlinkedOlderThan14d,
+      0,
+    ),
+    soleStorefrontGamesMissingIgdb,
+    bySource,
+  };
+
   return {
     overall: {
       totalGames: gameRows.length,
@@ -816,6 +917,105 @@ export function generateCoverageReport(db: Database.Database): CoverageReport {
       trackedDuplicateSiblingCount,
       sampleDuplicateSiblings: duplicateSiblings.slice(0, 15),
     },
+    storefrontHealth,
+  };
+}
+
+/**
+ * Summarizes structured-vs-regex classification decision bases and publisher/manufacturer
+ * coverage across every store in a crawled `retail_backcatalog.json` snapshot.
+ */
+export function summarizeBackCatalogClassification(
+  snapshot: RetailBackCatalogSnapshot,
+): BackCatalogClassificationSummary {
+  const buckets = new Map<
+    string,
+    {
+      store: string;
+      total: number;
+      structured: number;
+      regexFallback: number;
+      publisherPopulated: number;
+      manufacturerPopulated: number;
+    }
+  >();
+
+  const record = (
+    store: string,
+    basis: 'structured' | 'regex_fallback',
+    publisher: string | null,
+    manufacturer: string | null,
+  ) => {
+    let b = buckets.get(store);
+    if (!b) {
+      b = {
+        store,
+        total: 0,
+        structured: 0,
+        regexFallback: 0,
+        publisherPopulated: 0,
+        manufacturerPopulated: 0,
+      };
+      buckets.set(store, b);
+    }
+    b.total++;
+    if (basis === 'structured') {
+      b.structured++;
+    } else {
+      b.regexFallback++;
+    }
+    if (publisher) b.publisherPopulated++;
+    if (manufacturer) b.manufacturerPopulated++;
+  };
+
+  for (const item of [...(snapshot.boutique || []), ...(snapshot.lgn || [])]) {
+    const res = classifyStorefrontProduct({
+      store: item.store,
+      title: item.rawTitle,
+      platformId: item.platformId,
+      productType: item.productType,
+      tags: item.tags,
+      edition: item.edition,
+      regionHint: item.region,
+    });
+    record(item.store, res.decisionBasis, res.publisher, res.manufacturer);
+  }
+
+  for (const item of snapshot.retail || []) {
+    const res = classifyStorefrontProduct({
+      store: item.store,
+      title: item.name,
+      platform: item.platform,
+      productType: item.productType,
+      tags: item.tags,
+      categories: item.categories,
+      attributes: item.attributes,
+      condition: item.condition,
+      manufacturer: item.manufacturer,
+      categoryHint: item.categoryHint,
+      regionHint: item.region,
+    });
+    record(item.store, res.decisionBasis, res.publisher, res.manufacturer);
+  }
+
+  const byStore: BackCatalogStoreBreakdown[] = Array.from(buckets.values())
+    .map((b) => ({
+      ...b,
+      structuredPct: roundPct(b.structured, b.total),
+    }))
+    .sort((a, b) => b.total - a.total || a.store.localeCompare(b.store));
+
+  const totalItems = byStore.reduce((s, r) => s + r.total, 0);
+  const structuredCount = byStore.reduce((s, r) => s + r.structured, 0);
+  const regexFallbackCount = byStore.reduce((s, r) => s + r.regexFallback, 0);
+
+  return {
+    fetchedAt: snapshot.fetchedAt || '',
+    totalItems,
+    structuredCount,
+    regexFallbackCount,
+    structuredPct: roundPct(structuredCount, totalItems),
+    byStore,
   };
 }
 
@@ -892,6 +1092,18 @@ export function formatCoverageReport(report: CoverageReport): string {
     const tag = d.tracked ? '[TRACKED]' : '[CATALOG]';
     lines.push(
       `  ${tag} #${d.gameId} (${d.platformName}) "${d.title}" -> #${d.siblingGameId} "${d.siblingTitle}" (igdb:${d.siblingIgdbId}, ${d.reason})`,
+    );
+  }
+
+  const sf = report.storefrontHealth;
+  lines.push('');
+  lines.push('=== Storefront Ingestion Health (retail_catalog / lgn) ===');
+  lines.push(
+    `Unlinked Canonical Rows: ${sf.unlinkedTotal.toLocaleString()} total (${sf.unlinkedOlderThan14d.toLocaleString()} > 14d old) | Sole-Storefront Games Missing IGDB: ${sf.soleStorefrontGamesMissingIgdb.toLocaleString()}`,
+  );
+  for (const row of sf.bySource) {
+    lines.push(
+      `  ${row.source.padEnd(16)} ${row.total.toLocaleString()} rows (${row.unlinkedTotal.toLocaleString()} unlinked, ${row.unlinkedOlderThan14d.toLocaleString()} > 14d)`,
     );
   }
 

@@ -87,7 +87,8 @@ describe('Switch Revisions & nxdumptool Matching Engine', () => {
       );
       expect(rev000World).toBeTruthy();
       expect(rev000World?.region).toBe('World');
-      expect(rev000World?.publisher).toBe('Base print');
+      expect(rev000World?.publisher).toBeNull();
+      expect(rev000World?.notes).toBe('Base print');
 
       // Animal Crossing:
       // Rev 009 (USA, LA-H-ALACA-USA)
@@ -101,15 +102,18 @@ describe('Switch Revisions & nxdumptool Matching Engine', () => {
 
       const acRev0 = acRevs.find((r) => r.variants === 'Rev 000 (v1.0.0)');
       expect(acRev0?.region).toBe('World');
-      expect(acRev0?.publisher).toBe('Base');
+      expect(acRev0?.publisher).toBeNull();
+      expect(acRev0?.notes).toBe('Base');
 
       const acRev1 = acRevs.find((r) => r.variants === 'Rev 001 (v1.1.0)');
       expect(acRev1?.region).toBe('World');
-      expect(acRev1?.publisher).toBe('Patch 1');
+      expect(acRev1?.publisher).toBeNull();
+      expect(acRev1?.notes).toBe('Patch 1');
 
       const acRev4 = acRevs.find((r) => r.variants === 'Rev 004 (v1.2.0)');
       expect(acRev4?.region).toBe('Europe');
-      expect(acRev4?.publisher).toBe('EUR COPIES ONLY');
+      expect(acRev4?.publisher).toBeNull();
+      expect(acRev4?.notes).toBe('EUR COPIES ONLY');
     });
 
     it('propagates base revisions across shared 5-char product codes, parses multi-revision comments, resolves Past Revisions aliases, and applies implied base revisions while respecting distinct regional builds and launch-print comments', () => {

@@ -2063,7 +2063,7 @@ export interface VoucherBundleDefinition {
  * Legacy Collection 1+2, Final Fantasy X/X-2 HD Remaster USA, Borderlands
  * Legendary Collection, BioShock: The Collection, Resident Evil Triple Pack /
  * Revelations Collection, Batman: Arkham Trilogy, etc.) already carry explicit
- * notes in the ingested Nintendo Revised D1 `comments` (`game_releases.publisher`)
+ * notes in the ingested Nintendo Revised D1 `comments` (`game_releases.notes`)
  * and are promoted dynamically from the database without code entries.
  *
  * Kept strictly for these genuine upstream blind spots:

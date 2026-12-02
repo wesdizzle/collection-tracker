@@ -198,6 +198,11 @@ import {
   RetailDealItem,
 } from '../shared/retail';
 import {
+  classifyStorefrontProduct,
+  resolveStorefrontPublisher,
+  stripAmbiguousChoiceEdition,
+} from '../shared/storefront_classifier';
+import {
   TrackingRuleGameInput,
   normalizeAutoSeekReleaseScope,
   selectTrackingRuleTargetsForGame,
@@ -1127,7 +1132,7 @@ let cachedCatalogDeltaGames: {
 } | null = null;
 
 const LITE_GAMES_SELECT_COLS = `stable_id, id, title, series, platform_id, sort_index, image_url, igdb_id, genres, region, collections, franchises, canonical_series, version_parent_igdb_id, version_title, CASE WHEN metadata_json LIKE '%alternative_names%' OR metadata_json LIKE '%game_localizations%' OR metadata_json LIKE '%constituent_games%' OR metadata_json LIKE '%version_parent_igdb_id%' THEN metadata_json ELSE NULL END AS metadata_json, igdb_url, barcode, bundle_parent_id, bundle_disc_number, retail_price, retail_regular_price, retail_discount_pct, retail_on_sale, retail_store, retail_url, retail_updated_at`;
-const LITE_GAME_RELEASES_SELECT_COLS = `id, game_id, region, variants, also_released_as, rom_name, rom_crc, release_date, image_url, canonical_release_id`;
+const LITE_GAME_RELEASES_SELECT_COLS = `id, game_id, region, variants, also_released_as, rom_name, rom_crc, release_date, image_url, canonical_release_id, verified_source, serial_code, canonical_title, publisher, notes`;
 
 export async function loadMetaSnapshotForFallback(
   bucket?: R2Bucket,
@@ -2697,7 +2702,8 @@ function buildGameDetailFromSnapshot(
           ? 1
           : 0,
       serial_code: (r['serial_code'] as string | null) ?? null,
-      comments: (r['publisher'] as string | null) ?? null,
+      publisher: (r['publisher'] as string | null) ?? null,
+      comments: (r['notes'] as string | null) ?? null,
     };
   };
 
@@ -3837,14 +3843,14 @@ async function ensureCanonicalReleaseForRetailOrBoutique(
     region?: string | null;
     variants?: string | null;
     barcode?: string | null;
-    publisher: string;
+    publisher: string | null;
     source: 'retail_catalog' | 'lgn';
   },
 ): Promise<{
   id: number;
   source: 'retail_catalog' | 'lgn';
   rawTitle: string;
-  publisher: string;
+  publisher: string | null;
 } | null> {
   const sig = resolveStorefrontCanonicalSignature({
     rawTitle: params.rawTitle,
@@ -3941,7 +3947,7 @@ async function ensureCanonicalReleaseForRetailOrBoutique(
         region,
         sig.variants,
         params.barcode ?? null,
-        params.publisher,
+        params.publisher ?? null,
         params.source,
       )
       .first<{ id: number }>();
@@ -3952,7 +3958,7 @@ async function ensureCanonicalReleaseForRetailOrBoutique(
         id: insertedId,
         source: params.source,
         rawTitle: sig.cleanTitle,
-        publisher: params.publisher,
+        publisher: params.publisher ?? null,
       };
     }
   } catch {
@@ -3989,6 +3995,7 @@ async function attachReleasesToExistingCatalogGame(
       serialCode?: string | null;
       canonicalTitle?: string | null;
       publisher?: string | null;
+      notes?: string | null;
     }>;
   },
 ): Promise<{
@@ -4141,6 +4148,7 @@ async function attachReleasesToExistingCatalogGame(
                serial_code = COALESCE(serial_code, ?),
                canonical_title = COALESCE(?, canonical_title),
                publisher = COALESCE(publisher, ?),
+               notes = COALESCE(notes, ?),
                image_url = COALESCE(image_url, ?)
            WHERE id = ?
              AND NOT EXISTS (
@@ -4163,6 +4171,7 @@ async function attachReleasesToExistingCatalogGame(
           rel.serialCode ?? null,
           rel.canonicalTitle ?? null,
           rel.publisher ?? null,
+          rel.notes ?? null,
           relImageUrl,
           upgradeTarget.id,
           rel.canonicalReleaseId ?? -1,
@@ -4223,8 +4232,8 @@ async function attachReleasesToExistingCatalogGame(
       env.DB.prepare(
         `INSERT INTO game_releases (
            id, game_id, region, variants, rom_name, rom_crc, release_date, canonical_release_id, barcode,
-           verified_source, serial_code, canonical_title, publisher, image_url
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           verified_source, serial_code, canonical_title, publisher, notes, image_url
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT DO NOTHING`,
       ).bind(
         relId,
@@ -4240,6 +4249,7 @@ async function attachReleasesToExistingCatalogGame(
         rel.serialCode ?? null,
         rel.canonicalTitle ?? null,
         rel.publisher ?? null,
+        rel.notes ?? null,
         relImageUrl,
       ),
     );
@@ -4313,6 +4323,7 @@ async function insertCatalogGameWithReleases(
       serialCode?: string | null;
       canonicalTitle?: string | null;
       publisher?: string | null;
+      notes?: string | null;
     }>;
   },
 ): Promise<{
@@ -4530,8 +4541,8 @@ async function insertCatalogGameWithReleases(
       env.DB.prepare(
         `INSERT INTO game_releases (
            id, game_id, region, variants, rom_name, rom_crc, release_date, canonical_release_id, barcode,
-           verified_source, serial_code, canonical_title, publisher, image_url
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           verified_source, serial_code, canonical_title, publisher, notes, image_url
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT DO NOTHING`,
       ).bind(
         relId,
@@ -4547,6 +4558,7 @@ async function insertCatalogGameWithReleases(
         rel.serialCode ?? null,
         rel.canonicalTitle ?? null,
         rel.publisher ?? null,
+        rel.notes ?? null,
         relImageUrl,
       ),
     );
@@ -11791,7 +11803,8 @@ async function handleMatchedCategoryAExistingBase(
     region?: string | null;
     variantLabel?: string | null;
     barcode?: string | null;
-    publisher: string;
+    publisher: string | null;
+    retailStore?: string | null;
     source: 'retail_catalog' | 'lgn';
     retailUrl?: string | null;
     existingRetailUrl?: string | null;
@@ -11824,7 +11837,7 @@ async function handleMatchedCategoryAExistingBase(
           params.retailUrl,
           params.salePriceCents ?? null,
           params.regularPriceCents ?? params.salePriceCents ?? null,
-          params.publisher,
+          params.retailStore ?? params.publisher ?? null,
           new Date().toISOString(),
           params.gameId,
         )
@@ -11869,7 +11882,7 @@ async function verifyExistingGameReleasesWithCanonical(
     region?: string | null;
     variants?: string | null;
     barcode?: string | null;
-    publisher: string;
+    publisher: string | null;
     source: 'retail_catalog' | 'lgn';
   },
 ): Promise<boolean> {
@@ -12255,7 +12268,12 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
   for (const deal of deals) {
     if (
       deal.categoryHint !== 'toy' &&
-      isNonGameRetailTitle(deal.name, deal.productType)
+      isNonGameRetailTitle(
+        deal.name,
+        deal.productType,
+        deal.tags?.join(' '),
+        deal,
+      )
     ) {
       continue;
     }
@@ -12283,7 +12301,10 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
           region: 'USA',
           variants: dealEditionVariant ?? null,
           barcode: parseValidGtinBarcode(deal.upc),
-          publisher: deal.store,
+          publisher: resolveStorefrontPublisher({
+            store: deal.store,
+            manufacturer: deal.manufacturer,
+          }),
           source: 'retail_catalog',
         });
         meta.needsVerify = false;
@@ -12646,6 +12667,10 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
           igdbMeta?.resolved_variant_label ||
           extractPhysicalEditionForVariant(entry.cleanedTitle).edition ||
           null;
+        const dealPublisher = resolveStorefrontPublisher({
+          store: entry.deal.store,
+          manufacturer: entry.deal.manufacturer,
+        });
         if (existingByIgdb) {
           if (editionVariantLabel || !existingByIgdb.retail_url) {
             const saleCents = Number.isFinite(entry.deal.salePrice)
@@ -12662,7 +12687,8 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
                 region: 'USA',
                 variantLabel: editionVariantLabel,
                 barcode: validBarcode,
-                publisher: entry.deal.store,
+                publisher: dealPublisher,
+                retailStore: entry.deal.store,
                 source: 'retail_catalog',
                 retailUrl: entry.deal.url,
                 existingRetailUrl: existingByIgdb.retail_url,
@@ -12722,7 +12748,7 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
             region: 'USA',
             variants: null,
             barcode: validBarcode,
-            publisher: entry.deal.store,
+            publisher: dealPublisher,
             source: 'retail_catalog',
           },
         );
@@ -13104,7 +13130,9 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
 
   let cappedIngest = false;
   for (const po of preOrders) {
-    if (isNonGameRetailTitle(po.name, po.productType)) continue;
+    if (isNonGameRetailTitle(po.name, po.productType, po.tags?.join(' '), po)) {
+      continue;
+    }
     const cleanedTitle = cleanRetailTitle(po.name);
     if (!cleanedTitle || cleanedTitle.length < 2) continue;
     const normTitle = normalizeTitleForMatching(cleanedTitle);
@@ -13175,7 +13203,10 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
           region: 'USA',
           variants: poEditionVariant ?? null,
           barcode: parseValidGtinBarcode(po.upc),
-          publisher: po.store,
+          publisher: resolveStorefrontPublisher({
+            store: po.store,
+            manufacturer: po.manufacturer,
+          }),
           source: 'retail_catalog',
         });
         matchedMeta.needsVerify = false;
@@ -13213,7 +13244,7 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
     if (
       !platformId ||
       platformId <= 0 ||
-      isNonGameRetailTitle(cleanedTitle, po.productType)
+      isNonGameRetailTitle(cleanedTitle, po.productType, po.tags?.join(' '), po)
     ) {
       continue;
     }
@@ -13314,6 +13345,10 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
         igdbMeta?.resolved_variant_label ||
         extractPhysicalEditionForVariant(entry.cleanedTitle).edition ||
         null;
+      const itemPublisher = resolveStorefrontPublisher({
+        store: entry.item.store,
+        manufacturer: entry.item.manufacturer,
+      });
       if (existingByIgdb) {
         if (editionVariantLabel || !existingByIgdb.retail_url) {
           const saleCents = Number.isFinite(entry.item.salePrice)
@@ -13330,7 +13365,8 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
               region: 'USA',
               variantLabel: editionVariantLabel,
               barcode: validBarcode,
-              publisher: entry.item.store,
+              publisher: itemPublisher,
+              retailStore: entry.item.store,
               source: 'retail_catalog',
               retailUrl: entry.item.url,
               existingRetailUrl: existingByIgdb.retail_url,
@@ -13385,7 +13421,7 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
           region: 'USA',
           variants: null,
           barcode: validBarcode,
-          publisher: entry.item.store,
+          publisher: itemPublisher,
           source: 'retail_catalog',
         },
       );
@@ -13819,7 +13855,8 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
         verified_source = NULL,
         serial_code = NULL,
         canonical_title = NULL,
-        publisher = NULL
+        publisher = NULL,
+        notes = NULL
     WHERE canonical_release_id IN (
       SELECT id FROM canonical_releases WHERE platform_id IN (26, 27) AND source = 'dat'
     )
@@ -13840,7 +13877,8 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
            verified_source = NULL,
            serial_code = NULL,
            canonical_title = NULL,
-           publisher = NULL
+           publisher = NULL,
+           notes = NULL
        WHERE canonical_release_id IN (
          SELECT id FROM canonical_releases
          WHERE platform_id IN (26, 27) AND source = 'nintendo_revised' AND normalized_title IN (${ph})
@@ -13858,7 +13896,7 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
 
   // Query existing canonical releases
   const existingRows = await env.DB.prepare(
-    "SELECT id, platform_id, raw_title, normalized_title, region, variants, serial_code, publisher FROM canonical_releases WHERE platform_id IN (26, 27) AND source = 'nintendo_revised'",
+    "SELECT id, platform_id, raw_title, normalized_title, region, variants, serial_code, publisher, notes FROM canonical_releases WHERE platform_id IN (26, 27) AND source = 'nintendo_revised'",
   ).all<{
     id: number;
     platform_id: number;
@@ -13868,6 +13906,7 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
     variants: string | null;
     serial_code: string | null;
     publisher: string | null;
+    notes: string | null;
   }>();
 
   const existingMap = new Map<string, (typeof existingRows.results)[0]>();
@@ -13889,7 +13928,7 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
     if (!existing) {
       statements.push(
         env.DB.prepare(
-          "INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, variants, serial_code, publisher, source) VALUES (?, ?, ?, ?, ?, ?, ?, 'nintendo_revised')",
+          "INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, variants, serial_code, publisher, notes, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'nintendo_revised')",
         ).bind(
           rel.platform_id,
           rel.raw_title,
@@ -13898,21 +13937,24 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
           rel.variants,
           rel.serial_code,
           rel.publisher ?? null,
+          rel.notes ?? null,
         ),
       );
       added++;
     } else if (
       existing.serial_code !== (rel.serial_code || null) ||
       existing.raw_title !== rel.raw_title ||
-      (existing.publisher || null) !== (rel.publisher || null)
+      (existing.publisher || null) !== (rel.publisher || null) ||
+      (existing.notes || null) !== (rel.notes || null)
     ) {
       statements.push(
         env.DB.prepare(
-          'UPDATE canonical_releases SET raw_title = ?, serial_code = ?, publisher = COALESCE(?, publisher) WHERE id = ?',
+          'UPDATE canonical_releases SET raw_title = ?, serial_code = ?, publisher = ?, notes = COALESCE(?, notes) WHERE id = ?',
         ).bind(
           rel.raw_title,
           rel.serial_code || null,
-          rel.publisher || null,
+          rel.publisher ?? null,
+          rel.notes || null,
           existing.id,
         ),
       );
@@ -13922,17 +13964,20 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
            SET verified_source = 'nintendo_revised',
                canonical_title = ?,
                serial_code = ?,
-               publisher = COALESCE(?, publisher)
+               publisher = ?,
+               notes = COALESCE(?, notes)
            WHERE canonical_release_id = ?
-             AND (verified_source IS NOT 'nintendo_revised' OR canonical_title IS NOT ? OR serial_code IS NOT ? OR (publisher IS NULL AND ? IS NOT NULL))`,
+             AND (verified_source IS NOT 'nintendo_revised' OR canonical_title IS NOT ? OR serial_code IS NOT ? OR publisher IS NOT ? OR (notes IS NULL AND ? IS NOT NULL))`,
         ).bind(
           rel.raw_title,
           rel.serial_code || null,
-          rel.publisher || null,
+          rel.publisher ?? null,
+          rel.notes || null,
           existing.id,
           rel.raw_title,
           rel.serial_code || null,
-          rel.publisher || null,
+          rel.publisher ?? null,
+          rel.notes || null,
         ),
       );
       updated++;
@@ -13998,7 +14043,7 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
   if (added > 0 || updated > 0) {
     const [allCanonicalRes, existingGameRelsRes] = await Promise.all([
       env.DB.prepare(
-        "SELECT id, platform_id, raw_title, normalized_title, region, variants, serial_code, publisher, source FROM canonical_releases WHERE platform_id IN (26, 27) AND source = 'nintendo_revised'",
+        "SELECT id, platform_id, raw_title, normalized_title, region, variants, serial_code, publisher, notes, source FROM canonical_releases WHERE platform_id IN (26, 27) AND source = 'nintendo_revised'",
       ).all<{
         id: number;
         platform_id: number;
@@ -14008,6 +14053,7 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
         variants: string | null;
         serial_code: string | null;
         publisher: string | null;
+        notes: string | null;
         source: string;
       }>(),
       env.DB.prepare(
@@ -14213,7 +14259,7 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
           gameStatements.push(
             env.DB.prepare(
               `UPDATE game_releases
-               SET variants = ?, canonical_release_id = ?, verified_source = ?, serial_code = ?, canonical_title = ?, publisher = COALESCE(?, publisher)
+               SET variants = ?, canonical_release_id = ?, verified_source = ?, serial_code = ?, canonical_title = ?, publisher = ?, notes = COALESCE(?, notes)
                WHERE id = ?
                  AND NOT EXISTS (
                    SELECT 1 FROM game_releases gr2
@@ -14227,7 +14273,8 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
               cr.source,
               cr.serial_code,
               cr.raw_title,
-              cr.publisher,
+              cr.publisher ?? null,
+              cr.notes ?? null,
               claimed.id,
               cr.id,
             ),
@@ -14253,9 +14300,9 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
           env.DB.prepare(
             `INSERT INTO game_releases (
                id, game_id, region, variants, canonical_release_id,
-               verified_source, serial_code, canonical_title, publisher
+               verified_source, serial_code, canonical_title, publisher, notes
              )
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT DO NOTHING`,
           ).bind(
             relId,
@@ -14267,6 +14314,7 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
             cr.serial_code,
             cr.raw_title,
             cr.publisher,
+            cr.notes,
           ),
         );
       }
@@ -14422,8 +14470,8 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
     existingCanonicalSet.add(key);
     insertCanonicalStmts.push(
       env.DB.prepare(
-        `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, variants, publisher, source)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region, variants, publisher, notes, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       ).bind(
         cr.platform_id,
         cr.raw_title,
@@ -14431,6 +14479,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
         cr.region,
         cr.variants ?? null,
         cr.publisher ?? null,
+        cr.notes ?? null,
         cr.source,
       ),
     );
@@ -14878,6 +14927,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
                      serial_code = COALESCE(serial_code, ?),
                      canonical_title = COALESCE(canonical_title, ?),
                      publisher = COALESCE(publisher, ?),
+                     notes = COALESCE(notes, ?),
                      variants = COALESCE(variants, ?),
                      release_date = COALESCE(release_date, ?)
                  WHERE id = ?
@@ -14894,6 +14944,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
               cr.serial_code ?? null,
               cr.raw_title ?? null,
               cr.publisher ?? null,
+              cr.notes ?? null,
               cr.variants ?? null,
               entry.releaseDate ?? null,
               unlinked.id,
@@ -14925,6 +14976,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
                        serial_code = COALESCE(serial_code, ?),
                        canonical_title = COALESCE(canonical_title, ?),
                        publisher = COALESCE(publisher, ?),
+                       notes = COALESCE(notes, ?),
                        variants = COALESCE(?, variants),
                        release_date = COALESCE(?, release_date)
                    WHERE id = ?
@@ -14939,6 +14991,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
                 cr.serial_code ?? null,
                 cr.raw_title ?? null,
                 cr.publisher ?? null,
+                cr.notes ?? null,
                 cr.variants ?? null,
                 entry.releaseDate ?? null,
                 upcomingRel.id,
@@ -15108,8 +15161,8 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
             await env.DB.prepare(
               `INSERT INTO game_releases (
                  id, game_id, region, variants, release_date, canonical_release_id,
-                 verified_source, serial_code, canonical_title, publisher
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 verified_source, serial_code, canonical_title, publisher, notes
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT DO NOTHING`,
             )
               .bind(
@@ -15123,6 +15176,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
                 cr.serial_code ?? null,
                 cr.raw_title ?? null,
                 cr.publisher ?? null,
+                cr.notes ?? null,
               )
               .run();
             linkedReleases++;
@@ -15163,6 +15217,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
             serialCode: cr.serial_code ?? null,
             canonicalTitle: cr.raw_title ?? null,
             publisher: cr.publisher ?? null,
+            notes: cr.notes ?? null,
           },
         ],
       });
@@ -15759,6 +15814,7 @@ export async function syncWorkerDats(
           rom_crc: d.rom_crc,
           serial_code: d.serial_code,
           publisher: d.publisher,
+          notes: d.notes ?? null,
           source: 'dat',
         }));
       }
@@ -15931,6 +15987,7 @@ export interface WorkerCanonicalMergeRow {
   serial_code: string | null;
   barcode: string | null;
   publisher: string | null;
+  notes?: string | null;
   source: string;
 }
 
@@ -15943,7 +16000,7 @@ async function loadWorkerCanonicalMergeRows(
     const res = await env.DB.prepare(
       `SELECT id, platform_id, raw_title, normalized_title, region, variants,
               also_released_as, packin_host_normalized_title, rom_name, rom_crc,
-              serial_code, barcode, publisher, source
+              serial_code, barcode, publisher, notes, source
        FROM canonical_releases
        WHERE ${whereSql}`,
     )
@@ -16066,6 +16123,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
     const serialVal = rel.serial_code || null;
     const barcodeVal = rel.barcode || null;
     const publisherVal = rel.publisher || null;
+    const notesVal = rel.notes || null;
     const exactSig = `${rel.platform_id}::${rel.source}::${rel.normalized_title}::${regionVal || ''}::${variantsVal || ''}::${romCrcUpper}::${serialVal || ''}`;
     if (seenIncomingExact.has(exactSig)) continue;
     seenIncomingExact.add(exactSig);
@@ -16192,7 +16250,16 @@ export async function applyWorkerCanonicalHierarchyMerge(
           !sameSourceLoose.barcode && barcodeVal ? barcodeVal : null;
         const addPublisherOnly =
           !sameSourceLoose.publisher && publisherVal ? publisherVal : null;
-        if (!addSerialOnly && !addBarcodeOnly && !addPublisherOnly) continue;
+        const addNotesOnly =
+          !sameSourceLoose.notes && notesVal ? notesVal : null;
+        if (
+          !addSerialOnly &&
+          !addBarcodeOnly &&
+          !addPublisherOnly &&
+          !addNotesOnly
+        ) {
+          continue;
+        }
       }
       const nextRawTitle =
         existingHasCrc && !romCrcUpper
@@ -16219,6 +16286,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
       const nextSerial = serialVal ?? sameSourceLoose.serial_code ?? null;
       const nextBarcode = barcodeVal ?? sameSourceLoose.barcode ?? null;
       const nextPublisher = publisherVal ?? sameSourceLoose.publisher ?? null;
+      const nextNotes = notesVal ?? sameSourceLoose.notes ?? null;
       const nextRegionVal =
         sameSourceByCrc === sameSourceLoose &&
         sameSourceLoose.normalized_title !== nextNormTitle
@@ -16235,7 +16303,8 @@ export async function applyWorkerCanonicalHierarchyMerge(
         (sameSourceLoose.packin_host_normalized_title ?? null) !== nextPackin ||
         (sameSourceLoose.serial_code ?? null) !== nextSerial ||
         (sameSourceLoose.barcode ?? null) !== nextBarcode ||
-        (sameSourceLoose.publisher ?? null) !== nextPublisher;
+        (sameSourceLoose.publisher ?? null) !== nextPublisher ||
+        (sameSourceLoose.notes ?? null) !== nextNotes;
 
       if (!hasDiff) continue;
       if (sameSourceLoose.id > 0) {
@@ -16253,7 +16322,8 @@ export async function applyWorkerCanonicalHierarchyMerge(
                  rom_crc = COALESCE(?, rom_crc),
                  serial_code = COALESCE(?, serial_code),
                  barcode = COALESCE(?, barcode),
-                 publisher = COALESCE(?, publisher)
+                 publisher = COALESCE(?, publisher),
+                 notes = COALESCE(?, notes)
              WHERE id = ?`,
           ).bind(
             nextRawTitle,
@@ -16267,6 +16337,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
             serialVal,
             barcodeVal,
             publisherVal,
+            notesVal,
             sameSourceLoose.id,
           ),
         );
@@ -16285,6 +16356,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
         sameSourceLoose.serial_code = nextSerial;
         sameSourceLoose.barcode = nextBarcode;
         sameSourceLoose.publisher = nextPublisher;
+        sameSourceLoose.notes = nextNotes;
         indexRow(sameSourceLoose);
         writesUsed += 5;
         enrichedCanonical++;
@@ -16371,6 +16443,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
           !bestExisting.barcode && barcodeVal ? barcodeVal : null;
         const addPublisher =
           !bestExisting.publisher && publisherVal ? publisherVal : null;
+        const addNotes = !bestExisting.notes && notesVal ? notesVal : null;
         const addRomName =
           !bestExisting.rom_name && romNameVal ? romNameVal : null;
         const crcOwnerEnrich = romCrcUpper
@@ -16386,13 +16459,14 @@ export async function applyWorkerCanonicalHierarchyMerge(
           !addSerial &&
           !addBarcode &&
           !addPublisher &&
+          !addNotes &&
           !addRomName &&
           !addRomCrc
         ) {
           continue;
         }
 
-        const guardKey = `${bestExisting.id}::${addSerial || ''}::${addBarcode || ''}::${addPublisher || ''}::${addRomCrc || ''}`;
+        const guardKey = `${bestExisting.id}::${addSerial || ''}::${addBarcode || ''}::${addPublisher || ''}::${addNotes || ''}::${addRomCrc || ''}`;
         if (enrichedGuard.has(guardKey)) continue;
         enrichedGuard.add(guardKey);
 
@@ -16404,7 +16478,8 @@ export async function applyWorkerCanonicalHierarchyMerge(
                    rom_crc = COALESCE(rom_crc, ?),
                    serial_code = COALESCE(serial_code, ?),
                    barcode = COALESCE(barcode, ?),
-                   publisher = COALESCE(publisher, ?)
+                   publisher = COALESCE(publisher, ?),
+                   notes = COALESCE(notes, ?)
                WHERE id = ?`,
             ).bind(
               addRomName,
@@ -16412,6 +16487,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
               addSerial,
               addBarcode,
               addPublisher,
+              addNotes,
               bestExisting.id,
             ),
           );
@@ -16424,11 +16500,13 @@ export async function applyWorkerCanonicalHierarchyMerge(
         if (addSerial) bestExisting.serial_code = addSerial;
         if (addBarcode) bestExisting.barcode = addBarcode;
         if (addPublisher) bestExisting.publisher = addPublisher;
+        if (addNotes) bestExisting.notes = addNotes;
         indexRow(bestExisting);
       } else {
         const mergedSerial = serialVal || bestExisting.serial_code;
         const mergedBarcode = barcodeVal || bestExisting.barcode;
         const mergedPublisher = publisherVal || bestExisting.publisher;
+        const mergedNotes = notesVal || bestExisting.notes || null;
         const mergedRegion = regionVal || bestExisting.region;
         const mergedVariants = variantsVal || bestExisting.variants;
         const mergedRomName = romNameVal || bestExisting.rom_name || null;
@@ -16458,7 +16536,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
                    packin_host_normalized_title = COALESCE(?, packin_host_normalized_title),
                    rom_name = COALESCE(?, rom_name),
                    rom_crc = COALESCE(?, rom_crc),
-                   serial_code = ?, barcode = ?, publisher = ?
+                   serial_code = ?, barcode = ?, publisher = ?, notes = ?
                WHERE id = ?`,
             ).bind(
               rel.source,
@@ -16473,6 +16551,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
               mergedSerial,
               mergedBarcode,
               mergedPublisher,
+              mergedNotes,
               bestExisting.id,
             ),
           );
@@ -16495,6 +16574,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
         bestExisting.serial_code = mergedSerial;
         bestExisting.barcode = mergedBarcode;
         bestExisting.publisher = mergedPublisher;
+        bestExisting.notes = mergedNotes;
         indexRow(bestExisting);
       }
       continue;
@@ -16519,6 +16599,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
         const mergedOwnerSerial = serialVal || existingCrcOwner.serial_code;
         const mergedOwnerBarcode = barcodeVal || existingCrcOwner.barcode;
         const mergedOwnerPublisher = publisherVal || existingCrcOwner.publisher;
+        const mergedOwnerNotes = notesVal || existingCrcOwner.notes || null;
         const mergedOwnerAlso =
           alsoReleasedVal || existingCrcOwner.also_released_as || null;
         const mergedOwnerPackin =
@@ -16533,7 +16614,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
                  also_released_as = COALESCE(?, also_released_as),
                  packin_host_normalized_title = COALESCE(?, packin_host_normalized_title),
                  rom_name = COALESCE(?, rom_name),
-                 serial_code = ?, barcode = ?, publisher = ?
+                 serial_code = ?, barcode = ?, publisher = ?, notes = ?
              WHERE id = ?`,
           ).bind(
             rel.source,
@@ -16547,6 +16628,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
             mergedOwnerSerial,
             mergedOwnerBarcode,
             mergedOwnerPublisher,
+            mergedOwnerNotes,
             existingCrcOwner.id,
           ),
         );
@@ -16565,6 +16647,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
         existingCrcOwner.serial_code = mergedOwnerSerial;
         existingCrcOwner.barcode = mergedOwnerBarcode;
         existingCrcOwner.publisher = mergedOwnerPublisher;
+        existingCrcOwner.notes = mergedOwnerNotes;
         indexRow(existingCrcOwner);
         writesUsed += 5;
         enrichedCanonical++;
@@ -16577,8 +16660,8 @@ export async function applyWorkerCanonicalHierarchyMerge(
         `INSERT INTO canonical_releases (
            platform_id, raw_title, normalized_title, region, variants,
            also_released_as, packin_host_normalized_title, rom_name, rom_crc,
-           serial_code, barcode, publisher, source
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           serial_code, barcode, publisher, notes, source
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT DO NOTHING`,
       ).bind(
         rel.platform_id,
@@ -16593,6 +16676,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
         serialVal,
         barcodeVal,
         publisherVal,
+        notesVal,
         rel.source,
       ),
     );
@@ -16610,6 +16694,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
       serial_code: serialVal,
       barcode: barcodeVal,
       publisher: publisherVal,
+      notes: notesVal,
       source: rel.source,
     });
     newlyInsertedNormKeys.add(rel.normalized_title);
@@ -16657,6 +16742,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
                    serial_code = ?,
                    canonical_title = ?,
                    publisher = ?,
+                   notes = ?,
                    rom_name = COALESCE(rom_name, ?),
                    rom_crc = CASE
                      WHEN rom_crc IS NOT NULL THEN rom_crc
@@ -16675,6 +16761,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
                    OR serial_code IS NOT ?
                    OR canonical_title IS NOT ?
                    OR publisher IS NOT ?
+                   OR notes IS NOT ?
                    OR (rom_name IS NULL AND ? IS NOT NULL)
                    OR (
                      rom_crc IS NULL
@@ -16692,6 +16779,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
               mutatedRow.serial_code,
               mutatedRow.raw_title,
               mutatedRow.publisher,
+              mutatedRow.notes ?? null,
               mutatedRow.rom_name ?? null,
               mutatedRow.rom_crc ?? null,
               mutatedRow.rom_crc ?? null,
@@ -16702,6 +16790,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
               mutatedRow.serial_code,
               mutatedRow.raw_title,
               mutatedRow.publisher,
+              mutatedRow.notes ?? null,
               mutatedRow.rom_name ?? null,
               mutatedRow.rom_crc ?? null,
               mutatedRow.rom_crc ?? null,
@@ -16939,7 +17028,8 @@ export async function applyWorkerCanonicalHierarchyMerge(
                verified_source = ?,
                serial_code = ?,
                canonical_title = ?,
-               publisher = ?
+               publisher = ?,
+               notes = ?
            WHERE id = ?
              AND canonical_release_id IS NULL
              AND NOT EXISTS (
@@ -16962,6 +17052,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
           best.serial_code,
           best.raw_title,
           best.publisher,
+          best.notes ?? null,
           gr.id,
           best.id,
         ),
@@ -17033,8 +17124,8 @@ export async function applyWorkerCanonicalHierarchyMerge(
               `INSERT INTO canonical_releases (
                  platform_id, raw_title, normalized_title, region, variants,
                  also_released_as, packin_host_normalized_title, rom_name, rom_crc,
-                 serial_code, barcode, publisher, source
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 serial_code, barcode, publisher, notes, source
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT DO NOTHING`,
             ).bind(
               currentRow.platform_id,
@@ -17049,6 +17140,7 @@ export async function applyWorkerCanonicalHierarchyMerge(
               currentRow.serial_code || null,
               currentRow.barcode || null,
               currentRow.publisher || null,
+              currentRow.notes || null,
               currentRow.source,
             ),
           );
@@ -17741,29 +17833,32 @@ export async function syncWorkerRetailBackCatalog(env: Env): Promise<{
       resolveRetailPlatformId(item.platform, item.name) ??
       sliceRes.target.platformId;
     const platId = normalizeLegacyPlatformId(rawPlatformId);
+    const rawChoice = stripAmbiguousChoiceEdition(item.name).hadAmbiguousChoice;
     const cleanedTitle = cleanRetailTitle(
       stripBoutiqueCatalogPrefix(item.name, { stripPreOrderPrefix: true }),
     );
     const extracted = extractPhysicalEditionForVariant(cleanedTitle);
-    const variants = extracted.edition ?? null;
+    const variants = rawChoice ? null : (extracted.edition ?? null);
     const normTitle = normalizeTitleForMatching(cleanedTitle);
     if (!cleanedTitle || !normTitle) continue;
+    const classified = classifyStorefrontProduct({
+      store: item.store,
+      title: item.name,
+      platformId: platId,
+      platform: item.platform,
+      productType: item.productType,
+      tags: item.tags,
+      categories: item.categories,
+      attributes: item.attributes,
+      condition: item.condition,
+      edition: variants,
+      manufacturer: item.manufacturer,
+      categoryHint: item.categoryHint,
+      regionHint: item.region,
+    });
+    if (!classified.isPhysicalGame || classified.isBudgetReprint) continue;
     if (isCanonicalNoiseTitle(cleanedTitle, platId, variants)) continue;
-    // Safe regex boundary: matches closed regional/import markers in retail product titles.
-    const region =
-      /\b(PAL(?:\s+IMPORT)?|PEGI|UK(?:\s+IMPORT)?|EUR(?:OPE)?(?:\s+IMPORT)?|EU\s+IMPORT)\b/i.test(
-        item.name,
-      )
-        ? 'Europe'
-        : // Safe regex boundary: matches closed Japan import markers in retail product titles.
-          /\b(JPN(?:\s+IMPORT)?|JPIM|JAPAN(?:\s+IMPORT)?|JP\s+IMPORT)\b/i.test(
-              item.name,
-            )
-          ? 'Japan'
-          : // Safe regex boundary: matches closed Asian-English import markers in retail product titles.
-            /\b(ASIA(?:N)?(?:\s+ENGLISH)?(?:\s+IMPORT)?|MSE)\b/i.test(item.name)
-            ? 'Asia'
-            : 'USA';
+    const region = classified.region || 'USA';
     const key = `${platId}::${normTitle}::${region}::${variants || ''}`;
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
@@ -17778,7 +17873,8 @@ export async function syncWorkerRetailBackCatalog(env: Env): Promise<{
       rom_crc: null,
       serial_code: null,
       barcode: validBarcode,
-      publisher: item.store,
+      publisher: classified.publisher,
+      notes: null,
       source: 'retail_catalog',
     });
   }
@@ -18131,7 +18227,7 @@ export async function syncWorkerBoutiquePreOrders(env: Env): Promise<{
           title: match.title,
           region: po.region || 'USA',
           variants: po.edition ?? null,
-          publisher: po.store,
+          publisher: resolveStorefrontPublisher({ store: po.store }),
           source: po.store === 'Limited Game News' ? 'lgn' : 'retail_catalog',
         });
         boutiqueNeedsVerify.delete(match.stable_id);
@@ -18395,6 +18491,9 @@ export async function syncWorkerBoutiquePreOrders(env: Env): Promise<{
           po.edition ||
           extractPhysicalEditionForVariant(po.cleanTitle).edition ||
           null;
+        const boutiquePublisher = resolveStorefrontPublisher({
+          store: po.store,
+        });
         if (existingByIgdb) {
           if (editionVariantLabel || !existingByIgdb.retail_url) {
             if (
@@ -18404,7 +18503,8 @@ export async function syncWorkerBoutiquePreOrders(env: Env): Promise<{
                 title: existingByIgdb.title,
                 region: releaseRegion,
                 variantLabel: editionVariantLabel,
-                publisher: po.store,
+                publisher: boutiquePublisher,
+                retailStore: po.store,
                 source: canonicalSource,
                 retailUrl: po.productUrl,
                 existingRetailUrl: existingByIgdb.retail_url,
@@ -18453,7 +18553,7 @@ export async function syncWorkerBoutiquePreOrders(env: Env): Promise<{
             rawTitle: canonicalTitle,
             region: releaseRegion,
             variants: null,
-            publisher: po.store,
+            publisher: boutiquePublisher,
             source: canonicalSource,
           },
         );
@@ -19651,6 +19751,7 @@ export async function mergeDuplicateGameIntoTarget(
     canonical_title?: string | null;
     barcode?: string | null;
     publisher?: string | null;
+    notes?: string | null;
     release_date?: string | null;
     image_url?: string | null;
   }
@@ -19661,7 +19762,7 @@ export async function mergeDuplicateGameIntoTarget(
     const [srcRelsRes, tgtRelsRes] = await Promise.all([
       env.DB.prepare(
         `SELECT id, region, variants, rom_name, rom_crc, serial_code, canonical_release_id,
-                verified_source, canonical_title, barcode, publisher, release_date, image_url
+                verified_source, canonical_title, barcode, publisher, notes, release_date, image_url
          FROM game_releases
          WHERE game_id = ?`,
       )
@@ -19669,7 +19770,7 @@ export async function mergeDuplicateGameIntoTarget(
         .all<MergeReleaseRow>(),
       env.DB.prepare(
         `SELECT id, region, variants, rom_name, rom_crc, serial_code, canonical_release_id,
-                verified_source, canonical_title, barcode, publisher, release_date, image_url
+                verified_source, canonical_title, barcode, publisher, notes, release_date, image_url
          FROM game_releases
          WHERE game_id = ?`,
       )
@@ -20015,6 +20116,7 @@ export async function mergeDuplicateGameIntoTarget(
           : existingTargetRel.canonical_title;
       const nextBarcode = existingTargetRel.barcode || sr.barcode || null;
       const nextPublisher = existingTargetRel.publisher || sr.publisher || null;
+      const nextNotes = existingTargetRel.notes || sr.notes || null;
       const nextReleaseDate =
         existingTargetRel.release_date || sr.release_date || null;
       const nextImageUrl = existingTargetRel.image_url || sr.image_url || null;
@@ -20031,6 +20133,7 @@ export async function mergeDuplicateGameIntoTarget(
         nextCanonicalTitle !== (existingTargetRel.canonical_title ?? null) ||
         nextBarcode !== (existingTargetRel.barcode ?? null) ||
         nextPublisher !== (existingTargetRel.publisher ?? null) ||
+        nextNotes !== (existingTargetRel.notes ?? null) ||
         nextReleaseDate !== (existingTargetRel.release_date ?? null) ||
         nextImageUrl !== (existingTargetRel.image_url ?? null);
 
@@ -20048,6 +20151,7 @@ export async function mergeDuplicateGameIntoTarget(
                  canonical_title = ?,
                  barcode = ?,
                  publisher = ?,
+                 notes = ?,
                  release_date = ?,
                  image_url = ?
              WHERE id = ?`,
@@ -20063,6 +20167,7 @@ export async function mergeDuplicateGameIntoTarget(
               nextCanonicalTitle,
               nextBarcode,
               nextPublisher,
+              nextNotes,
               nextReleaseDate,
               nextImageUrl,
               existingTargetRelId,
@@ -20094,6 +20199,7 @@ export async function mergeDuplicateGameIntoTarget(
         existingTargetRel.canonical_title = nextCanonicalTitle;
         existingTargetRel.barcode = nextBarcode;
         existingTargetRel.publisher = nextPublisher;
+        existingTargetRel.notes = nextNotes;
         existingTargetRel.release_date = nextReleaseDate;
         existingTargetRel.image_url = nextImageUrl;
         writesUsed += 7;
@@ -23405,6 +23511,11 @@ export interface CatalogCoverageStats {
     western: CatalogCoverageBucket;
     overall: CatalogCoverageBucket;
   };
+  storefront?: {
+    unlinkedTotal: number;
+    unlinkedOlderThan14d: number;
+    soleStorefrontGamesMissingIgdb: number;
+  };
 }
 
 function roundCoveragePct(num: number, den: number): number {
@@ -23578,6 +23689,40 @@ export async function recomputeCatalogCoverageStats(
   const trackedTotalReleases = Number(trackedRelRow?.tracked_total) || 0;
   const trackedVerifiedReleases = Number(trackedRelRow?.tracked_verified) || 0;
 
+  let storefrontStats: CatalogCoverageStats['storefront'];
+  try {
+    const [unlinkedStoreRow, soleStoreGameRow] = await Promise.all([
+      env.DB.prepare(
+        `SELECT COUNT(*) AS unlinked_total,
+                SUM(CASE WHEN cr.created_at IS NOT NULL AND cr.created_at <= datetime('now', '-14 days') THEN 1 ELSE 0 END) AS unlinked_older_14d
+         FROM canonical_releases cr
+         WHERE cr.source IN ('retail_catalog', 'lgn')
+           AND NOT EXISTS (
+             SELECT 1 FROM game_releases gr
+             WHERE gr.canonical_release_id = cr.id
+           )`,
+      ).first<{ unlinked_total: number; unlinked_older_14d: number }>(),
+      env.DB.prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM games g
+         WHERE (g.igdb_id IS NULL OR g.igdb_id <= 0)
+           AND TRIM(COALESCE(g.retail_store, '')) != ''
+           AND NOT EXISTS (
+             SELECT 1 FROM game_releases gr
+             WHERE gr.game_id = g.stable_id
+               AND COALESCE(gr.verified_source, '') NOT IN ('', 'retail_catalog', 'lgn')
+           )`,
+      ).first<{ cnt: number }>(),
+    ]);
+    storefrontStats = {
+      unlinkedTotal: Number(unlinkedStoreRow?.unlinked_total) || 0,
+      unlinkedOlderThan14d: Number(unlinkedStoreRow?.unlinked_older_14d) || 0,
+      soleStorefrontGamesMissingIgdb: Number(soleStoreGameRow?.cnt) || 0,
+    };
+  } catch {
+    // Minimal test schemas may omit canonical_releases.created_at or games.retail_store
+  }
+
   const stats: CatalogCoverageStats = {
     computedAt: new Date().toISOString(),
     totalGames: Number(gSum['overall_total']) || 0,
@@ -23598,6 +23743,7 @@ export async function recomputeCatalogCoverageStats(
       western: toBucket('west'),
       overall: toBucket('overall'),
     },
+    ...(storefrontStats ? { storefront: storefrontStats } : {}),
   };
 
   try {
@@ -24266,7 +24412,7 @@ export async function syncWorkerWatchedSeriesDiscovery(
       const chunk = candidateNormTitles.slice(i, i + 80);
       const ph = chunk.map(() => '?').join(',');
       const res = await env.DB.prepare(
-        `SELECT id, platform_id, raw_title, normalized_title, region, variants, rom_name, rom_crc, serial_code, publisher, source
+        `SELECT id, platform_id, raw_title, normalized_title, region, variants, rom_name, rom_crc, serial_code, publisher, notes, source
          FROM canonical_releases
          WHERE normalized_title IN (${ph})`,
       )
@@ -24676,6 +24822,7 @@ export async function syncWorkerWatchedSeriesDiscovery(
             serialCode: cr.serial_code ?? null,
             canonicalTitle: cr.raw_title ?? null,
             publisher: cr.publisher ?? null,
+            notes: cr.notes ?? null,
           };
         });
 
@@ -25782,12 +25929,13 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
       rom_crc: string | null;
       serial_code: string | null;
       publisher: string | null;
+      notes?: string | null;
       source: string | null;
     };
     // Fetch verified canonical releases via two indexed queries (primary title + pack-in host)
     const [allRelRes, packInRelRes] = await Promise.all([
       env.DB.prepare(
-        `SELECT id, raw_title, region, variants, also_released_as, packin_host_normalized_title, rom_name, rom_crc, serial_code, publisher, source
+        `SELECT id, raw_title, region, variants, also_released_as, packin_host_normalized_title, rom_name, rom_crc, serial_code, publisher, notes, source
          FROM canonical_releases
          WHERE platform_id = ?
            AND normalized_title = ?
@@ -25798,7 +25946,7 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
         .bind(group.platform_id, group.normalized_title)
         .all<CanonicalGroupReleaseRow>(),
       env.DB.prepare(
-        `SELECT id, raw_title, region, variants, also_released_as, packin_host_normalized_title, rom_name, rom_crc, serial_code, publisher, source
+        `SELECT id, raw_title, region, variants, also_released_as, packin_host_normalized_title, rom_name, rom_crc, serial_code, publisher, notes, source
          FROM canonical_releases
          WHERE platform_id = ?
            AND packin_host_normalized_title = ?
@@ -26374,6 +26522,7 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
                      serial_code = COALESCE(serial_code, ?),
                      canonical_title = COALESCE(?, canonical_title),
                      publisher = COALESCE(publisher, ?),
+                     notes = COALESCE(notes, ?),
                      image_url = COALESCE(image_url, ?)
                  WHERE id = ?
                    AND NOT EXISTS (
@@ -26396,6 +26545,7 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
                 cr.serial_code || null,
                 cr.raw_title || null,
                 cr.publisher || null,
+                cr.notes || null,
                 relImageUrl,
                 op.targetId,
                 cr.id,
@@ -26427,6 +26577,7 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
                      serial_code = ?,
                      canonical_title = ?,
                      publisher = ?,
+                     notes = ?,
                      image_url = COALESCE(image_url, ?)
                  WHERE id = ?
                    AND canonical_release_id IS NULL
@@ -26450,6 +26601,7 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
                 cr.serial_code || null,
                 cr.raw_title || null,
                 cr.publisher || null,
+                cr.notes || null,
                 relImageUrl,
                 op.unlinkedId,
                 cr.id,
@@ -26475,8 +26627,8 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
             env.DB.prepare(
               `INSERT INTO game_releases (
                  id, game_id, region, variants, also_released_as, rom_name, rom_crc, release_date, canonical_release_id,
-                 verified_source, serial_code, canonical_title, publisher, image_url
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 verified_source, serial_code, canonical_title, publisher, notes, image_url
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT DO NOTHING`,
             ).bind(
               relSlug,
@@ -26492,6 +26644,7 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
               cr.serial_code || null,
               cr.raw_title || null,
               cr.publisher || null,
+              cr.notes || null,
               relImageUrl,
             ),
           );
@@ -27003,6 +27156,7 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
           serialCode: cr.serial_code || null,
           canonicalTitle: cr.raw_title || null,
           publisher: cr.publisher || null,
+          notes: cr.notes || null,
         };
       });
       const attached = await attachReleasesToExistingCatalogGame(
@@ -27224,8 +27378,8 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
         env.DB.prepare(
           `INSERT INTO game_releases (
              id, game_id, region, variants, also_released_as, rom_name, rom_crc, release_date, canonical_release_id,
-             verified_source, serial_code, canonical_title, publisher, image_url
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             verified_source, serial_code, canonical_title, publisher, notes, image_url
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT DO NOTHING`,
         ).bind(
           relSlug,
@@ -27241,6 +27395,7 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
           cr.serial_code || null,
           cr.raw_title || null,
           cr.publisher || null,
+          cr.notes || null,
           relImageUrl,
         ),
       );
