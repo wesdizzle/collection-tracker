@@ -18,6 +18,7 @@ import {
   normalizeRegionTokens,
   normalizeSerialTokens,
   normalizeSwitchCartProductCode,
+  resolveStorefrontCanonicalSignature,
   regionsOverlap,
   serialCodesOverlap,
   isRedundantNullCrcReleaseForExisting,
@@ -40,6 +41,7 @@ import {
   IGNORED_REDUMP_CATEGORIES,
   isIgnoredFormatRelease,
 } from './source_format.js';
+import { normalizeTitleForMatching } from './title_matching.js';
 import { isRetailHostEmulatorExtractTag } from './special_labels.js';
 import {
   getRomGroupingKey,
@@ -2473,6 +2475,44 @@ describe('Canonical Releases & Physical Verification Engine', () => {
           },
         ).valid,
       ).toBe(false);
+    });
+  });
+
+  describe('resolveStorefrontCanonicalSignature', () => {
+    it('preserves explicit non-Standard editions while keeping Standard and base storefront listings unvarianted', () => {
+      const deluxe = resolveStorefrontCanonicalSignature({
+        rawTitle: 'Edge of Memories - Deluxe Edition',
+        variants: 'Deluxe Edition',
+        source: 'retail_catalog',
+      });
+      expect(deluxe).not.toBeNull();
+      expect(deluxe!.variants).toBe('Deluxe Edition');
+      expect(deluxe!.explicitEdition).toBe(true);
+      expect(deluxe!.normalizedTitle).toBe(
+        normalizeTitleForMatching('Edge of Memories - Deluxe Edition'),
+      );
+      expect(deluxe!.normalizedTitle).toContain('deluxe');
+      expect(deluxe!.normalizedTitle).not.toBe(deluxe!.baseNormalizedTitle);
+
+      const standard = resolveStorefrontCanonicalSignature({
+        rawTitle: 'Edge of Memories - Standard Edition',
+        variants: 'Standard Edition',
+        source: 'retail_catalog',
+      });
+      expect(standard).not.toBeNull();
+      expect(standard!.variants).toBeNull();
+      expect(standard!.explicitEdition).toBe(false);
+      expect(standard!.normalizedTitle).toBe(standard!.baseNormalizedTitle);
+
+      const base = resolveStorefrontCanonicalSignature({
+        rawTitle: 'Celeste',
+        variants: null,
+        source: 'retail_catalog',
+      });
+      expect(base).not.toBeNull();
+      expect(base!.variants).toBeNull();
+      expect(base!.explicitEdition).toBe(false);
+      expect(base!.normalizedTitle).toBe(normalizeTitleForMatching('Celeste'));
     });
   });
 });

@@ -1188,6 +1188,53 @@ export function isStorefrontExistenceSource(
   return STOREFRONT_EXISTENCE_SOURCES.has((source || '').trim().toLowerCase());
 }
 
+export interface StorefrontCanonicalSignature {
+  cleanTitle: string;
+  normalizedTitle: string;
+  baseNormalizedTitle: string;
+  variants: string | null;
+  explicitEdition: boolean;
+}
+
+/**
+ * Resolves storefront canonical signature while preserving explicit special editions
+ * (non-Standard) so edition listings receive distinct `canonical_releases` identities.
+ */
+export function resolveStorefrontCanonicalSignature(params: {
+  rawTitle: string;
+  variants?: string | null;
+  source: string;
+}): StorefrontCanonicalSignature | null {
+  const cleanTitle = (params.rawTitle || '').trim();
+  const extracted = extractPhysicalEditionForVariant(cleanTitle);
+  const baseNormalizedTitle = normalizeTitleForMatching(
+    extracted.baseTitle || cleanTitle,
+  );
+  const label = params.variants?.trim() || '';
+  const explicitEdition =
+    Boolean(label) && !STANDARD_PLACEHOLDER_VARIANT_RE.test(label);
+  const normalizedTitle = explicitEdition
+    ? normalizeTitleForMatching(cleanTitle)
+    : baseNormalizedTitle;
+  const variants = explicitEdition
+    ? label
+    : isStorefrontExistenceSource(params.source)
+      ? null
+      : (params.variants ?? null);
+
+  if (!cleanTitle || !normalizedTitle) {
+    return null;
+  }
+
+  return {
+    cleanTitle,
+    normalizedTitle,
+    baseNormalizedTitle,
+    variants,
+    explicitEdition,
+  };
+}
+
 /** Returns true for coarse existence-only sources lacking hardware serials or ROM hashes. */
 export function isCoarseExistenceSource(
   source: string | null | undefined,

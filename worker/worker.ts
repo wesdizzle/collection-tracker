@@ -115,6 +115,7 @@ import {
   mergeCanonicalRegions,
   normalizeSerialTokens,
   regionsOverlap,
+  resolveStorefrontCanonicalSignature,
   serialCodesOverlap,
   CanonicalRelease,
 } from '../shared/canonical_releases';
@@ -3845,18 +3846,15 @@ async function ensureCanonicalReleaseForRetailOrBoutique(
   rawTitle: string;
   publisher: string;
 } | null> {
-  const cleanTitle = (params.rawTitle || '').trim();
-  const extracted = extractPhysicalEditionForVariant(cleanTitle);
-  const normalizedTitle = normalizeTitleForMatching(
-    extracted.baseTitle || cleanTitle,
-  );
-  if (!cleanTitle || !normalizedTitle || !params.platformId) {
+  const sig = resolveStorefrontCanonicalSignature({
+    rawTitle: params.rawTitle,
+    variants: params.variants,
+    source: params.source,
+  });
+  if (!sig || !params.platformId) {
     return null;
   }
   const region = (params.region || 'USA').trim() || 'USA';
-  const variants = isStorefrontExistenceSource(params.source)
-    ? null
-    : (params.variants ?? null);
 
   try {
     const existing = await env.DB.prepare(
@@ -3869,7 +3867,13 @@ async function ensureCanonicalReleaseForRetailOrBoutique(
          AND variants IS ?
        LIMIT 1`,
     )
-      .bind(params.platformId, params.source, normalizedTitle, region, variants)
+      .bind(
+        params.platformId,
+        params.source,
+        sig.normalizedTitle,
+        region,
+        sig.variants,
+      )
       .first<{
         id: number;
         source: string;
@@ -3881,12 +3885,15 @@ async function ensureCanonicalReleaseForRetailOrBoutique(
       return {
         id: existing.id,
         source: existing.source === 'lgn' ? 'lgn' : 'retail_catalog',
-        rawTitle: existing.raw_title || cleanTitle,
+        rawTitle: existing.raw_title || sig.cleanTitle,
         publisher: existing.publisher ?? params.publisher,
       };
     }
 
-    if (isStorefrontExistenceSource(params.source)) {
+    if (
+      isStorefrontExistenceSource(params.source) &&
+      !(sig.explicitEdition && sig.normalizedTitle === sig.baseNormalizedTitle)
+    ) {
       const siblingRes = await env.DB.prepare(
         `SELECT id, source, raw_title, region, publisher
          FROM canonical_releases
@@ -3895,7 +3902,7 @@ async function ensureCanonicalReleaseForRetailOrBoutique(
          ORDER BY id ASC
          LIMIT 20`,
       )
-        .bind(params.platformId, normalizedTitle)
+        .bind(params.platformId, sig.normalizedTitle)
         .all<{
           id: number;
           source: string;
@@ -3914,7 +3921,7 @@ async function ensureCanonicalReleaseForRetailOrBoutique(
         return {
           id: matchingExisting.id,
           source: matchingExisting.source === 'lgn' ? 'lgn' : 'retail_catalog',
-          rawTitle: matchingExisting.raw_title || cleanTitle,
+          rawTitle: matchingExisting.raw_title || sig.cleanTitle,
           publisher: matchingExisting.publisher ?? params.publisher,
         };
       }
@@ -3929,10 +3936,10 @@ async function ensureCanonicalReleaseForRetailOrBoutique(
     )
       .bind(
         params.platformId,
-        cleanTitle,
-        normalizedTitle,
+        sig.cleanTitle,
+        sig.normalizedTitle,
         region,
-        variants,
+        sig.variants,
         params.barcode ?? null,
         params.publisher,
         params.source,
@@ -3944,7 +3951,7 @@ async function ensureCanonicalReleaseForRetailOrBoutique(
       return {
         id: insertedId,
         source: params.source,
-        rawTitle: cleanTitle,
+        rawTitle: sig.cleanTitle,
         publisher: params.publisher,
       };
     }
@@ -11990,6 +11997,13 @@ async function verifyExistingGameReleasesWithCanonical(
       canonicalRef?.id && !usedCanonIds.has(canonicalRef.id)
         ? canonicalRef.id
         : null;
+    if (!linkedCanonId) return false;
+    const heldElsewhere = await env.DB.prepare(
+      'SELECT 1 AS held FROM game_releases WHERE canonical_release_id = ? LIMIT 1',
+    )
+      .bind(linkedCanonId)
+      .first<{ held: number }>();
+    if (heldElsewhere) return false;
     const newRelId = nextSequentialReleaseId(params.gameId, usedIds);
     await env.DB.prepare(
       `INSERT INTO game_releases (

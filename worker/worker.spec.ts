@@ -15939,15 +15939,36 @@ describe('Worker API Logic', () => {
         expect(okRes.ingestedCount).toBeGreaterThanOrEqual(1);
         const releasesAfterExisting = db
           .prepare(
-            `SELECT id, variants, verified_source FROM game_releases WHERE game_id = 9951 ORDER BY id ASC`,
+            `SELECT id, variants, verified_source, canonical_release_id FROM game_releases WHERE game_id = 9951 ORDER BY id ASC`,
           )
           .all() as Array<{
           id: string;
           variants: string | null;
           verified_source: string | null;
+          canonical_release_id: number | null;
         }>;
         expect(releasesAfterExisting).toHaveLength(2);
         expect(releasesAfterExisting[1].variants).toContain('Deluxe Edition');
+        expect(releasesAfterExisting[1].canonical_release_id).toBeTruthy();
+        expect(releasesAfterExisting[1].canonical_release_id).not.toBe(
+          releasesAfterExisting[0].canonical_release_id,
+        );
+        const editionCanonicalRow = db
+          .prepare(
+            `SELECT variants, source FROM canonical_releases WHERE id = ?`,
+          )
+          .get(releasesAfterExisting[1].canonical_release_id) as {
+          variants: string | null;
+          source: string;
+        };
+        expect(editionCanonicalRow.variants).toContain('Deluxe Edition');
+        expect(editionCanonicalRow.source).toBe('retail_catalog');
+        const nullCanonCount = db
+          .prepare(
+            `SELECT COUNT(*) AS c FROM game_releases WHERE game_id = 9951 AND canonical_release_id IS NULL`,
+          )
+          .get() as { c: number };
+        expect(nullCanonCount.c).toBe(0);
         expect(
           db
             .prepare(
@@ -15955,6 +15976,130 @@ describe('Worker API Logic', () => {
             )
             .get(),
         ).toBeDefined();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('syncWorkerRetailPreOrders does not insert null-canonical special editions when canonical row is already held by another game', async () => {
+      db.exec(`
+        UPDATE platforms SET igdb_id = 130, launch_date = '2017-03-03' WHERE id = 26;
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, variants, source) VALUES
+          (5951, 26, 'Sea of Stars (USA)', '${normalizeTitleForMatching('Sea of Stars')}', 'USA', NULL, 'dat'),
+          (5952, 26, 'Sea of Stars - Deluxe Edition', '${normalizeTitleForMatching('Sea of Stars - Deluxe Edition')}', 'USA', 'Deluxe Edition', 'retail_catalog');
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id) VALUES
+          (9951, '9951', 'Sea of Stars', 26, 123456),
+          (9952, '9952', 'Sea of Stars: Deluxe Owner', 26, NULL);
+        INSERT INTO game_releases (id, game_id, region, variants, canonical_release_id, verified_source) VALUES
+          ('9951-1', 9951, 'USA', NULL, 5951, 'dat'),
+          ('9952-1', 9952, 'USA', 'Deluxe Edition', 5952, 'retail_catalog');
+      `);
+      const igdbEnv = {
+        ...mockEnv,
+        TWITCH_CLIENT_ID: mockEnv.TWITCH_CLIENT_ID || 'test-client-id',
+        TWITCH_CLIENT_SECRET:
+          mockEnv.TWITCH_CLIENT_SECRET || 'test-client-secret',
+      };
+      const vgpPreOrders = [
+        {
+          id: 99510,
+          title: 'Sea of Stars Deluxe Edition - Nintendo Switch',
+          handle: 'sea-of-stars-deluxe-switch',
+          product_type: 'Switch Games',
+          tags: ['pre-order'],
+          variants: [
+            { title: 'Default Title', price: '59.99', available: true },
+          ],
+        },
+        {
+          id: 99511,
+          title: 'Mystery Galaxy Quest - Nintendo Switch',
+          handle: 'mystery-galaxy-quest-switch',
+          product_type: 'Switch Games',
+          tags: ['pre-order'],
+          variants: [
+            { title: 'Default Title', price: '49.99', available: true },
+          ],
+        },
+      ];
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(
+          async (input: string | URL | Request, init?: RequestInit) => {
+            const urlStr =
+              typeof input === 'string'
+                ? input
+                : input instanceof URL
+                  ? input.toString()
+                  : input.url;
+            if (
+              urlStr.includes(
+                'videogamesplus.ca/collections/pre-orders/products.json',
+              )
+            ) {
+              return Response.json({ products: vgpPreOrders });
+            }
+            if (
+              urlStr.includes('videogamesplus.ca/collections/all/products.json')
+            ) {
+              return Response.json({ products: [] });
+            }
+            if (urlStr.includes('pnpgamesonline.com')) {
+              return Response.json([]);
+            }
+            if (urlStr.includes('id.twitch.tv/oauth2/token')) {
+              return Response.json({ access_token: 'tok', expires_in: 3600 });
+            }
+            if (urlStr.includes('api.igdb.com/v4/multiquery')) {
+              const bodyText = typeof init?.body === 'string' ? init.body : '';
+              const queryNames = Array.from(
+                bodyText.matchAll(/query games "(q\d+)"/g),
+              ).map((m) => m[1]);
+              return Response.json(
+                queryNames.map((name) => ({
+                  name,
+                  result: [
+                    {
+                      id: 123456,
+                      name: 'Sea of Stars',
+                      url: 'https://www.igdb.com/games/sea-of-stars',
+                      platforms: [130],
+                      first_release_date: 1693267200,
+                    },
+                    {
+                      id: 995199,
+                      name: 'Mystery Galaxy Quest',
+                      url: 'https://www.igdb.com/games/mystery-galaxy-quest',
+                      platforms: [130],
+                      first_release_date: 1700000000,
+                    },
+                  ],
+                })),
+              );
+            }
+            if (urlStr.includes('api.igdb.com/v4/games')) {
+              return Response.json([]);
+            }
+            return new Response('', { status: 500 });
+          },
+        );
+
+      try {
+        await syncWorkerRetailPreOrders(igdbEnv);
+        const rels9951 = db
+          .prepare(
+            `SELECT id, canonical_release_id FROM game_releases WHERE game_id = 9951`,
+          )
+          .all() as Array<{ id: string; canonical_release_id: number | null }>;
+        expect(rels9951).toHaveLength(1);
+        expect(rels9951[0].id).toBe('9951-1');
+
+        const nullCanonRows = db
+          .prepare(
+            `SELECT id FROM game_releases WHERE canonical_release_id IS NULL`,
+          )
+          .all() as Array<{ id: string }>;
+        expect(nullCanonRows).toEqual([{ id: 'gb-mario' }]);
       } finally {
         fetchSpy.mockRestore();
       }
