@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildStorefrontCanonicalCandidate,
   classifyStorefrontProduct,
   decodeHtmlEntities,
   isCanonicalNoiseTitle,
@@ -1941,6 +1942,359 @@ describe('storefront_classifier', () => {
       expect(normalizeTitleForMatching('Ys Ⅷ: Lacrimosa of DANA')).toBe(
         normalizeTitleForMatching('Ys VIII: Lacrimosa of DANA'),
       );
+    });
+
+    it('enforces pre-structured hardware, PC-key, and code-only invariants while protecting ambiguous genre tags', () => {
+      // False-positive tag protections (real physical games)
+      expect(
+        classifyStorefrontProduct({
+          store: 'VGP',
+          title: 'Code Name STEAM - Strike Team Eliminating the Alien Menace',
+          productType: '3DS',
+          tags: ['3DS', 'STEAM', 'Strategy'],
+        }).isPhysicalGame,
+      ).toBe(true);
+      expect(
+        classifyStorefrontProduct({
+          store: 'Limited Run Games',
+          title: 'Backbeat',
+          productType: 'Switch',
+          tags: ['Board Game', 'Games'],
+        }).isPhysicalGame,
+      ).toBe(true);
+      expect(
+        classifyStorefrontProduct({
+          store: 'iam8bit',
+          title: 'Manifold Garden',
+          productType: 'Playstation',
+          tags: ['Accessories', 'Physical'],
+        }).isPhysicalGame,
+      ).toBe(true);
+      expect(
+        classifyStorefrontProduct({
+          store: 'PNP Games',
+          title: 'Bloodrayne 1 + 2 Revamped Dual Pack With Slipcover',
+          attributes: { 'Product Type': 'Game' },
+        }).isPhysicalGame,
+      ).toBe(true);
+      expect(
+        classifyStorefrontProduct({
+          store: 'PNP Games',
+          title: 'Blacksmith of the Sand Kingdom Ost Bundle',
+          attributes: { 'Product Type': 'Game' },
+        }).isPhysicalGame,
+      ).toBe(true);
+      expect(
+        classifyStorefrontProduct({
+          store: 'PNP Games',
+          title: 'Stage Tour Game and Kramer Wireless Controller Bundle',
+          attributes: { 'Product Type': 'Game' },
+        }).isPhysicalGame,
+      ).toBe(true);
+
+      // True non-games disguised by structured game labels
+      expect(
+        classifyStorefrontProduct({
+          store: 'Strictly Limited Games',
+          title: 'Simon the Sorcerer Origins Special Edition (PC - Steam Key)',
+          productType: "Playstation 5 Collector's Edition",
+          tags: ['PC Game', 'Steam', 'Adventure'],
+        }).isPhysicalGame,
+      ).toBe(false);
+      expect(
+        classifyStorefrontProduct({
+          store: 'J&L Game',
+          title:
+            'SONY PlayStation 5 Console Slim Disc Edition 1 TB (Ghost of Yotei) (Model CFI-2015)',
+          productType: 'Video Games',
+          tags: ['Consoles', 'PlayStation 5', 'Video Games'],
+        }).isPhysicalGame,
+      ).toBe(false);
+      expect(
+        classifyStorefrontProduct({
+          store: 'Game Over Videogames',
+          title:
+            'PS5 Horizon Forbidden West - Regalla Edition - COMPLETE BIG BOX - GAME IS DOWNLOAD CODE ONLY',
+          productType: '-PS5:USED',
+        }).isPhysicalGame,
+      ).toBe(false);
+      expect(
+        classifyStorefrontProduct({
+          store: 'Game Over Videogames',
+          title:
+            'PS5 Storage Expansion - Internal Solid State Drive SSD - 1 TB - WD_BLACK SN850 NVMe',
+          productType: '-PS5:USED',
+        }).isPhysicalGame,
+      ).toBe(false);
+      expect(
+        classifyStorefrontProduct({
+          store: 'Game Over Videogames',
+          title:
+            'PS4 Call of Duty - Modern Warfare - Dark Edition - NIGHT VISION GOGGLES ONLY',
+          productType: '-PS4:USED',
+        }).isPhysicalGame,
+      ).toBe(false);
+      expect(
+        classifyStorefrontProduct({
+          store: 'Game Over Videogames',
+          title:
+            'PS4 PS3 Controller (3rd) - Wired - Arcade Fight Stick - HORI - USED',
+          productType: '-PS4:USED',
+        }).isPhysicalGame,
+      ).toBe(false);
+      expect(
+        classifyStorefrontProduct({
+          store: 'VGP',
+          title: 'DATEL ACTION REPLAY POWER SAVES - 3DS',
+          productType: 'Nintendo 3DS',
+          tags: ['3DS', '3DS Games'],
+        }).isPhysicalGame,
+      ).toBe(false);
+      expect(
+        classifyStorefrontProduct({
+          store: 'VGP',
+          title:
+            'CRKD Nitro Deck Rocket League Silver Edition - Nintendo Switch',
+          productType: 'Nintendo Switch',
+          tags: ['NINTENDO SWITCH GAMES', 'SWITCH'],
+        }).isPhysicalGame,
+      ).toBe(false);
+      expect(
+        classifyStorefrontProduct({
+          store: 'Limited Run Games',
+          title: 'Turok Commemorative Slipcase Xbox Triple Pack',
+          productType: 'Games',
+          tags: ['Merch', 'Slipcover'],
+        }).isPhysicalGame,
+      ).toBe(false);
+    });
+
+    it('normalizes compound import manufacturer labels and resolves compound import regions', () => {
+      expect(normalizeStoreManufacturer('Capcom (JP or ASIA Import)')).toBe(
+        'Capcom',
+      );
+      expect(normalizeStoreManufacturer('Namco Bandai EU Import')).toBe(
+        'Namco Bandai',
+      );
+      expect(normalizeStoreManufacturer('Square Enix Japan or AS Import')).toBe(
+        'Square Enix',
+      );
+      expect(normalizeStoreManufacturer('Sony (Indirect)')).toBe('Sony');
+      expect(normalizeStoreManufacturer('THQ  Nordic')).toBe('THQ Nordic');
+
+      const capcomJp = classifyStorefrontProduct({
+        store: 'PNP Games',
+        title: 'Phoenix Wright Ace Attorney Trilogy',
+        attributes: {
+          'Product Type': 'Game',
+          Manufacturer: 'Capcom (JP or ASIA Import)',
+        },
+      });
+      expect(capcomJp.publisher).toBe('Capcom');
+      expect(capcomJp.region).toBe('Japan');
+      expect(capcomJp.regionBasis).toBe('structured');
+
+      const namcoEu = classifyStorefrontProduct({
+        store: 'PNP Games',
+        title: 'Tales of Arise',
+        attributes: {
+          'Product Type': 'Game',
+          Manufacturer: 'Namco Bandai EU Import',
+        },
+      });
+      expect(namcoEu.publisher).toBe('Namco Bandai');
+      expect(namcoEu.region).toBe('Europe');
+
+      const jlImportOverridingUsaTag = classifyStorefrontProduct({
+        store: 'J&L Game',
+        title:
+          'Metal Gear Solid V: The Definitive Experience - (PS4) PlayStation 4 [Pre-Owned] (European Import)',
+        productType: 'Video Games',
+        tags: ['Konami', 'PlayStation 4', 'Pre-Owned', 'USA', 'Video Games'],
+      });
+      expect(jlImportOverridingUsaTag.region).toBe('Europe');
+    });
+
+    it('builds unified storefront canonical candidates while cleaning Game Over clerk blurbs', () => {
+      const skullgirls = buildStorefrontCanonicalCandidate({
+        store: 'Game Over Videogames',
+        source: 'retail_catalog',
+        platformId: 34,
+        rawTitle:
+          'PS4 Skullgirls 2nd Encore - Limited Run #97 - Game, Manual, and Slipcover - No Soundtrack',
+        productType: '-PS4:USED',
+      });
+      expect(skullgirls?.raw_title).toBe('Skullgirls 2nd Encore');
+      expect(skullgirls?.publisher).toBeNull();
+      expect(skullgirls?.region).toBe('USA');
+
+      const borderlands = buildStorefrontCanonicalCandidate({
+        store: 'Game Over Videogames',
+        source: 'retail_catalog',
+        platformId: 49,
+        rawTitle:
+          'XB1 Borderlands 3 - Super Deluxe Edition - Game and Steelbook - DLC MAY NOT BE INCLUDED',
+        productType: '-XB1:USED',
+      });
+      expect(borderlands?.raw_title).toBe(
+        'Borderlands 3 - Super Deluxe Edition',
+      );
+      expect(borderlands?.variants).toBe('Super Deluxe Edition');
+
+      const lgn = buildStorefrontCanonicalCandidate({
+        store: 'Limited Game News',
+        source: 'lgn',
+        platformId: 26,
+        rawTitle: 'Play-Asia: River City Girls Zero (Edition) | Switch',
+        displayTitle: 'River City Girls Zero',
+        edition: 'Collector Edition',
+      });
+      expect(lgn?.source).toBe('lgn');
+      expect(lgn?.variants).toBeNull();
+      expect(lgn?.publisher).toBeNull();
+      expect(lgn?.region).toBe('Asia');
+
+      const sign = buildStorefrontCanonicalCandidate({
+        store: 'Game Over Videogames',
+        source: 'retail_catalog',
+        platformId: 34,
+        rawTitle: 'Signalis - Complete with Lenticular Photo and Game',
+        productType: '-PS4:USED',
+      });
+      expect(sign?.raw_title).toBe('Signalis');
+
+      const lbp = buildStorefrontCanonicalCandidate({
+        store: 'Game Over Videogames',
+        source: 'retail_catalog',
+        platformId: 34,
+        rawTitle: 'LittleBigPlanet 3 - DLC MAY NOT INCLUDED',
+        productType: '-PS4:USED',
+      });
+      expect(lbp?.raw_title).toBe('LittleBigPlanet 3');
+
+      const neptunia = buildStorefrontCanonicalCandidate({
+        store: 'Game Over Videogames',
+        source: 'retail_catalog',
+        platformId: 35,
+        rawTitle:
+          'Hyperdimension Neptunia - Sisters vs Sisters - Special Edition - Complete - JAPANESE IMPOROT',
+        productType: '-PS5:USED',
+      });
+      expect(neptunia?.raw_title).toBe(
+        'Hyperdimension Neptunia - Sisters vs Sisters - Special Edition',
+      );
+      expect(neptunia?.region).toBe('Japan');
+
+      const comingSoon = buildStorefrontCanonicalCandidate({
+        store: 'First Press Games',
+        source: 'retail_catalog',
+        platformId: 26,
+        rawTitle:
+          'Sydney Hunter and the Curse of the Mayan Nintendo Switch (Coming Soon)',
+      });
+      expect(comingSoon?.raw_title).toBe(
+        'Sydney Hunter and the Curse of the Mayan',
+      );
+
+      for (const nonGame of [
+        {
+          store: 'J&L Game',
+          title:
+            'Turtle Beach Stealth 700 Gen 2 Wireless Gaming Headset - (XSX) Xbox Series X',
+          productType: 'Video Games',
+          tags: ['Headsets', 'Video Games', 'Xbox Series X'],
+        },
+        {
+          store: 'J&L Game',
+          title:
+            'Nyko PlayStation 5 NP5-5000 Wired Headset - (PS5) PlayStation 5',
+          productType: 'Video Games',
+          tags: ['Gaming Headsets', 'Video Games'],
+        },
+        {
+          store: 'CastleMania',
+          title: 'Scalable Video Switch Remote',
+          productType: 'Video Switch',
+          tags: ['Featured Products'],
+        },
+        {
+          store: 'Strictly Limited Games',
+          title:
+            'SMD/SG-inspired Aquario Storage Case Outer Box for NSW/PS5/PS4 games',
+          tags: ['Merchandise', 'no game', 'Storage Case'],
+        },
+        {
+          store: 'VGP',
+          title: 'PowerA Rechargeable Battery Pack for Xbox Series X|S',
+          productType: 'Xbox Series X',
+          tags: ['Made in China'],
+        },
+        {
+          store: 'Game Over Videogames',
+          title:
+            'PS5 Controller - Wireless - Sony (1st) Dual Sense - Sterling Silver - USED',
+          productType: '-PS5:USED',
+        },
+        {
+          store: 'Game Over Videogames',
+          title: 'PS5 PC Riffmaster Wireless Guitar Controller - PDP - USED',
+          productType: '-PS5:USED',
+        },
+        {
+          store: 'Game Over Videogames',
+          title: 'PS5 Stick Module For DualSense Edge (1st) - USED',
+          productType: '-PS5:USED',
+        },
+        {
+          store: 'Game Over Videogames',
+          title:
+            'Seagate Game Drive for Xbox Game Pass Special Edition 2TB (White)',
+          productType: '-XB1:USED',
+        },
+        {
+          store: 'Game Over Videogames',
+          title: 'Rock Band 4 - Wireless Drums ONLY - complete with kick pedal',
+          productType: '-XB1:USED',
+        },
+        {
+          store: 'Game Over Videogames',
+          title:
+            'Final Fantasy XIV 14 Online - Heavensward - ACTIVATION CODE REQUIRED - NOT INCLUDED AND NOT AVAILABLE ONLINE',
+          productType: '-PS4:USED',
+        },
+        {
+          store: 'Game Over Videogames',
+          title:
+            "Sonic Mania - Collector's Edition - Complete in Box with Statue - GAME IS DLC",
+          productType: '-XB1:USED',
+        },
+        {
+          store: 'Game Over Videogames',
+          title: 'PS4 XB1 Resident Evil 3 - Steelbook Edition - Steelbook Only',
+          productType: '-PS4:USED',
+        },
+      ]) {
+        expect(classifyStorefrontProduct(nonGame).isPhysicalGame).toBe(false);
+      }
+
+      expect(
+        buildStorefrontCanonicalCandidate({
+          store: 'Game Over Videogames',
+          source: 'retail_catalog',
+          platformId: 34,
+          rawTitle: 'Final Fantasy XV 15 - Royal Edition - DLC NOT ON DISC',
+          productType: '-PS4:USED',
+        })?.raw_title,
+      ).toBe('Final Fantasy XV 15 - Royal Edition');
+      expect(
+        buildStorefrontCanonicalCandidate({
+          store: 'Game Over Videogames',
+          source: 'retail_catalog',
+          platformId: 49,
+          rawTitle: 'Streets of Rage 4 (With Artbook and Keyring) - XB1',
+          productType: '-XB1:USED',
+        })?.raw_title,
+      ).toBe('Streets of Rage 4');
     });
   });
 });

@@ -28,6 +28,7 @@ import {
   extractRegions,
   extractVariants,
   isIgnoredFormatRelease,
+  stripRomExtension,
 } from './source_format.js';
 import {
   BOX_SET_ROM_GROUPING_MAP,
@@ -1886,11 +1887,7 @@ export class CanonicalLinkingExclusivityGuard {
       // Safe regex boundary: identifies explicit `(Demo)`, `(Beta)`, `(Proto)` pack-in disc tags in DAT ROM names.
       if (/\((?:Demo|Beta|Proto)\)/i.test(romName)) return true;
       if (findRetailPackInDisc(romName) !== null) return true;
-      // Safe regex boundary: strips ROM extension before `BOX_SET_ROM_GROUPING_MAP` lookup.
-      const baseNoExt = romName
-        .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
-        .trim()
-        .toLowerCase();
+      const baseNoExt = stripRomExtension(romName).toLowerCase();
       if (BOX_SET_ROM_GROUPING_MAP[baseNoExt] !== undefined) return true;
     }
     if (
@@ -2008,11 +2005,7 @@ export class CanonicalLinkingExclusivityGuard {
       // Safe regex boundary: identifies explicit `(Demo)`, `(Beta)`, `(Proto)` pack-in disc tags in DAT ROM names.
       if (/\((?:Demo|Beta|Proto)\)/i.test(romName)) return true;
       if (findRetailPackInDisc(romName) !== null) return true;
-      // Safe regex boundary: strips ROM extension before `BOX_SET_ROM_GROUPING_MAP` lookup.
-      const baseNoExt = romName
-        .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
-        .trim()
-        .toLowerCase();
+      const baseNoExt = stripRomExtension(romName).toLowerCase();
       if (BOX_SET_ROM_GROUPING_MAP[baseNoExt] !== undefined) return true;
     }
     return SUPERSEDED_RELEASE_PAIRS.some(
@@ -2100,11 +2093,7 @@ export class CanonicalLinkingExclusivityGuard {
       if (findRetailPackInDisc(romName) !== null) {
         return { valid: true };
       }
-      // Safe regex boundary: strips ROM extension before `BOX_SET_ROM_GROUPING_MAP` lookup.
-      const baseNoExt = romName
-        .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
-        .trim()
-        .toLowerCase();
+      const baseNoExt = stripRomExtension(romName).toLowerCase();
       if (BOX_SET_ROM_GROUPING_MAP[baseNoExt] !== undefined) {
         return { valid: true };
       }

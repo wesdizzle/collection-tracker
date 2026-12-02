@@ -1392,5 +1392,14 @@ describe('Retail Deals & Stock Client (VGP, PNP Games)', () => {
         ),
       ).toBeNull();
     });
+
+    it('prefers structured platform metadata over ambiguous title prefixes while preserving dual Xbox 49', () => {
+      expect(resolveRetailPlatformId('Nintendo Switch', 'PS4 Title Fake')).toBe(
+        26,
+      );
+      expect(
+        resolveRetailPlatformId('Xbox Series X', 'XSX XB1 Elden Ring'),
+      ).toBe(49);
+    });
   });
 });

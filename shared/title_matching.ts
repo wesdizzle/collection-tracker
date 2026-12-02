@@ -23,6 +23,120 @@ export function normalizeTypography(raw: string): string {
     .trim();
 }
 
+// Hoisted module-level historical DAT/IGDB title redirect tables so normalization
+// calls avoid per-invocation object allocation on every comparison.
+const HISTORICAL_DAT_TITLE_REDIRECTS: Record<string, string> = {
+  anothercrabstreasure: 'anothercrabtreasure',
+  earthboundbeginnings: 'mother',
+  legendzeldaocarinatimelegendzeldaocarinatimemasterquesttwogamebonusdisc:
+    'legendzeldaocarinatimemasterquest',
+  legendzeldaocarinatimemasterquesttwogamebonusdisc:
+    'legendzeldaocarinatimemasterquest',
+  princepersiatrilogyhd: 'princepersiatrilogy',
+  jakdaxtercollection: 'jakdaxtertrilogy',
+  ratchetclankcollection: 'ratchetclanktrilogy',
+  walkingdeadseasontwo: 'walkingdeadseasontwotelltalegamesseries',
+  finalfantasyxx2hdremaster:
+    'finalfantasyxfinalfantasyx2finalfantasyxx2hdremaster',
+  sonicclassics: 'soniccompilation',
+  sonichedgehogchaos: 'sonicchaos',
+  sonichedgehogspinball: 'sonicspinball',
+  n: 'nplus',
+  lemmings3d: '3dlemmings',
+  harvestmonnewbeginning: 'harvestmon3dnewbeginning',
+  harvestmontaletwotowns: 'harvestmon3dtaletwotowns',
+  watchmenendisnigh: 'watchmenendisnighparts12',
+  classicscollection: 'classicscollectionvol1',
+  metalgearsolidlegacycollection: 'metalgearsolidlegacycollection19872012',
+  splintercelltrilogyhd: 'splintercelltrilogy',
+  dragonlairtrilogy: 'donbluthpresentsdragonlairtrilogy',
+  softwaretolworksstarwarschess: 'starwarschess',
+  simcopter64: 'simcopter',
+  tombraiderstarring: 'tombraider',
+  bioniclegame: 'bionicle',
+  grandtheftautoadvance: 'grandtheftauto',
+  starwarsepisodeijedipowerbattles: 'starwarsjedipowerbattles',
+  dissidia012finalfantasy: 'dissidia012duodecimfinalfantasy',
+  harvestmonlostvalley: 'harvestmon3dlostvalley',
+  metalgearghostbabel: 'metalgearsolid',
+  wonderboyiiimonsterlair: 'monsterlair',
+  raymanhodlumsrevenge: 'raymanhodlumrevenge',
+  metalgearsolidspecialmissions: 'metalgearsolidvrmissions',
+  okamizekkeiban: 'okamihd',
+  xenosagaepisodeiijenseitsvongutundboese:
+    'xenosagaepisodeiijenseitsvongutundbose',
+  littlebigplanetplaystationvita: 'littlebigplanetpsvita',
+  homeuniquehorroradventure: 'home',
+  fireemblemthreehopes: 'fireemblemwarriorsthreehopes',
+  anniversarycollectionarcadeclassics: 'arcadeclassicsanniversary',
+  batmanenemywithintelltaleseries: 'batmanenemywithin',
+  blastermasterzeroii: 'blastermasterzero2',
+  finalfantasypixelremastercollection:
+    'finalfantasyi_vipixelremastercollection',
+  glover: 'gloverqubyteclassics',
+  groundedfullyyoked: 'groundedfullyyolked',
+  octodaddadliestcatch: 'octodaddeadliestcatch',
+  oddworldmunchoddysee: 'oddworldmunchoddysseyhd',
+  oddworldnewntasty: 'oddworldabeoddyseenewntasty',
+  pacmance2: 'pacmanchampionship2',
+  slycollection: 'slycoopercollection',
+};
+
+const PRE_SPLIT_HISTORICAL_DAT_REDIRECTS: Record<string, string> = {
+  'final fantasy x/x-2 hd remaster':
+    'final fantasy x - hd remaster / final fantasy x-2 - hd remaster / final fantasy x / final fantasy x-2 / final fantasy x x-2 hd remaster',
+  'the amazing spider-man vs. the kingpin':
+    'spider-man / spider-man vs. the kingpin / the amazing spider-man vs. the kingpin',
+  "x-men: gamesmaster's legacy": "x-men - gamemaster's legacy",
+  'final fantasy anthology':
+    'final fantasy anthology - final fantasy v / final fantasy anthology - final fantasy vi',
+  'minecraft: story mode - the complete adventure':
+    'minecraft - story mode - a telltale games series - the complete adventure / minecraft - story mode - the complete adventure',
+  'minecraft: story mode - season two':
+    'minecraft - story mode - season two - the telltale series / minecraft - story mode - season two',
+  'wave race 64 - kawasaki jet ski':
+    'wave race 64 / wave race 64 - kawasaki jet ski',
+  'wave race 64: kawasaki jet ski':
+    'wave race 64 / wave race 64: kawasaki jet ski',
+};
+
+/**
+ * Normalizes spaced `.hack` spell variants (`Dot Hack` -> `.hack`) before catalog/IGDB search.
+ */
+export function normalizeDotHackSpelling(title: string): string {
+  if (!title) return '';
+  // Safe regex boundary: restores stylized `.hack` franchise prefix from `Dot Hack` / `dot hack` sheet spellings.
+  return title.replace(/\bdot\s+hack\b/gi, '.hack');
+}
+
+/**
+ * Collapses spelled-out `Volume` to `vol` and applies safe sequel numeral normalization for lookup keys.
+ */
+export function normalizeVolumeAbbreviation(title: string): string {
+  if (!title) return '';
+  // Safe regex boundary: normalizes standalone word `Volume` to `vol` before sequel numeral normalization.
+  return normalizeSafeSequelNumerals(title.replace(/\bvolume\b/gi, 'vol'));
+}
+
+/**
+ * Strips DAT/Nintendo Revised parenthetical metadata tags, moves inverted articles forward,
+ * and removes trailing orphan divider punctuation for clean canonical display titles.
+ */
+export function cleanCanonicalDisplayTitle(rawTitle: string): string {
+  if (!rawTitle) return '';
+  // Safe regex boundary: strips parenthesized/bracketed DAT metadata tags and trailing divider punctuation without mutating middle title words.
+  const cleaned = normalizeInvertedArticle(
+    rawTitle
+      .replace(/\s*\([^)]*\)/g, '')
+      .replace(/\s*\[[^\]]*\]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim(),
+  )
+    .replace(/\s*[:\-–—]+\s*$/, '')
+    .trim();
+  return cleaned || rawTitle.trim();
+}
+
 /**
  * Converts spaced Unicode multiplication crosses (`Raiden IV × MIKADO Remix`)
  * to ASCII ` x ` for IGDB querying without disturbing compact titles like `Hunter×Hunter`.
@@ -117,65 +231,6 @@ export function normalizeTitleForMatching(
   const words = t.split(/\s+/).filter((w) => w.length > 0);
   const cleanTitle = words.join('').replace(/zromsepz/g, '_');
 
-  // Documented historical DAT/IGDB title redirects (cross-regional titles, slash/trilogy naming,
-  // and un-subtitled DAT names) that never collapse distinct editions or combo releases.
-  const HISTORICAL_DAT_TITLE_REDIRECTS: Record<string, string> = {
-    anothercrabstreasure: 'anothercrabtreasure',
-    earthboundbeginnings: 'mother',
-    legendzeldaocarinatimelegendzeldaocarinatimemasterquesttwogamebonusdisc:
-      'legendzeldaocarinatimemasterquest',
-    legendzeldaocarinatimemasterquesttwogamebonusdisc:
-      'legendzeldaocarinatimemasterquest',
-    princepersiatrilogyhd: 'princepersiatrilogy',
-    jakdaxtercollection: 'jakdaxtertrilogy',
-    ratchetclankcollection: 'ratchetclanktrilogy',
-    walkingdeadseasontwo: 'walkingdeadseasontwotelltalegamesseries',
-    finalfantasyxx2hdremaster:
-      'finalfantasyxfinalfantasyx2finalfantasyxx2hdremaster',
-    sonicclassics: 'soniccompilation',
-    sonichedgehogchaos: 'sonicchaos',
-    sonichedgehogspinball: 'sonicspinball',
-    n: 'nplus',
-    lemmings3d: '3dlemmings',
-    harvestmonnewbeginning: 'harvestmon3dnewbeginning',
-    harvestmontaletwotowns: 'harvestmon3dtaletwotowns',
-    watchmenendisnigh: 'watchmenendisnighparts12',
-    classicscollection: 'classicscollectionvol1',
-    metalgearsolidlegacycollection: 'metalgearsolidlegacycollection19872012',
-    splintercelltrilogyhd: 'splintercelltrilogy',
-    dragonlairtrilogy: 'donbluthpresentsdragonlairtrilogy',
-    softwaretolworksstarwarschess: 'starwarschess',
-    simcopter64: 'simcopter',
-    tombraiderstarring: 'tombraider',
-    bioniclegame: 'bionicle',
-    grandtheftautoadvance: 'grandtheftauto',
-    starwarsepisodeijedipowerbattles: 'starwarsjedipowerbattles',
-    dissidia012finalfantasy: 'dissidia012duodecimfinalfantasy',
-    harvestmonlostvalley: 'harvestmon3dlostvalley',
-    metalgearghostbabel: 'metalgearsolid',
-    wonderboyiiimonsterlair: 'monsterlair',
-    raymanhodlumsrevenge: 'raymanhodlumrevenge',
-    metalgearsolidspecialmissions: 'metalgearsolidvrmissions',
-    okamizekkeiban: 'okamihd',
-    xenosagaepisodeiijenseitsvongutundboese:
-      'xenosagaepisodeiijenseitsvongutundbose',
-    littlebigplanetplaystationvita: 'littlebigplanetpsvita',
-    homeuniquehorroradventure: 'home',
-    fireemblemthreehopes: 'fireemblemwarriorsthreehopes',
-    anniversarycollectionarcadeclassics: 'arcadeclassicsanniversary',
-    batmanenemywithintelltaleseries: 'batmanenemywithin',
-    blastermasterzeroii: 'blastermasterzero2',
-    finalfantasypixelremastercollection:
-      'finalfantasyi_vipixelremastercollection',
-    glover: 'gloverqubyteclassics',
-    groundedfullyyoked: 'groundedfullyyolked',
-    octodaddadliestcatch: 'octodaddeadliestcatch',
-    oddworldmunchoddysee: 'oddworldmunchoddysseyhd',
-    oddworldnewntasty: 'oddworldabeoddyseenewntasty',
-    pacmance2: 'pacmanchampionship2',
-    slycollection: 'slycoopercollection',
-  };
-
   if (
     !skipAliases &&
     Object.prototype.hasOwnProperty.call(
@@ -209,23 +264,6 @@ export function titlesMatch(
   rawReleaseName?: string,
   platformId?: number,
 ): boolean {
-  const PRE_SPLIT_HISTORICAL_DAT_REDIRECTS: Record<string, string> = {
-    'final fantasy x/x-2 hd remaster':
-      'final fantasy x - hd remaster / final fantasy x-2 - hd remaster / final fantasy x / final fantasy x-2 / final fantasy x x-2 hd remaster',
-    'the amazing spider-man vs. the kingpin':
-      'spider-man / spider-man vs. the kingpin / the amazing spider-man vs. the kingpin',
-    "x-men: gamesmaster's legacy": "x-men - gamemaster's legacy",
-    'final fantasy anthology':
-      'final fantasy anthology - final fantasy v / final fantasy anthology - final fantasy vi',
-    'minecraft: story mode - the complete adventure':
-      'minecraft - story mode - a telltale games series - the complete adventure / minecraft - story mode - the complete adventure',
-    'minecraft: story mode - season two':
-      'minecraft - story mode - season two - the telltale series / minecraft - story mode - season two',
-    'wave race 64 - kawasaki jet ski':
-      'wave race 64 / wave race 64 - kawasaki jet ski',
-    'wave race 64: kawasaki jet ski':
-      'wave race 64 / wave race 64: kawasaki jet ski',
-  };
   const gLower = gameTitle.toLowerCase().trim();
   if (platformId === 14 && gLower === 'the amazing spider-man 2') {
     gameTitle = 'spider-man 2';
@@ -1067,9 +1105,9 @@ const RETAIL_BARE_PLATFORM_TRAILER_RE = new RegExp(
 // Safe regex boundary: matches publisher budget/reprint line `- Pocket <Name> Series` suffix.
 const TRAILING_POCKET_SERIES_RE = /\s*[-–—]\s*Pocket\s+[A-Za-z]+\s+Series\s*$/i;
 
-// Safe regex boundary: matches storefront physical merch add-on bundles (`+ Artbook`, `Plushie Bundle`) attached to single games.
+// Safe regex boundary: matches storefront physical merch add-on bundles (`+ Artbook`, `Plushie Bundle`, `(w/ poster)`) attached to single games.
 const RETAIL_MERCH_ADDON_SUFFIX_RE =
-  /\s*(?:\+\s*(?:store\s+exclusive|exclusive\s+key\s+art|vinyl|soundtrack|ost|art\s*book|enamel\s+pin|pin\s+set|slipcover|poster|plush(?:ie)?)\b.*|\(\s*with\s+exclusive\b[^)]*\)|\s+(?:(?:collector['’]?s?\s+edition\s+)?plushie|special\s+book|book|yunomi\s+cup\s+(?:ce|le)|nendoroid\s+(?:doll|figure|petit|plus|pin)\s*(?:ce|le)?)\s+bundle\b.*)$/i;
+  /\s*(?:\+\s*(?:store\s+exclusive|exclusive\s+key\s+art|vinyl|soundtrack|ost|art\s*book|enamel\s+pin|pin\s+set|slipcover|poster|plush(?:ie)?)\b.*|\(\s*(?:with\s+exclusive\b|(?:with|w\/)\s+(?:art\s*book|poster|soundtrack|ost|keyring|keychain|cards?|pins?|slipcover|stickers?)\b)[^)]*\)|\s+(?:(?:collector['’]?s?\s+edition\s+)?plushie|special\s+book|book|yunomi\s+cup\s+(?:ce|le)|nendoroid\s+(?:doll|figure|petit|plus|pin)\s*(?:ce|le)?)\s+bundle\b.*)$/i;
 
 /**
  * Strips single-game storefront merchandise add-ons (e.g. "+ Store Exclusive Key Art Stand",
@@ -1116,11 +1154,21 @@ export function normalizeInvertedArticle(title: string): string {
  */
 // Safe regex boundary: closed storefront shipping/condition/region/compatibility metadata tokens inside balanced brackets.
 const METADATA_BRACKET_INNER_RE =
-  /\b(?:free\s*shipping|pre-?order|pre-?owned|used|new|sealed|cib|loose|disc\s+only|import|jpim|multi-?lan(?:g|guage|ugage)?|multi-?region|english|no\s+english|plays\s+in\s+english|bilingual|usa|us|can|esrb?|pegi|pal|eur(?:ope)?|jpn|japan|asia(?:n)?|mse|uae|eu\/na|eu\/us|asim|standard(?:\s+edition)?|retail(?:\s+version|\s+edition)?|extra(?:\s+elite)?\s+edition|limited(?:\s+edition)?|collector'?s?\s+edition|special\s+edition|deluxe\s+edition|retro\s+edition|steelbook|exclusive|backorder|eta\b|only\s+ships|only\s+works|compatible\s+with|requires|cart\s+revision|cart\s+type|game-key\s+card|physical\s+cart|version|unboxing|limited\s+run|lrg|srg|slg|lgn|limited\s+game\s+news|vgny|strictly\s+limited|super\s+rare|red\s+art|special\s+reserve|premium\s+edition|iam8bit|fangamer|play-asia|ps[1-5]|psv|psvr2?|xb1|xsx|nsw2?|switch(?:\s*2)?(?:\s+physical)?|3ds|nds|wii\s*u?|xbox|vita)\b/i;
+  /\b(?:free\s*shipping|coming\s+soon|pre-?order|pre-?owned|used|new|sealed|cib|loose|disc\s+only|import|jpim|multi-?lan(?:g|guage|ugage)?|multi-?region|english|no\s+english|plays\s+in\s+english|bilingual|usa|us|can|esrb?|pegi|pal|eur(?:ope)?|jpn|japan|asia(?:n)?|mse|uae|eu\/na|eu\/us|asim|standard(?:\s+edition)?|retail(?:\s+version|\s+edition)?|extra(?:\s+elite)?\s+edition|limited(?:\s+edition)?|collector'?s?\s+edition|special\s+edition|deluxe\s+edition|retro\s+edition|steelbook|exclusive|backorder|eta\b|only\s+ships|only\s+works|compatible\s+with|requires|cart\s+revision|cart\s+type|game-key\s+card|physical\s+cart|version|unboxing|limited\s+run|lrg|srg|slg|lgn|limited\s+game\s+news|vgny|strictly\s+limited|super\s+rare|red\s+art|special\s+reserve|premium\s+edition|iam8bit|fangamer|play-asia|ps[1-5]|psv|psvr2?|xb1|xsx|nsw2?|switch(?:\s*2)?(?:\s+physical)?|3ds|nds|wii\s*u?|xbox|vita)\b/i;
 
-// Safe regex boundary: closed trailing retail condition/region/edition storefront tags at end of title.
+// Safe regex boundary: closed trailing retail condition/region/edition storefront tags at end of title (including Game Over typo `IMPOROT` and `NEW/SEALED`).
 const TRAILING_STORE_TAG_RE =
-  /\s*(?:[,:\-–—]\s*(?:pal(?:\s+import)?|eur(?:ope)?(?:\s+import)?|uk(?:\s+import)?|jpn?(?:\s+import)?|asia(?:n)?(?:\s+(?:english|import))?|import|dlc\s+may\s+not\s+be\s+included|online\s+only|brand\s+new(?:\s*(?:&|and)\s*sealed)?|factory\s+sealed|new|used|pre-?owned|cib|loose|complete|sealed|disc\s+only|no\s+manual|regular\s+edition|(?:event\s+)?exclusive|retail|various\s+platforms|eu\/na|eu\/us)|\s+(?:pal(?:\s+import)?|eur(?:ope)?(?:\s+import)?|uk(?:\s+import)?|jpn?(?:\s+import)?|asia(?:n)?(?:\s+(?:english|import))?|dlc\s+may\s+not\s+be\s+included|online\s+only|brand\s+new(?:\s*(?:&|and)\s*sealed)?|pre-?owned|eu\/na|eu\/us)|[-–—]\s*Complete(?:\s+in\s+Box)?\s+with\s+(?:Game|Display|Poster|Stickers|Soundtrack|Steelbook|Art\s*Book|Map|Watch|Guitar|Drums|Microphone|Figure)\b.*$)\s*$/i;
+  /\s*(?:[,:\-–—]\s*(?:pal(?:\s+imporo?t)?|eur(?:ope)?(?:\s+imporo?t)?|uk(?:\s+imporo?t)?|jpn?(?:\s+imporo?t)?|japan(?:ese)?\s+imporo?t|asia(?:n)?(?:\s+(?:english|imporo?t))?|imporo?t|online\s+only|new\s*\/\s*sealed|brand\s+new(?:\s*(?:&|and)\s*sealed)?|factory\s+sealed|new|used|pre-?owned|cib|loose|complete(?:\s+in\s+box)?|sealed|disc\s+only|no\s+manual|regular\s+edition|(?:event\s+)?exclusive|retail|various\s+platforms|eu\/na|eu\/us)|\s+(?:pal(?:\s+imporo?t)?|eur(?:ope)?(?:\s+imporo?t)?|uk(?:\s+imporo?t)?|jpn?(?:\s+imporo?t)?|japan(?:ese)?\s+imporo?t|asia(?:n)?(?:\s+(?:english|imporo?t))?|online\s+only|new\s*\/\s*sealed|brand\s+new(?:\s*(?:&|and)\s*sealed)?|pre-?owned|eu\/na|eu\/us))\s*$/i;
+
+// Used-game shop descriptions (Game Over Videogames) lack structured condition-note fields,
+// so closed clerk inventory and disclaimer clauses must be peeled from trailing dash separators.
+// Safe regex boundary: closed Game Over clerk disclaimers and print numbers anchored behind ` - ` or `, `.
+const GAME_OVER_DISCLAIMER_AND_PRINT_RE =
+  /\s*(?:[,:\-–—]\s*(?:dlc\s+(?:may\s+(?:not\s+)?(?:be\s+)?(?:included|used)|not\s+(?:on\s+disc|included))|may\s+not\s+include\s+dlc)|[-–—]\s*(?:(?:online|internet(?:\s+and\s+(?:ps\+?|xbox\s+live))?|ps\s+plus|psvr|xbox\s+live)\s+(?:connection\s+)?required|with\s+or\s+without\s+(?:ost|soundtrack|dlc|slipcover|manual|code)|psn\s+account\s+required\b|servers\s+offline|collectible(?:\s+purposes)?\s+only|all\s+non-collector\s+editions|matching\s+disc|adult\s+content\s*[-–—]\s*must\s+be\s+18|(?:limited\s+run|super\s+rare)\s*#\d+|[^-\n]+\bon\s+disc\s*[-–—]\s*[^-\n]+\bare\s+dlc|no\s+(?:[a-z]+\s+)?(?:soundtrack|manual|steelbook|slipcover|map|poster|art\s*book|cards?|pins?|keychain|coins?|figur(?:e|ine)|statue|code|dlc|plush)))\b.*$/i;
+
+// Safe regex boundary: closed Game Over box-contents inventory lists anchored behind ` - ` (`Complete [in Box/Prism Box/Treasure Chest Box] with ...`, `- Includes Big Box...`, `- Slipcover and Steelbook with Game`).
+const GAME_OVER_INVENTORY_BLURB_RE =
+  /\s*[-–—]\s*(?:complete(?:\s+in\s+(?:[\w'-]+\s+){0,3}(?:box|case))?\s+with\b|includes\s+(?:both\b|big\s+box|steel\s*book|limited\s+edition\s+gwent|game\b|\d+\s+figures?|season\s+one)\b|slip\s*cover\s+and\s+(?:steel\s*book|special\s+case)\s+with\b|steel\s*book\s+with\s+game\b|(?:collectors?\s+)?(?:big|outer)\s+box\s*,|red\s+knight\s+statue\s*,|slip\s*cover\s*[,.]|yakuza\s+3,\s*4,\s*5\s+with\b|legacy\s+edition\s+game\s+and\s+steelbook\b|metal\s+(?:slip\s*)?case\s*,|steel\s*(?:book|case)\s*,|with\s+poster\s+and\s+controller\s+skin\b|game\s*(?:,|with\s+(?:ost|soundtrack)\b|\s+and\s+(?:both\s+games|slip\s*cover|steel\s*(?:book|case)|sleeve|manual|original\s+soundtrack|soundtrack|ost|cd|map|poster|art\s*book|aim\s+motion\s+controller|real\s+tone\s+cable|usb\s+guitar\s+cable)\b)).*$/i;
 
 // Safe regex boundary: anchored leading retail banner prefixes (`Online Exclusive Edition:`, `Backers - DE#N:`).
 const LEADING_STORE_BANNER_PREFIX_RE =
@@ -1138,14 +1186,14 @@ export function stripStructuralStoreFraming(
   if (!rawTitle) return '';
   let cur = normalizeTypography(rawTitle);
 
-  // Safe regex boundary: strips leading abbreviated retail console code (`XSX`, `XB1`, `PS4`, `PS5`, `PSV`).
-  cur = cur.replace(
-    /^(?:XSX\s+XB1|XB1\s+XSX|XB1|XSX|PS4|PS5|PSV)\s*(?:[-–—:]\s*|\s+)/i,
-    '',
-  );
-
   for (let pass = 0; pass < 6; pass++) {
     const before = cur;
+
+    // Safe regex boundary: strips leading abbreviated retail console codes (`PS4`, `PS5`, `XB1`, `XSX`, `PSV`) iteratively when stacked (`PS4 XB1 ...`).
+    cur = cur.replace(
+      /^(?:XSX\s+XB1|XB1\s+XSX|XB1|XSX|PS4|PS5|PSV)\s*(?:[-–—:]\s*|\s+)/i,
+      '',
+    );
 
     cur = stripBoutiqueCatalogPrefix(stripLgnPlatformPipeTrailer(cur), {
       stripPreOrderPrefix: true,
@@ -1199,11 +1247,16 @@ export function stripStructuralStoreFraming(
         });
     }
 
-    // Safe regex boundary: normalizes storefront typos (`Edtion`), preorder/shipping banners, retailer exclusives, and precompiled platform trailers.
+    // Safe regex boundary: normalizes storefront typos (`Edtion`), preorder/shipping banners, Xbox Smart Delivery markers, clerk blurbs, retailer exclusives, and precompiled platform trailers.
     cur = cur
       .replace(/\b([Ee])dtions?\b/g, '$1dition')
       .replace(/^BACKERS\s*-\s*DE#\d+\s*:\s*/i, '')
-      .replace(/\s*-\s*XBOX\s+SMART\s*-\s*SERIES\s+X\s*&\s*XB1\b.*$/i, '')
+      .replace(
+        /\s*[-–—]\s*(?:XBOX\s+)?SMART(?:\s+DELIVERY)?(?:\s*[-–—]\s*(?:SERIES\s+[XS]|XB1).*)?$/i,
+        '',
+      )
+      .replace(GAME_OVER_DISCLAIMER_AND_PRINT_RE, '')
+      .replace(GAME_OVER_INVENTORY_BLURB_RE, '')
       .replace(
         /\s*(?:[-–—]\s*)?\bPRE-?ORDER(?:\s*[-–—]\s*ESTIMATED\s+SHIP\s+DATE\b.*)?$/i,
         '',

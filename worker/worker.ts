@@ -85,10 +85,13 @@ import {
 } from '../shared/igdb_platforms';
 import {
   extractDiscLabel,
+  extractDiscOrdinal,
   isIgnoredFormatRelease,
   isPackInCompanionDemoRom,
+  isPackInCompanionDiscLabel,
   isPlatformMatch,
   isRegionMatchingHome,
+  stripRomExtension,
 } from '../shared/source_format';
 import {
   CANONICAL_BUNDLES,
@@ -143,6 +146,7 @@ import {
   areCanonicalTitlesSequelCompatible,
   buildCanonicalLinkerMatchKeys,
   buildDetailedIgdbMatchVariants,
+  cleanCanonicalDisplayTitle,
   cleanTitleForIgdbLookup,
   extractPhysicalEditionForVariant,
   extractTitleSequelSignature,
@@ -150,17 +154,19 @@ import {
   generateEditionSplitCandidates,
   hasMetadataConstituentGames,
   isStructuralCompilationOrBundle,
+  normalizeDotHackSpelling,
   normalizeForIgdbMatch,
   normalizeInvertedArticle,
   normalizeSafeSequelNumerals,
   normalizeTitleForMatching,
+  normalizeVolumeAbbreviation,
   parseComboCartConstituentTitles,
   resolveCanonicalDisplayTitle,
   resolveEditionSplitWithCatalog,
-  stripBoutiqueCatalogPrefix,
   stripEditionSuffix,
   stripIgdbEditionWrapper,
 } from '../shared/title_matching';
+export { cleanCanonicalDisplayTitle };
 import { PS5DB_CSV_URL, parsePs5DbCsv } from '../shared/ps5db';
 import { PSVITADB_CSV_URL, parsePsVitaDbCsv } from '../shared/psvitadb';
 import {
@@ -172,6 +178,8 @@ import {
 } from '../shared/serialstation';
 import { MULTI_POSE_AMIIBO_EXPANSIONS } from '../shared/amiibo_poses';
 import {
+  AMIIBO_CONSOLE_PLATFORMS,
+  AMIIBO_HYBRID_SKYLANDER_NAMES,
   AmiiboApiUsageItem,
   ToyCompatibilityGameInput,
   ToyCompatibilityToyInput,
@@ -187,8 +195,6 @@ import {
   fetchAllRetailPreOrders,
   fetchRetailBackCatalogSlice,
   parseRetailBackCatalogSliceCursor,
-  isNonGameRetailTitle,
-  isStorefrontNonGameOrMultiBoxBundle,
   matchRetailGameProduct,
   matchRetailToyProduct,
   resolveRetailPlatformId,
@@ -198,9 +204,9 @@ import {
   RetailDealItem,
 } from '../shared/retail';
 import {
+  buildStorefrontCanonicalCandidate,
   classifyStorefrontProduct,
   resolveStorefrontPublisher,
-  stripAmbiguousChoiceEdition,
 } from '../shared/storefront_classifier';
 import {
   TrackingRuleGameInput,
@@ -2389,14 +2395,12 @@ function applyGameDetailReleasePartitionAndTitles(
       primaryReleases = [typedResults[0]];
     }
     // Also include companion pack-in demo/bonus discs in primaryReleases if they belong to this game and region
-    // Safe regex boundary: closed pack-in companion disc descriptors (Demo, Trial Edition, Bonus Disc, Sampler).
-    const PACK_IN_DISC_RE = /\b(demo|trial edition|bonus disc|sampler)\b/i;
     const packInReleases = typedResults.filter(
       (r) =>
         !primaryReleases.some((pr) => pr.id === r.id) &&
         (r.region === game.region || (!r.region && game.region === 'USA')) &&
-        (PACK_IN_DISC_RE.test(String(r.variants || '')) ||
-          PACK_IN_DISC_RE.test(String(r.rom_name || ''))),
+        (isPackInCompanionDiscLabel(String(r.variants || '')) ||
+          isPackInCompanionDiscLabel(String(r.rom_name || ''))),
     );
     if (packInReleases.length > 0) {
       primaryReleases = [...primaryReleases, ...packInReleases];
@@ -2407,21 +2411,10 @@ function applyGameDetailReleasePartitionAndTitles(
     );
   }
 
-  const extractDiscOrder = (rel: Record<string, unknown>): number => {
-    const label = String(rel['disc_label'] || '');
-    // Safe regex boundary: extracts leading Redump/No-Intro disc ordinal from `disc_label`.
-    let m = label.match(/^(?:disc|disco|disque|disk)\s+(\d+)/i);
-    if (m) return parseInt(m[1], 10);
-    const rom = String(rel['rom_name'] || '');
-    // Safe regex boundary: fallback disc ordinal extraction from DAT `rom_name`.
-    m = rom.match(/\b(?:disc|disco|disque|disk)\s*(\d+)/i);
-    if (m) return parseInt(m[1], 10);
-    return 99;
-  };
   if (game.releases.length > 1) {
     game.releases.sort(
       (a, b) =>
-        extractDiscOrder(a) - extractDiscOrder(b) ||
+        extractDiscOrdinal(a) - extractDiscOrdinal(b) ||
         String(a['rom_name'] || '').localeCompare(String(b['rom_name'] || '')),
     );
   }
@@ -3857,7 +3850,11 @@ async function ensureCanonicalReleaseForRetailOrBoutique(
     variants: params.variants,
     source: params.source,
   });
-  if (!sig || !params.platformId) {
+  if (
+    !sig ||
+    !params.platformId ||
+    isCanonicalNoiseTitle(sig.cleanTitle, params.platformId, sig.variants)
+  ) {
     return null;
   }
   const region = (params.region || 'USA').trim() || 'USA';
@@ -11654,9 +11651,8 @@ class PlatformCatalogDedupeIndex<T extends CatalogRetailLookupEntry> {
     const trimmed = (title || '').trim();
     if (!trimmed) return [];
     const exact = normalizeTitleForMatching(trimmed);
-    // Safe regex boundary: abbreviates full word `volume` -> `vol` when indexing catalog lookup keys.
     const numeralVol = normalizeTitleForMatching(
-      normalizeSafeSequelNumerals(trimmed.replace(/\bvolume\b/gi, 'vol')),
+      normalizeVolumeAbbreviation(trimmed),
     );
     const keys: string[] = [];
     if (exact) keys.push(exact);
@@ -12266,17 +12262,23 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
   const bestDealByGame = new Map<number, RetailDealItem>();
   let verifiedMatchedDeals = false;
   for (const deal of deals) {
-    if (
-      deal.categoryHint !== 'toy' &&
-      isNonGameRetailTitle(
-        deal.name,
-        deal.productType,
-        deal.tags?.join(' '),
-        deal,
-      )
-    ) {
+    const dealClass = classifyStorefrontProduct({
+      store: deal.store,
+      title: deal.name,
+      platform: deal.platform,
+      productType: deal.productType,
+      tags: deal.tags,
+      categories: deal.categories,
+      attributes: deal.attributes,
+      condition: deal.condition,
+      manufacturer: deal.manufacturer,
+      categoryHint: deal.categoryHint,
+      regionHint: deal.region,
+    });
+    if (deal.categoryHint !== 'toy' && !dealClass.isPhysicalGame) {
       continue;
     }
+    const dealRegion = dealClass.region || 'USA';
     let stableId = matchRetailGameProduct(deal, candidates);
     if (stableId === null && deal.categoryHint !== 'toy') {
       const pid = resolveRetailPlatformId(deal.platform, deal.name);
@@ -12293,18 +12295,19 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
       const dealEditionVariant = extractPhysicalEditionForVariant(
         cleanRetailTitle(deal.name),
       ).edition;
-      if (meta && (meta.needsVerify || dealEditionVariant)) {
+      if (
+        meta &&
+        !dealClass.isBudgetReprint &&
+        (meta.needsVerify || dealEditionVariant)
+      ) {
         const didVerify = await verifyExistingGameReleasesWithCanonical(env, {
           gameId: stableId,
           platformId: meta.platform_id,
           title: meta.title,
-          region: 'USA',
+          region: dealRegion,
           variants: dealEditionVariant ?? null,
           barcode: parseValidGtinBarcode(deal.upc),
-          publisher: resolveStorefrontPublisher({
-            store: deal.store,
-            manufacturer: deal.manufacturer,
-          }),
+          publisher: dealClass.publisher,
           source: 'retail_catalog',
         });
         meta.needsVerify = false;
@@ -12564,24 +12567,39 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
         cleanedTitle: string;
         normTitle: string;
         upcTrim: string;
+        resolvedRegion: string;
+        resolvedPublisher: string | null;
       }
     >();
 
     for (const item of deals) {
-      if (
-        matchedDealItems.has(item) ||
-        item.categoryHint === 'toy' ||
-        isNonGameRetailTitle(item.name, item.productType)
-      ) {
+      if (matchedDealItems.has(item) || item.categoryHint === 'toy') {
         continue;
       }
       const platformId = resolveRetailPlatformId(item.platform, item.name);
       if (!platformId || platformId <= 0) continue;
+      const itemClass = classifyStorefrontProduct({
+        store: item.store,
+        title: item.name,
+        platformId,
+        platform: item.platform,
+        productType: item.productType,
+        tags: item.tags,
+        categories: item.categories,
+        attributes: item.attributes,
+        condition: item.condition,
+        manufacturer: item.manufacturer,
+        categoryHint: item.categoryHint,
+        regionHint: item.region,
+      });
+      if (!itemClass.isPhysicalGame || itemClass.isBudgetReprint) {
+        continue;
+      }
       const cleanedTitle = cleanRetailTitle(item.name);
       if (
         !cleanedTitle ||
         cleanedTitle.length < 2 ||
-        isNonGameRetailTitle(cleanedTitle, item.productType)
+        isCanonicalNoiseTitle(cleanedTitle, platformId, null)
       ) {
         continue;
       }
@@ -12608,6 +12626,8 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
         cleanedTitle,
         normTitle,
         upcTrim,
+        resolvedRegion: itemClass.region || 'USA',
+        resolvedPublisher: itemClass.publisher,
       });
       if (retailIngestMap.size >= RETAIL_AUTO_INGEST_CAP) break;
     }
@@ -12651,7 +12671,7 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
           platformId: entry.platformId,
           platIgdbId: platInfo?.igdbId ?? null,
           platLaunchDate: platInfo?.launchDate ?? null,
-          region: 'USA',
+          region: entry.resolvedRegion,
         });
         if (!identity) continue;
         const igdbMeta = identity.igdbMeta;
@@ -12667,10 +12687,7 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
           igdbMeta?.resolved_variant_label ||
           extractPhysicalEditionForVariant(entry.cleanedTitle).edition ||
           null;
-        const dealPublisher = resolveStorefrontPublisher({
-          store: entry.deal.store,
-          manufacturer: entry.deal.manufacturer,
-        });
+        const dealPublisher = entry.resolvedPublisher;
         if (existingByIgdb) {
           if (editionVariantLabel || !existingByIgdb.retail_url) {
             const saleCents = Number.isFinite(entry.deal.salePrice)
@@ -12684,7 +12701,7 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
                 gameId: existingByIgdb.stable_id,
                 platformId: existingByIgdb.platform_id,
                 title: existingByIgdb.title,
-                region: 'USA',
+                region: entry.resolvedRegion,
                 variantLabel: editionVariantLabel,
                 barcode: validBarcode,
                 publisher: dealPublisher,
@@ -12745,7 +12762,7 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
           {
             platformId: entry.platformId,
             rawTitle: canonicalTitle,
-            region: 'USA',
+            region: entry.resolvedRegion,
             variants: null,
             barcode: validBarcode,
             publisher: dealPublisher,
@@ -12758,7 +12775,7 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
           title: canonicalTitle,
           platformId: entry.platformId,
           platformSlugHint: platInfo?.displayName || platInfo?.name,
-          region: 'USA',
+          region: entry.resolvedRegion,
           canonicalSeries,
           barcode: validBarcode,
           igdbMeta,
@@ -12772,8 +12789,9 @@ export async function syncWorkerRetailDeals(env: Env): Promise<{
           usedSlugs,
           releases: [
             {
-              slugSuffix: validBarcode || 'usa',
-              region: 'USA',
+              slugSuffix:
+                validBarcode || slugifySegment(entry.resolvedRegion) || 'usa',
+              region: entry.resolvedRegion,
               variants: null,
               barcode: validBarcode,
               canonicalReleaseId: canonicalRef?.id ?? null,
@@ -13125,18 +13143,35 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
       cleanedTitle: string;
       normTitle: string;
       upcTrim: string;
+      resolvedRegion: string;
+      resolvedPublisher: string | null;
     }
   >();
 
   let cappedIngest = false;
   for (const po of preOrders) {
-    if (isNonGameRetailTitle(po.name, po.productType, po.tags?.join(' '), po)) {
+    const platformId = resolveRetailPlatformId(po.platform, po.name);
+    const poClass = classifyStorefrontProduct({
+      store: po.store,
+      title: po.name,
+      platformId,
+      platform: po.platform,
+      productType: po.productType,
+      tags: po.tags,
+      categories: po.categories,
+      attributes: po.attributes,
+      condition: po.condition,
+      manufacturer: po.manufacturer,
+      categoryHint: po.categoryHint,
+      regionHint: po.region,
+    });
+    if (!poClass.isPhysicalGame) {
       continue;
     }
+    const resolvedRegion = poClass.region || 'USA';
     const cleanedTitle = cleanRetailTitle(po.name);
     if (!cleanedTitle || cleanedTitle.length < 2) continue;
     const normTitle = normalizeTitleForMatching(cleanedTitle);
-    const platformId = resolveRetailPlatformId(po.platform, po.name);
 
     let matchedId: number | null = null;
     if (platformId && po.releaseDate) {
@@ -13195,18 +13230,19 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
       const matchedMeta = candidateMetaById.get(matchedId);
       const poEditionVariant =
         extractPhysicalEditionForVariant(cleanedTitle).edition;
-      if (matchedMeta && (matchedMeta.needsVerify || poEditionVariant)) {
+      if (
+        matchedMeta &&
+        !poClass.isBudgetReprint &&
+        (matchedMeta.needsVerify || poEditionVariant)
+      ) {
         const didVerify = await verifyExistingGameReleasesWithCanonical(env, {
           gameId: matchedId,
           platformId: matchedMeta.platform_id,
           title: matchedMeta.title,
-          region: 'USA',
+          region: resolvedRegion,
           variants: poEditionVariant ?? null,
           barcode: parseValidGtinBarcode(po.upc),
-          publisher: resolveStorefrontPublisher({
-            store: po.store,
-            manufacturer: po.manufacturer,
-          }),
+          publisher: poClass.publisher,
           source: 'retail_catalog',
         });
         matchedMeta.needsVerify = false;
@@ -13244,7 +13280,8 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
     if (
       !platformId ||
       platformId <= 0 ||
-      isNonGameRetailTitle(cleanedTitle, po.productType, po.tags?.join(' '), po)
+      poClass.isBudgetReprint ||
+      isCanonicalNoiseTitle(cleanedTitle, platformId, null)
     ) {
       continue;
     }
@@ -13264,6 +13301,8 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
         cleanedTitle,
         normTitle,
         upcTrim,
+        resolvedRegion,
+        resolvedPublisher: poClass.publisher,
       });
     } else {
       cappedIngest = true;
@@ -13329,7 +13368,7 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
         platformId: entry.platformId,
         platIgdbId: platInfo?.igdbId ?? null,
         platLaunchDate: platInfo?.launchDate ?? null,
-        region: 'USA',
+        region: entry.resolvedRegion,
       });
       if (!identity) continue;
       const igdbMeta = identity.igdbMeta;
@@ -13345,10 +13384,7 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
         igdbMeta?.resolved_variant_label ||
         extractPhysicalEditionForVariant(entry.cleanedTitle).edition ||
         null;
-      const itemPublisher = resolveStorefrontPublisher({
-        store: entry.item.store,
-        manufacturer: entry.item.manufacturer,
-      });
+      const itemPublisher = entry.resolvedPublisher;
       if (existingByIgdb) {
         if (editionVariantLabel || !existingByIgdb.retail_url) {
           const saleCents = Number.isFinite(entry.item.salePrice)
@@ -13362,7 +13398,7 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
               gameId: existingByIgdb.stable_id,
               platformId: existingByIgdb.platform_id,
               title: existingByIgdb.title,
-              region: 'USA',
+              region: entry.resolvedRegion,
               variantLabel: editionVariantLabel,
               barcode: validBarcode,
               publisher: itemPublisher,
@@ -13418,7 +13454,7 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
         {
           platformId: entry.platformId,
           rawTitle: canonicalTitle,
-          region: 'USA',
+          region: entry.resolvedRegion,
           variants: null,
           barcode: validBarcode,
           publisher: itemPublisher,
@@ -13431,7 +13467,7 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
         title: canonicalTitle,
         platformId: entry.platformId,
         platformSlugHint: platInfo?.displayName || platInfo?.name,
-        region: 'USA',
+        region: entry.resolvedRegion,
         canonicalSeries,
         barcode: validBarcode,
         igdbMeta,
@@ -13443,8 +13479,9 @@ export async function syncWorkerRetailPreOrders(env: Env): Promise<{
         usedSlugs,
         releases: [
           {
-            slugSuffix: validBarcode || 'usa',
-            region: 'USA',
+            slugSuffix:
+              validBarcode || slugifySegment(entry.resolvedRegion) || 'usa',
+            region: entry.resolvedRegion,
             variants: null,
             releaseDate: entry.item.releaseDate ?? null,
             barcode: validBarcode,
@@ -17832,48 +17869,38 @@ export async function syncWorkerRetailBackCatalog(env: Env): Promise<{
     const rawPlatformId =
       resolveRetailPlatformId(item.platform, item.name) ??
       sliceRes.target.platformId;
-    const platId = normalizeLegacyPlatformId(rawPlatformId);
-    const rawChoice = stripAmbiguousChoiceEdition(item.name).hadAmbiguousChoice;
-    const cleanedTitle = cleanRetailTitle(
-      stripBoutiqueCatalogPrefix(item.name, { stripPreOrderPrefix: true }),
-    );
-    const extracted = extractPhysicalEditionForVariant(cleanedTitle);
-    const variants = rawChoice ? null : (extracted.edition ?? null);
-    const normTitle = normalizeTitleForMatching(cleanedTitle);
-    if (!cleanedTitle || !normTitle) continue;
-    const classified = classifyStorefrontProduct({
+    const candidate = buildStorefrontCanonicalCandidate({
       store: item.store,
-      title: item.name,
-      platformId: platId,
+      source: 'retail_catalog',
+      platformId: normalizeLegacyPlatformId(rawPlatformId),
+      rawTitle: item.name,
       platform: item.platform,
       productType: item.productType,
       tags: item.tags,
       categories: item.categories,
       attributes: item.attributes,
       condition: item.condition,
-      edition: variants,
       manufacturer: item.manufacturer,
+      barcode: parseValidGtinBarcode(item.upc),
       categoryHint: item.categoryHint,
       regionHint: item.region,
+      defaultRegion: 'USA',
     });
-    if (!classified.isPhysicalGame || classified.isBudgetReprint) continue;
-    if (isCanonicalNoiseTitle(cleanedTitle, platId, variants)) continue;
-    const region = classified.region || 'USA';
-    const key = `${platId}::${normTitle}::${region}::${variants || ''}`;
+    if (!candidate) continue;
+    const key = `${candidate.platform_id}::${candidate.normalized_title}::${candidate.region}::${candidate.variants || ''}`;
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
-    const validBarcode = parseValidGtinBarcode(item.upc);
     canonicalRows.push({
-      platform_id: platId,
-      raw_title: cleanedTitle,
-      normalized_title: normTitle,
-      region,
-      variants,
+      platform_id: candidate.platform_id,
+      raw_title: candidate.raw_title,
+      normalized_title: candidate.normalized_title,
+      region: candidate.region,
+      variants: candidate.variants,
       rom_name: null,
       rom_crc: null,
       serial_code: null,
-      barcode: validBarcode,
-      publisher: classified.publisher,
+      barcode: candidate.barcode,
+      publisher: candidate.publisher,
       notes: null,
       source: 'retail_catalog',
     });
@@ -18313,9 +18340,20 @@ export async function syncWorkerBoutiquePreOrders(env: Env): Promise<{
         return Date.now() - pubMs <= 72 * 60 * 60 * 1000;
       })();
 
+      const boutiqueClass = classifyStorefrontProduct({
+        store: po.store,
+        title: po.rawTitle || po.cleanTitle,
+        platformId: effectivePlatformId,
+        productType: po.productType,
+        tags: po.tags,
+        edition: po.edition,
+        categoryHint: 'game',
+        regionHint: po.region,
+      });
       const isNonGameBoutiqueItem =
-        isNonGameRetailTitle(po.cleanTitle) ||
-        isStorefrontNonGameOrMultiBoxBundle(po.rawTitle || po.cleanTitle);
+        !boutiqueClass.isPhysicalGame ||
+        boutiqueClass.isBudgetReprint ||
+        isCanonicalNoiseTitle(po.cleanTitle, effectivePlatformId, po.edition);
 
       const shouldAnnounceFresh =
         po.isPreOrder &&
@@ -20823,7 +20861,12 @@ export async function syncWorkerUnmatchedIgdbRetry(
   for (const row of rows) {
     if (
       isIgnoredFormatRelease(row.title, '', row.platform_id) ||
-      isStorefrontNonGameOrMultiBoxBundle(row.title)
+      !classifyStorefrontProduct({
+        title: row.title,
+        platformId: row.platform_id,
+        categoryHint: 'game',
+      }).isPhysicalGame ||
+      isCanonicalNoiseTitle(row.title, row.platform_id, null)
     ) {
       continue;
     }
@@ -23425,11 +23468,9 @@ export async function fetchIgdbMetadataForTitles(
         );
         for (const item of searchCandidates) {
           if (searchFallbacksUsed >= maxSearchFallbacks) break;
-          // Safe regex boundary: normalizes `"dot hack"` spelling typo back to `.hack` prior to IGDB search query.
           const cleaned = sanitizeIgdbSearchTerm(
-            (cleanTitleForIgdbLookup(item.title) || item.title).replace(
-              /^dot\s+hack\b/i,
-              '.hack',
+            normalizeDotHackSpelling(
+              cleanTitleForIgdbLookup(item.title) || item.title,
             ),
           );
           if (!cleaned || cleaned.length < 3) continue;
@@ -23463,23 +23504,6 @@ export async function fetchIgdbMetadataForTitles(
     }
   }
   return out;
-}
-
-export function cleanCanonicalDisplayTitle(rawTitle: string): string {
-  if (!rawTitle) return '';
-  // Strip DAT/Nintendo Revised parenthetical metadata tags like (USA), (Europe), (En,Fr,De), (Rev 1),
-  // normalize trailing catalog articles (", The", ", A", etc.), and trim trailing orphan colons/dashes.
-  // Safe regex boundary: strips No-Intro/Redump `(...)` / `[...]` tags and trailing punctuation dividers when cleaning display titles.
-  const cleaned = normalizeInvertedArticle(
-    rawTitle
-      .replace(/\s*\([^)]*\)/g, '')
-      .replace(/\s*\[[^\]]*\]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim(),
-  )
-    .replace(/\s*[:\-–—]+\s*$/, '')
-    .trim();
-  return cleaned || rawTitle.trim();
 }
 
 export interface CatalogCoverageBucket {
@@ -24453,6 +24477,7 @@ export async function syncWorkerWatchedSeriesDiscovery(
     }> = [];
     const usedNonBundleCanonIds = new Set<string>();
     const usedPlatformCrcs = new Set<string>();
+    let seriesExclusivityGuard: CanonicalLinkingExclusivityGuard | null = null;
     if (seenPlatformIds.size > 0) {
       try {
         const platChunks = Array.from(seenPlatformIds);
@@ -24502,18 +24527,19 @@ export async function syncWorkerWatchedSeriesDiscovery(
         for (const pg of guardGamesRes.results || []) {
           platGamesForGuard.push(pg);
         }
-        const seriesGuard = new CanonicalLinkingExclusivityGuard(
+        seriesExclusivityGuard = new CanonicalLinkingExclusivityGuard(
           platGamesForGuard,
         );
         for (const gl of guardLinksRes.results || []) {
-          const isCompContainer = seriesGuard.isCompilationContainerGame({
-            platform_id: gl.platform_id,
-            title: gl.title,
-            igdb_id: gl.igdb_id,
-            version_parent_igdb_id: gl.version_parent_igdb_id,
-            bundle_parent_id: gl.bundle_parent_id,
-            metadata_json: gl.metadata_json,
-          });
+          const isCompContainer =
+            seriesExclusivityGuard.isCompilationContainerGame({
+              platform_id: gl.platform_id,
+              title: gl.title,
+              igdb_id: gl.igdb_id,
+              version_parent_igdb_id: gl.version_parent_igdb_id,
+              bundle_parent_id: gl.bundle_parent_id,
+              metadata_json: gl.metadata_json,
+            });
           if (!isCompContainer) {
             if (gl.canonical_release_id != null) {
               usedNonBundleCanonIds.add(
@@ -24526,7 +24552,7 @@ export async function syncWorkerWatchedSeriesDiscovery(
             }
           }
           if (gl.canonical_release_id != null) {
-            seriesGuard.recordExistingLink(
+            seriesExclusivityGuard.recordExistingLink(
               {
                 stable_id: gl.game_id,
                 platform_id: gl.platform_id,
@@ -24546,67 +24572,15 @@ export async function syncWorkerWatchedSeriesDiscovery(
             );
           }
         }
-        void seriesGuard;
       } catch {
         // Minimal test schemas safeguard
       }
     }
-    const seriesExclusivityGuard = new CanonicalLinkingExclusivityGuard(
-      platGamesForGuard,
-    );
-    if (seenPlatformIds.size > 0) {
-      try {
-        const platChunks = Array.from(seenPlatformIds);
-        const platPh = platChunks.map(() => '?').join(',');
-        const guardLinksRes = await env.DB.prepare(
-          `SELECT gr.game_id, gr.canonical_release_id, gr.variants,
-                  g.platform_id, g.title, g.igdb_id, g.version_parent_igdb_id, g.bundle_parent_id, g.metadata_json,
-                  cr.raw_title AS cr_raw_title, cr.rom_name AS cr_rom_name
-           FROM game_releases gr
-           JOIN games g ON g.stable_id = gr.game_id
-           LEFT JOIN canonical_releases cr ON cr.id = gr.canonical_release_id
-           WHERE g.platform_id IN (${platPh})
-             AND gr.canonical_release_id IS NOT NULL`,
-        )
-          .bind(...platChunks)
-          .all<{
-            game_id: number;
-            canonical_release_id: number;
-            variants: string | null;
-            platform_id: number;
-            title: string;
-            igdb_id: number | null;
-            version_parent_igdb_id: number | null;
-            bundle_parent_id: number | null;
-            metadata_json: string | null;
-            cr_raw_title: string | null;
-            cr_rom_name: string | null;
-          }>();
-        for (const gl of guardLinksRes.results || []) {
-          seriesExclusivityGuard.recordExistingLink(
-            {
-              stable_id: gl.game_id,
-              platform_id: gl.platform_id,
-              title: gl.title,
-              igdb_id: gl.igdb_id,
-              version_parent_igdb_id: gl.version_parent_igdb_id,
-              bundle_parent_id: gl.bundle_parent_id,
-              metadata_json: gl.metadata_json,
-            },
-            {
-              id: gl.canonical_release_id,
-              platform_id: gl.platform_id,
-              raw_title: gl.cr_raw_title,
-              rom_name: gl.cr_rom_name,
-              variants: gl.variants,
-            },
-          );
-        }
-      } catch {
-        // Minimal test schemas safeguard
-      }
+    if (!seriesExclusivityGuard) {
+      seriesExclusivityGuard = new CanonicalLinkingExclusivityGuard(
+        platGamesForGuard,
+      );
     }
-
     const MAX_SERIES_DISCOVERY_GAMES_PER_RUN = 25;
     const usedSlugs = new Set<string>();
     const newlyIngestedForRules: Array<{
@@ -25045,17 +25019,25 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
     ) {
       continue;
     }
+    const isStorefrontRow =
+      row.source === 'retail_catalog' || row.source === 'lgn';
     if (
-      row.source === 'retail_catalog' &&
-      isStorefrontNonGameOrMultiBoxBundle(row.raw_title)
+      isStorefrontRow &&
+      (!classifyStorefrontProduct({
+        store: row.source === 'lgn' ? 'Limited Game News' : undefined,
+        title: row.raw_title,
+        platformId: row.platform_id,
+        regionHint: row.region,
+        categoryHint: 'game',
+      }).isPhysicalGame ||
+        isCanonicalNoiseTitle(row.raw_title, row.platform_id, row.variants))
     ) {
       continue;
     }
     const isPackInRow = Boolean(row.packin_host_normalized_title?.trim());
-    const cleanedTitle =
-      row.source === 'retail_catalog'
-        ? cleanRetailTitle(row.raw_title) || row.raw_title
-        : row.raw_title;
+    const cleanedTitle = isStorefrontRow
+      ? cleanRetailTitle(row.raw_title) || row.raw_title
+      : row.raw_title;
     const effectiveNorm = isPackInRow
       ? row.packin_host_normalized_title!.trim()
       : row.normalized_title;
@@ -25419,10 +25401,7 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
     sampleRomName?: string | null,
   ): boolean => {
     const cleanRelTitle = cleanCanonicalDisplayTitle(rawTitle) || rawTitle;
-    const rawNoExt = (sampleRomName || cleanRelTitle)
-      // Safe regex boundary: strips deterministic ROM extensions before alternative-name region validation.
-      .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
-      .trim();
+    const rawNoExt = stripRomExtension(sampleRomName || cleanRelTitle);
     const alts = existingGameAlternativesById.get(cand.stable_id);
     if (matchesCompilationPerDiscPrefix(cand.title, cleanRelTitle)) {
       return true;
@@ -25491,10 +25470,7 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
       igdbMeta,
     );
     const cleanRelTitle = cleanCanonicalDisplayTitle(rawTitle) || rawTitle;
-    const rawNoExt = (sampleRomName || cleanRelTitle)
-      // Safe regex boundary: strips deterministic ROM extensions before alternative-name region validation.
-      .replace(/\.(?:xiso\.iso|[a-z0-9]{2,4})$/i, '')
-      .trim();
+    const rawNoExt = stripRomExtension(sampleRomName || cleanRelTitle);
     const keyCandidates = new Set<string>(
       buildCanonicalLinkerMatchKeys(rawTitle),
     );
@@ -25979,8 +25955,15 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
             group.platform_id,
           ) &&
           !(
-            r.source === 'retail_catalog' &&
-            isStorefrontNonGameOrMultiBoxBundle(r.raw_title)
+            (r.source === 'retail_catalog' || r.source === 'lgn') &&
+            (!classifyStorefrontProduct({
+              store: r.source === 'lgn' ? 'Limited Game News' : undefined,
+              title: r.raw_title,
+              platformId: group.platform_id,
+              regionHint: r.region,
+              categoryHint: 'game',
+            }).isPhysicalGame ||
+              isCanonicalNoiseTitle(r.raw_title, group.platform_id, r.variants))
           ),
       );
     if (canonicalRels.length === 0) {
@@ -26738,7 +26721,7 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
           (r.region && r.region.includes('USA')),
       ) || prefPool[0];
     const rawDisplaySrc =
-      preferredRel.source === 'retail_catalog'
+      preferredRel.source === 'retail_catalog' || preferredRel.source === 'lgn'
         ? cleanRetailTitle(preferredRel.raw_title || group.raw_title) ||
           cleanCanonicalDisplayTitle(preferredRel.raw_title || group.raw_title)
         : cleanCanonicalDisplayTitle(preferredRel.raw_title || group.raw_title);
@@ -27910,6 +27893,18 @@ export async function syncWorkerAmiiboCatalog(
 
   let compatWritesUsed = 0;
   if (!stoppedEarly) {
+    const hybridNames = Array.from(
+      new Set(
+        Object.values(AMIIBO_HYBRID_SKYLANDER_NAMES)
+          .flat()
+          .map((n) => n.toLowerCase()),
+      ),
+    );
+    const consolePlatformIds = Array.from(
+      new Set(Object.values(AMIIBO_CONSOLE_PLATFORMS).flat()),
+    );
+    const hybridPlaceholders = hybridNames.map(() => '?').join(', ');
+    const consolePlaceholders = consolePlatformIds.map(() => '?').join(', ');
     const [compatAmiiboRes, hybridToysRes, nintendoGamesRes] =
       await Promise.all([
         env.DB.prepare(
@@ -27919,13 +27914,17 @@ export async function syncWorkerAmiiboCatalog(
         env.DB.prepare(
           `SELECT stable_id, id, name, line, series, type, amiibo_id, metadata_json
            FROM toys
-           WHERE name IN ('Hammer Slam Bowser', 'Dark Hammer Slam Bowser', 'Turbo Charge Donkey Kong', 'Dark Turbo Charge Donkey Kong')`,
-        ).all<ToyCompatibilityToyInput>(),
+           WHERE LOWER(name) IN (${hybridPlaceholders})`,
+        )
+          .bind(...hybridNames)
+          .all<ToyCompatibilityToyInput>(),
         env.DB.prepare(
           `SELECT stable_id, title, platform_id
            FROM games
-           WHERE platform_id IN (23, 24, 25, 26, 27)`,
-        ).all<ToyCompatibilityGameInput>(),
+           WHERE platform_id IN (${consolePlaceholders})`,
+        )
+          .bind(...consolePlatformIds)
+          .all<ToyCompatibilityGameInput>(),
       ]);
 
     const compatToys: ToyCompatibilityToyInput[] = [

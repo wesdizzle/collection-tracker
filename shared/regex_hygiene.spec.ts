@@ -5,6 +5,7 @@ import ts from 'typescript';
 
 const REPO_ROOT = process.cwd();
 const SOURCE_ROOTS = ['shared', 'worker', 'scripts', 'src'];
+const MAX_REGEX_LITERAL_CHARS = 950;
 const IGNORE_DIRS = new Set([
   'node_modules',
   'dist',
@@ -112,6 +113,7 @@ describe('Regex & Legacy Deprecation Hygiene Gate', () => {
     ).sort();
 
     const unannotated: string[] = [];
+    const oversized: string[] = [];
     for (const file of files) {
       const src = fs.readFileSync(file, 'utf8');
       const lines = src.split(/\r?\n/);
@@ -124,13 +126,23 @@ describe('Regex & Legacy Deprecation Hygiene Gate', () => {
             ts.isIdentifier(node.expression) &&
             node.expression.text === 'RegExp');
 
-        if (isRegex && !isRegexCoveredByAnnotation(node, sf, lines)) {
+        if (isRegex) {
           const line =
             sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
           const rel = path.relative(REPO_ROOT, file);
-          unannotated.push(
-            `${rel}:${line} ${node.getText(sf).replace(/\s+/g, ' ').slice(0, 80)}`,
-          );
+          if (!isRegexCoveredByAnnotation(node, sf, lines)) {
+            unannotated.push(
+              `${rel}:${line} ${node.getText(sf).replace(/\s+/g, ' ').slice(0, 80)}`,
+            );
+          }
+          if (
+            ts.isRegularExpressionLiteral(node) &&
+            node.getText(sf).length > MAX_REGEX_LITERAL_CHARS
+          ) {
+            oversized.push(
+              `${rel}:${line} len=${node.getText(sf).length} > ${MAX_REGEX_LITERAL_CHARS}`,
+            );
+          }
         }
         ts.forEachChild(node, visit);
       };
@@ -138,6 +150,7 @@ describe('Regex & Legacy Deprecation Hygiene Gate', () => {
     }
 
     expect(unannotated).toEqual([]);
+    expect(oversized).toEqual([]);
   });
 
   it('forbids retired libretro, is_verified_physical, and ciab table references in source and schema', () => {

@@ -34,12 +34,15 @@ import {
   CanonicalRelease,
 } from './canonical_releases.js';
 import {
+  extractDiscLabel,
+  extractDiscOrdinal,
+  extractLanguageTuple,
   extractRegions,
   extractVariants,
-  extractDiscLabel,
-  extractLanguageTuple,
   IGNORED_REDUMP_CATEGORIES,
   isIgnoredFormatRelease,
+  isPackInCompanionDiscLabel,
+  stripRomExtension,
 } from './source_format.js';
 import { normalizeTitleForMatching } from './title_matching.js';
 import { isRetailHostEmulatorExtractTag } from './special_labels.js';
@@ -2513,6 +2516,51 @@ describe('Canonical Releases & Physical Verification Engine', () => {
       expect(base!.variants).toBeNull();
       expect(base!.explicitEdition).toBe(false);
       expect(base!.normalizedTitle).toBe(normalizeTitleForMatching('Celeste'));
+    });
+
+    it('preserves native Switch/Vita collections while blocking retro cartridge compilation extracts and sharing disc/ROM helpers', () => {
+      expect(
+        isIgnoredFormatRelease(
+          'Glover (QUByte Classics)',
+          'Glover (QUByte Classics).nsp',
+          26,
+        ),
+      ).toBe(false);
+      expect(
+        isIgnoredFormatRelease(
+          'Japanese Rail Sim: Journey to Kyoto (Best Collection)',
+          'Japanese Rail Sim (Best Collection).nsp',
+          26,
+        ),
+      ).toBe(false);
+      expect(
+        isIgnoredFormatRelease(
+          'Glover (QUByte Classics)',
+          'Glover (QUByte Classics).z64',
+          17,
+        ),
+      ).toBe(true);
+      expect(
+        isIgnoredFormatRelease(
+          'Baseball',
+          'Baseball (USA) (Activision Anthology - Remix Edition).a26',
+          26,
+        ),
+      ).toBe(true);
+
+      expect(stripRomExtension('Halo (USA).xiso.iso')).toBe('Halo (USA)');
+      expect(stripRomExtension('Chrono Trigger (USA).sfc')).toBe(
+        'Chrono Trigger (USA)',
+      );
+      expect(isPackInCompanionDiscLabel('Bonus Disc')).toBe(true);
+      expect(isPackInCompanionDiscLabel('Limited Edition')).toBe(false);
+      expect(extractDiscOrdinal({ disc_label: 'Disc 2' })).toBe(2);
+      expect(
+        extractDiscOrdinal({
+          rom_name: 'Final Fantasy VII (USA) (Disc 3).chd',
+        }),
+      ).toBe(3);
+      expect(extractDiscOrdinal({ rom_name: 'Tetris (USA).gb' })).toBe(99);
     });
   });
 });

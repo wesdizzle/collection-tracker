@@ -12,8 +12,11 @@ import {
   isIgnoredFormatRelease,
 } from './source_format.js';
 import {
+  extractPhysicalEditionForVariant,
+  normalizeTitleForMatching,
   normalizeTypography,
   stripMerchAddonSuffix,
+  stripStructuralStoreFraming,
 } from './title_matching.js';
 
 export type StorefrontProductKind =
@@ -134,31 +137,85 @@ export function decodeHtmlEntities(text: string): string {
     });
 }
 
-// Safe regex boundary: pre-entity retailer product filter classifying unstructured Shopify/retail
-// product titles, `product_type`, and `tags` to reject hardware, accessories, merch, and multi-box
-// storefront mega-bundles before any catalog or IGDB entity lookup occurs.
-const RETAIL_HARDWARE_AND_ACCESSORY_RE =
-  /(?:(?:^|\s)[-–—]\s*hw(?:\s*[-–—]|\s|$)|\bsystem\s*(?:[-–—]\s*)?hw\b|(?:\(|[-–—]\s*|\b(?:contains|with)\s+)\bno\s+game\b|\b(?:8bitdo|retron|dobe|retrotap|armor3|gamepad|(?<!air\s+traffic\s+|traffic\s+)controller|joy-con|joycon|headset|charging\s+(?:station|dock|grip)|charge\s+dock|carrying\s+case|travel\s+(?:case|kit|bag)|storage\s+bag|folding\s+stand|protective\s+case|replacement\s+case|screen\s+protector|thumb\s+grip|memory\s+card|microsd|express\s+card|storage\s+expansion\s+card|(?:hdmi|scart|hdtv|av|component|composite|power|extension|usb(?:-c)?)\s+cable|(?:cartridge|controller|hdmi|ac|av|power|lan|ethernet|bluetooth|wireless)\s+adapter|ac\s+adapter|power\s+supply|strategy\s+guide|official\s+guide|artbook|art\s+book|art\s+print|comic\s+book|(?<!comic\s+)coloring\s+book|sticker\s+(?:book|set)|seal\s+set|music\s+collection\s+box\s+set|vinyl|2xlp|3xlp|180g(?:\s+audiophile)?|lp\s+vinyl|audio\s+cd|audio\s+cassette|cassette\s+(?:tape|soundtrack|ost)|slipmat|turntable|soundtrack|original\s+score|ost|original\s+soundtrack|(?:collectible|mini|stuffed)?\s*plush(?:ie|ies)?(?!\s+(?:bundle|edition|pack|collection)\b)|nendoroid\s+(?:doll|figure|petit|plus|pin)|(?:action|collectible|scale|vinyl|amiibo|pop!)\s+figure|figure\s+only|figurine|statue|acrylic\s+stand|standee|keychain|lanyard|t-?shirt|graphic\s+tee|tee\s+shirt|hoodie|apparel|(?:bomber|varsity|denim|fleece|hooded|zip)\s+jacket|tote\s+bag|(?:coffee|ceramic|travel)\s+mug|collectible\s+medallion|desk\s+mat|wall\s+scroll|poster|pin\s+set|(?:enamel|lapel)\s+pin|slipcover|blind\s+box|booster\s+box|booster\s+pack|card\s+(?:pack|sleeve)|(?:trading|collectible)\s+card\s+games|trading\s+cards(?:\s+(?:pack|box|set|binder|sleeves?|collection|game))?|trading\s+card\s+(?:pack|packs|box|boxes|set|sets|binder|binders|sleeves?|booster|single|singles|lot|lots)|tcg|gift\s+card|eshop\s+card|digital\s+code\s+only|playstation\s+store|xbox\s+live(?!\s+arcade\b)|console\s+bundle|(?:console|system|replacement|official|retro)\s+hardware|hardware\s+(?:bundle|kit|pack|unit|console|accessory|accessories|controller)|console\s+(?:bundle|system|hardware|unit|skin|stand|case|bag|cover|only)|(?:retro|mini|classic|plug\s*(?:&|and)\s*play|handheld)\s+console|dualSense|pro\s+controller|wireless\s+controller|media\s+remote|chatpad|kinect\s+sensor|hori\b.*\bcamera|\bpiranha\s+plant\s+camera\b|\busb[- ]?c\s+camera\b|playstation\s+(?:eye|hd\s+camera)|steering\s+wheel|arcade\s+stick|flight\s+stick|guitar\s+controller|console\s+skin|controller\s+skin|faceplate|manual\s+only|case\s+only|box\s+only|disc\s+only|empty\s+steelbook|insert\s+only|cover\s+art\s+only|(?:box\s*(?:&|and)\s*contents|contents\s+only|art\s+contents)|no\s+game\s+(?:included|cart(?:ridge)?|disc|card|inside)|game\s+not\s+included|arcade\s+peripheral|monitor\s+test|controller\s+tester|test\s+equipment|demonstration\s+cartridge)\b|\((?:hardcover|softcover|paperback|book)\))/i;
+// Regex fallback is required when unstructured feeds (VGP, Game Over) omit structured
+// hardware taxonomy; split into compact topic patterns under 700 chars each.
+// Safe regex boundary: matches hardware SKU tokens (`- HW`, CRKD, Hyperkin, Nitro Deck, NVMe, CFI models, console units, video switch) with closed brand/model bounds.
+const RETAIL_CONSOLE_HARDWARE_FALLBACK_RE =
+  /(?:^|\s)[-–—]\s*hw(?:\s*[-–—]|\s|$)|\bsystem\s*(?:[-–—]\s*)?hw\b|\b(?:8bitdo|retron|dobe|retrotap|armor3|crkd|hyperkin|nitro\s+deck|scalable\s+video\s+switch|nvme|solid\s+state\s+drive|model\s+cfi-\d+[a-z0-9]*|(?:playstation\s*(?:\d+|vita(?:\s+\d+)?)|ps[1-5]|xbox(?:\s+(?:one|series\s*[xs]|360))?|xb1|xsx|nintendo\s+(?:switch(?:\s*2)?|wii\s*u?|3ds)|gamecube)\s+consoles?|playstation\s*(?:eye|hd\s+camera)|kinect\s+sensor|console\s+(?:bundle|system|hardware|unit|skin|stand|case|bag|cover|only)|(?:console|system|replacement|official|retro)\s+hardware|hardware\s+(?:bundle|kit|pack|unit|console|accessory|accessories|controller)|(?:retro|mini|classic|plug\s*(?:&|and)\s*play|handheld)\s+console)\b/i;
+
+// Safe regex boundary: matches standalone controllers, fight sticks, cameras, chargers, headsets, DualSense, and cheat devices with closed traffic-controller negative lookbehind.
+const RETAIL_CONTROLLER_PERIPHERAL_FALLBACK_RE =
+  /\b(?:gamepad|(?<!air\s+traffic\s+|traffic\s+)controller|controller\s*\(\s*3rd\s*\)|joy-?con|dual\s*sense(?:\s+edge)?|stick\s+module|pro\s+controller|wireless\s+controller|steering\s+wheel|arcade\s+(?:fight\s+)?stick|flight\s+stick|guitar\s+controller|headsets?|drums?\s+only|chatpad|media\s+remote|charging\s+(?:station|dock|grip)|charge\s+dock|connector\s+and\s+stand|folding\s+stand|hori\b.*\bcamera|\bpiranha\s+plant\s+camera|\busb[- ]?c\s+camera|arcade\s+peripheral|monitor\s+test|controller\s+tester|test\s+equipment|action\s+replay)\b/i;
+
+// Safe regex boundary: matches cables, adapters, cases, storage drives, battery packs, replacement shells, slipcases, and transcoders when store feeds omit category metadata.
+const RETAIL_STORAGE_CABLE_CASE_FALLBACK_RE =
+  /\b(?:carrying\s+case|travel\s+(?:case|kit|bag)|storage\s+bag|storage\s+case\s+outer\s+box|protective\s+case|replacement\s+case|screen\s+protector|thumb\s+grip|memory\s+card|microsd|express\s+card|storage\s+expansion\s+card|external\s+hard\s+drive|hard\s+drive\s+hdd|\bgame\s+drive\b|(?:rechargeable\s+)?battery\s+pack|(?:hdmi|scart|hdtv|av|component|composite|power|extension|usb(?:-c)?)\s+cable|(?:cartridge|controller|hdmi|ac|av|power|lan|ethernet|bluetooth|wireless)\s+adapter|ac\s+adapter|power\s+supply|console\s+skin|controller\s+skin|faceplate|commemorative\s+slipcase|slipcover|restoration\s+kit|transcoder)\b/i;
+
+// Safe regex boundary: matches standalone soundtracks, vinyl records, books, and strategy guides on unstructured feeds while preserving real game subtitles.
+const RETAIL_PRINT_AND_AUDIO_FALLBACK_RE =
+  /(?:\((?:hardcover|softcover|paperback|book)\)|\b(?:strategy\s+guide|official\s+guide|artbook|art\s+book|art\s+print|comic\s+book|(?<!comic\s+)coloring\s+book|sticker\s+(?:book|set)|seal\s+set|music\s+collection\s+box\s+set|vinyl|2xlp|3xlp|180g(?:\s+audiophile)?|lp\s+vinyl|audio\s+cd|audio\s+cassette|cassette\s+(?:tape|soundtrack|ost)|slipmat|turntable|soundtrack|original\s+score|ost|original\s+soundtrack)\b)/i;
+
+// Safe regex boundary: matches standalone apparel, plushies (excluding Plushie Bundle/Edition games), figurines, pins, posters, and goggles-only merch.
+const RETAIL_APPAREL_AND_COLLECTIBLE_FALLBACK_RE =
+  /\b(?:(?:collectible|mini|stuffed)?\s*plush(?:ie|ies)?(?!\s+(?:bundle|edition|pack|collection)\b)|nendoroid\s+(?:doll|figure|petit|plus|pin)|(?:action|collectible|scale|vinyl|amiibo|pop!)\s+figure|figure\s+only|night\s+vision\s+goggles\s+only|figurine|statue|acrylic\s+stand|standee|keychain|lanyard|t-?shirt|graphic\s+tee|tee\s+shirt|hoodie|apparel|(?:bomber|varsity|denim|fleece|hooded|zip)\s+jacket|tote\s+bag|(?:coffee|ceramic|travel)\s+mug|collectible\s+medallion|desk\s+mat|wall\s+scroll|poster|pin\s+set|(?:enamel|lapel)\s+pin)\b/i;
+
+// Safe regex boundary: matches TCG cards, prepaid gift cards, download-code-only boxes, empty cases/steelbooks, and demo carts on unstructured feeds.
+const RETAIL_CARDS_AND_PARTS_FALLBACK_RE =
+  /(?:(?:\(|[-–—]\s*|\b(?:contains|with)\s+)\bno\s+game\b|\b(?:blind\s+box|booster\s+box|booster\s+pack|card\s+(?:pack|sleeve)|(?:trading|collectible)\s+card\s+games|trading\s+cards(?:\s+(?:pack|box|set|binder|sleeves?|collection|game))?|trading\s+card\s+(?:pack|packs|box|boxes|set|sets|binder|binders|sleeves?|booster|single|singles|lot|lots)|tcg|gift\s+card|eshop\s+card|digital\s+code\s+only|playstation\s+store|xbox\s+live(?!\s+arcade\b)|manual\s+only|case\s+only|box\s+only|disc\s+only|(?:empty\s+steelbook|steel\s*book\s+only)|insert\s+only|cover\s+art\s+only|(?:box\s*(?:&|and)\s*contents|contents\s+only|art\s+contents)|no\s+game\s+(?:included|cart(?:ridge)?|disc|card|inside)|game\s+not\s+included|demonstration\s+cartridge)\b)/i;
+
+// Safe regex boundary: pre-structured hardware/cheat/SSD/headset/drive safety invariant catching misclassified items even when store metadata labels them `"Game"` or `"-PS5:USED"`.
+const PRE_STRUCTURED_HARDWARE_INVARIANT_RE =
+  /^\s*(?:ps[1-5]|xbox|xsx|xb1|switch)?\s*controller\s*[-–—]|\b(?:action\s+replay|nvme|solid\s+state\s+drive|external\s+hard\s+drive|hard\s+drive\s+hdd|\bgame\s+drive\b|crkd|hyperkin|nitro\s+deck|connector\s+and\s+stand|model\s+cfi-\d+[a-z0-9]*|arcade\s+fight\s+stick|(?:wireless\s+)?guitar\s+controller(?!\s+bundle\b)|controller\s*\(\s*3rd\s*\)|dual\s*sense(?:\s+edge)?|stick\s+module|headsets?|drums?\s+only|(?:rechargeable\s+)?battery\s+pack|scalable\s+video\s+switch|storage\s+case\s+outer\s+box|night\s+vision\s+goggles\s+only|commemorative\s+slipcase|restoration\s+kit|transcoder|(?:playstation\s*(?:\d+|vita(?:\s+\d+)?)|ps[1-5]|xbox(?:\s+(?:one|series\s*[xs]|360))?|xb1|xsx|nintendo\s+(?:switch(?:\s*2)?|wii\s*u?|3ds)|gamecube)\s+consoles?)\b/i;
+
+// Safe regex boundary: unplayable code/server-shut-down/DLC-only disc boxes flagged in Game Over / storefront titles even when categorized under `-PS4:USED` / `-XB1:USED`.
+const PRE_STRUCTURED_UNPLAYABLE_INVARIANT_RE =
+  /\b(?:no\s+longer\s+playable|collectible\s+purposes\s+only|activation\s+code\s+required\s*[-–—]\s*not\s+included|\bgame\s+is\s+dlc\b)\b/i;
+
+// Safe regex boundary: structured product-type taxonomy terms (guides, board games, figures) that safely indicate non-games in `productType` / `Product Type` without false-matching storefront genre tags.
+const STRUCTURED_NON_GAME_PRODUCT_TYPE_ONLY_RE =
+  /\b(?:guides?|board\s*games?|figures?)\b/i;
+
+function isHardwareOrAccessoryTitleFallback(text: string): boolean {
+  return (
+    RETAIL_CONSOLE_HARDWARE_FALLBACK_RE.test(text) ||
+    RETAIL_CONTROLLER_PERIPHERAL_FALLBACK_RE.test(text) ||
+    RETAIL_STORAGE_CABLE_CASE_FALLBACK_RE.test(text) ||
+    RETAIL_PRINT_AND_AUDIO_FALLBACK_RE.test(text) ||
+    RETAIL_APPAREL_AND_COLLECTIBLE_FALLBACK_RE.test(text) ||
+    RETAIL_CARDS_AND_PARTS_FALLBACK_RE.test(text)
+  );
+}
 
 // Safe regex boundary: matches multi-box mega packs and explicit non-edition retail bundle labels.
 const STOREFRONT_MULTI_BOX_BUNDLE_RE =
   /(?:\b(?:series\s+\d+(?:\s+\S+){0,6}|pre-?order)\s+mega\s+pack\b|\b(?:mega|collector(?:'s)?|ce|ultra\s+collector(?:'s)?|ultimate|complete)\s+bundle\b(?!\s+edition)|\b(?:collection|volume\s+\d+\s*(?:[-–—]|&|and)\s*(?:volume\s+)?\d+)\b.*\bbundle\b(?!\s+edition))/i;
 
-// Safe regex boundary: matches incomplete/loose physical media listings (disc/cart/case/manual/box only) across titles and categories.
+// Safe regex boundary: matches incomplete/loose physical media listings (`disc only`, `steelbook only`, bare `no game` tag, etc.) across titles, categories, and tags.
 const INCOMPLETE_LOOSE_RE =
-  /\b(?:disc\s+only|cart(?:ridge)?\s+only|card\s+only|case\s+only|manual\s+only|box\s+only|insert\s+only|cover\s+art\s+only|empty\s+steelbook|game\s+not\s+included|loose\s+(?:disc|cart(?:ridge)?|card|copy|game))\b|(?:\(|[-–—]\s*)\bloose\s*(?:[)\]]|$)|(?:(?:\(|[-–—]\s*|\b(?:contains|with)\s+)\bno\s+game\b|\bno\s+game\s+(?:included|cart(?:ridge)?|disc|card|inside)\b)/i;
+  /^\s*no\s+game\s*$|\b(?:disc\s+only|cart(?:ridge)?\s+only|card\s+only|case\s+only|manual\s+only|box\s+only|insert\s+only|cover\s+art\s+only|empty\s+steelbook|steel\s*book\s+only|game\s+not\s+included|loose\s+(?:disc|cart(?:ridge)?|card|copy|game))\b|(?:\(|[-–—]\s*)\bloose\s*(?:[)\]]|$)|(?:(?:\(|[-–—]\s*|\b(?:contains|with)\s+)\bno\s+game\b|\bno\s+game\s+(?:included|cart(?:ridge)?|disc|card|inside)\b)/i;
 
-// Safe regex boundary: matches explicit non-game hardware/merchandise `product_type` taxonomy strings from Shopify/WooCommerce.
+// Safe regex boundary: matches explicit non-game hardware/merchandise/PC `product_type` taxonomy strings from Shopify/WooCommerce (preserving PC Engine and leaving ambiguous tag words to STRUCTURED_NON_GAME_PRODUCT_TYPE_ONLY_RE).
 const HARDWARE_PRODUCT_TYPE_RE =
-  /\b(?:hardware|consoles?|(?<!air\s+traffic\s+|traffic\s+)controllers?|gamepads?|headsets?|cables?|adapters?|cameras?|bags?|cases?|accessories|supplies|repair\s+parts|batteries|books?|comics?|publications?|apparel|merch(?:andise)?|soundtracks?|vinyl|2xlp|3xlp|lp\s+vinyl|cassettes?|turntable|slipmats?|art\s*prints?|posters?|lapel\s+pins?|t-?shirts?|shirts?|hoodies?|plush(?:ies?)?|action\s*(?:&\s*toy\s*)?figures?|figurines?|statues?|card\s+games?|trading\s+cards?|tcg|test\s+equipment|equipment|travel\s+bag|keychains?|desk\s+mats?|standees?|toys?)\b/i;
+  /\b(?:hardware|consoles?|video\s+switch|storage\s+case|(?<!air\s+traffic\s+|traffic\s+)controllers?|gamepads?|headsets?|cables?|adapters?|cameras?|bags?|cases?|accessor(?:y|ies)|supplies|repair\s+parts|batteries|books?|comics?|publications?|apparel|merch(?:andise)?|soundtracks?|vinyl|2xlp|3xlp|lp\s+vinyl|cassettes?|turntable|slipmats?|art\s*prints?|posters?|lapel\s+pins?|t-?shirts?|shirts?|hoodies?|plush(?:ies?)?|action\s*(?:&\s*toy\s*)?figures?|figurines?|statues?|card\s+games?|trading\s+cards?|tcg|test\s+equipment|equipment|travel\s+bag|keychains?|desk\s+mats?|standees?|toys?|pc\s*games?|\bpc\b(?!\s*engine\b))\b/i;
 
-// Safe regex boundary: validates positive platform/game `product_type` or tag tokens from storefront catalogs.
+// Safe regex boundary: validates positive tracked-console/game `product_type` or tag tokens from storefront catalogs (excludes standalone PC keys and `Video/HDMI/KVM Switch`).
 const POSITIVE_GAME_PRODUCT_TYPE_RE =
-  /\b(?:(?:nintendo\s+)?switch(?:\s*2)?|nsw2?|playstation\s*[1-5]?|ps[1-5]|psp|psv|ps\s*vita|psvr2?|xbox(?:\s*(?:one|series\s*[xs]|360))?|xb1|xsx|x360|wii(?:\s*u)?|3ds|nds|\bds\b|gba|gbc|gb|snes|super\s+nintendo|nes|n64|gamecube|gcn|genesis|mega\s*drive|dreamcast|saturn|atari|turbografx|pc\s*engine|master\s+system|game\s*gear|sega\s*cd|32x|lynx|jaguar|3do|evercade|neo\s*geo|pc|(?:video\s*)?games?|software|physical\s+(?:edition|release|media|games?|cart(?:ridge)?|disc)|(?:standard|limited|collector'?s?|deluxe|special|retro|classic|steelbook|import|ultimate)\s+editions?|box\s+sets?|bundles?|pre-?orders?|classic\s+(?:sony|microsoft|nintendo)\s+games)\b/i;
+  /\b(?:nintendo\s+switch(?:\s*2)?|(?<!video\s+|hdmi\s+|av\s+|kvm\s+|network\s+|ethernet\s+)switch(?:\s*2)?|nsw2?|playstation\s*[1-5]?|ps[1-5]|psp|psv|ps\s*vita|psvr2?|xbox(?:\s*(?:one|series\s*[xs]|360))?|xb1|xsx|x360|wii(?:\s*u)?|3ds|nds|\bds\b|gba|gbc|gb|snes|super\s+nintendo|nes|n64|gamecube|gcn|genesis|mega\s*drive|dreamcast|saturn|atari|turbografx|pc\s*engine(?:\s*cd)?|master\s+system|game\s*gear|sega\s*cd|32x|lynx|jaguar|3do|evercade|neo\s*geo|(?:video\s*)?games?|software|physical\s+(?:edition|release|media|games?|cart(?:ridge)?|disc)|(?:standard|limited|collector'?s?|deluxe|special|retro|classic|steelbook|import|ultimate)\s+editions?|box\s+sets?|bundles?|pre-?orders?|classic\s+(?:sony|microsoft|nintendo)\s+games)\b/i;
 
-// Safe regex boundary: matches explicit storefront taxonomy tokens specifically indicating a game (not generic console labels).
+/**
+ * Checks whether a structured `productType` / `Product Type` field names a non-game category,
+ * keeping ambiguous genre words (`guides`, `board games`, `figures`) scoped away from tag checks.
+ */
+export function hasStructuredHardwareProductType(text: string): boolean {
+  return (
+    HARDWARE_PRODUCT_TYPE_RE.test(text) ||
+    STRUCTURED_NON_GAME_PRODUCT_TYPE_ONLY_RE.test(text)
+  );
+}
+
+// Safe regex boundary: matches explicit storefront taxonomy tokens specifically indicating a game (excluding negative `"no game"` tags).
 const EXPLICIT_GAME_TAXONOMY_RE =
-  /\b(?:(?:video\s*)?games?|game|software|all\s+new\s+software|classic\s+(?:sony|microsoft|nintendo)\s+games)\b/i;
+  /(?<!\bno\s+)\b(?:(?:video\s*)?games?|game|software|all\s+new\s+software|classic\s+(?:sony|microsoft|nintendo)\s+games)\b/i;
 
 // Safe regex boundary: matches Game Over Videogames Shopify `product_type` prefixes (`-XB1:HW`, `-XB1:ACC`, `-XB1:USED`, `-XB1:NEW`).
 const GAME_OVER_PRODUCT_TYPE_RE =
@@ -168,64 +225,74 @@ const GAME_OVER_PRODUCT_TYPE_RE =
 const SUPPLIES_CATEGORY_RE =
   /\b(?:store\s+supplies|repair\s+parts|batteries\/repair\s+parts)\b/i;
 
-// Safe regex boundary: matches WooCommerce/PNP explicit accessory/hardware categories when not paired with game categories.
+// Safe regex boundary: matches WooCommerce/PNP explicit accessory/hardware/guide/figure categories when not paired with game categories.
 const ACCESSORY_CATEGORY_RE =
-  /\b(?:accessories|hardware|consoles?|controllers?|cables?|adapters?)\b/i;
+  /\b(?:accessor(?:y|ies)|hardware|consoles?|controllers?|cables?|adapters?|books\s+and\s+guides|new\s+guides|board\s+games|toys\s+and\s+collectibles|figures?)\b/i;
+
+// Safe regex boundary: detects explicit PC Steam Key / download-code tags in Shopify product tags (without matching bare `STEAM` game titles like Code Name STEAM).
+const EXPLICIT_PC_OR_DIGITAL_TAG_RE =
+  /^(?:pc\s+game|steam\s+key|pc\s*[-–—]\s*steam\s+key)$/i;
+
+// Safe regex boundary: detects unambiguous retail non-game hardware/controller/headset/drive/figure Shopify tags even when stores also tag `'Video Games'` or `'3DS Games'`.
+const RETAIL_HARD_NON_GAME_TAG_RE =
+  /^(?:consoles?|controllers?|gamepads?(?:\s*&\s*standard\s+controllers)?|(?:gaming\s+|wireless\s+|wired\s+)?headsets?|external\s+hard\s+drives?|game\s+drives?|battery\s+packs?|video\s+switch|video\s+game\s+accessory|accessories|preorder\s+figures?|figures?|cases?\s*&\s+storage|accessory\s+kits?|guitars?)$/i;
 
 // Safe regex boundary: matches closed toy-line product markers (`amiibo`, Skylanders figure subtypes, Starlink packs).
 const STANDALONE_TOY_PRODUCT_REGEX =
   /\b(amiibo|skylanders?\s+(?:trap|creation\s+crystal|sensei|superchargers?\s+vehicle|giants?\s+figure|swap\s+force\s+figure)|starlink\s*:?\s*(?:battle\s+for\s+atlas\s*)?(?:weapon|starship|ship|pilot)\s+pack)\b/i;
 
 // Safe regex boundary: detects retail game+toy retail bundle packaging (`Starter Pack`, `Game + amiibo`, etc.).
-const GAME_WITH_TOY_BUNDLE_REGEX =
+export const GAME_WITH_TOY_BUNDLE_REGEX =
   /\b(starter\s+pack|game\s*(?:&|and|\+)\s*amiibo|bundle|collector'?s\s+edition|limited\s+edition)\b/i;
 
-// Safe regex boundary: pre-linking non-DAT feed filter that discards raw demo, kiosk,
-// budget-reprint, and code-in-a-box strings before IGDB/catalog entity resolution.
+// Regex required because database-only feeds (SerialStation, PS5DB, LGN) and raw VGP listings lack structured edition/noise fields.
+// Safe regex boundary: pre-linking non-DAT feed filter discarding raw demo, kiosk, budget-reprint, and code-in-a-box strings before IGDB/catalog resolution.
 const NOISE_EDITION_RE =
   /^(?:(?:playstation\s+)?essentials|platinum|the\s+best|budget|demo|trial|beta|alpha)$|\b(?:playstation\s+hits|greatest\s+hits|playstation\s+essentials|platinum\s+hits|best\s+hits|bighit(?:\s+series)?|nintendo\s+selects|player'?s?\s+choice|value\s+selection|welcome\s+price|kiosk(?:\s+(?:demo|disc))?|demo\s*(?:disc|version|edition)|trial\s*(?:disc|version|edition)|beta\s*(?:test|version|build)|alpha\s*(?:test|version|build)|promo(?:tional)?(?:\s+(?:copy|disc))?|press\s*(?:kit|disc)|review\s*(?:copy|disc)|not\s+for\s+resale|nfr|prototype|code[\s-]+in[\s-]+(?:a[\s-]+)?box|ciab)\b/i;
 
-// Safe regex boundary: closed non-retail/reprint tag inside brackets `[...]` / `(...)` stripped during noise evaluation.
+// Safe regex boundary: closed non-retail/reprint tag inside brackets `[...]` / `(...)` where feeds inline edition flags into titles instead of structured tags.
 const BRACKET_NOISE_TAG_RE =
   /[([][^)\]]*\b(?:beta|proto|prototype|demo|kiosk|sample|taikenban|trial(?:\s+(?:version|edition|disc))?|promo(?:tional)?|nfr|not\s+for\s+resale|press\s*(?:kit|disc)|review\s*(?:copy|disc)|playstation\s+hits|greatest\s+hits|playstation\s+essentials|essentials|platinum(?:\s+hits)?|the\s+best|best\s+hits|bighit(?:\s+series)?|nintendo\s+selects|player'?s?\s+choice|value\s+selection|welcome\s+price)\b[^)\]]*[)\]]/i;
 
-// Safe regex boundary: matches trailing delimited budget-reprint label suffixes when normalizing feed noise.
+// Safe regex boundary: trailing delimited budget-reprint label suffixes when unstructured feeds embed print-line notes after the title.
 const TRAILING_BUDGET_REPRINT_RE =
   /(?:\s*[:\-–—]\s*|\s+)(?:playstation\s+hits|greatest\s+hits|playstation\s+essentials|platinum\s+hits|best\s+hits|the\s+best|bighit\s+series|nintendo\s+selects|player'?s?\s+choice|value\s+selection|welcome\s+price)$/i;
 
 const PLAYSTATION_PLATFORMS = new Set([29, 30, 31, 32, 33, 34, 35]);
 
-// Safe regex boundary: matches trailing delimited PlayStation reprint/demo suffixes without matching genuine anthology titles such as "...: Classics".
+// Safe regex boundary: PlayStation reprint/demo suffixes anchored behind delimiters so real anthology titles (`...: Classics`) never match.
 const TRAILING_PS_REPRINT_RE =
   /\s*[:\-–—]\s*(?:platinum|(?:playstation\s+)?essentials|demo(?:\s+disc)?|trial(?:\s+disc)?|not\s+for\s+resale|nfr|promo(?:tional)?|press\s*kit|review\s*copy)$/i;
 
-// Safe regex boundary: matches explicit non-game voucher/merch/demo merchandise phrases in unstructured storefront titles.
+// Regex fallback required because Game Over / PNP / VGP sometimes label code-only boxes or Steam keys under generic Game taxonomies.
+// Safe regex boundary: matches explicit non-game voucher/PC-key/merch/demo phrases even when stores apply a generic game category.
 const EXPLICIT_NON_GAME_TITLE_RE =
-  /\b(?:playable\s+demo|demo\s+disc|trial\s+(?:edition|version|disc)|kiosk\s+(?:demo|disc)|not\s+for\s+resale|digital\s+(?:download\s+)?code|gift\s+card|eshop\s+card|voucher\s+only|download\s+only|code[\s-]+in[\s-]+(?:a[\s-]+)?box|season\s+pass\s+only|soundtrack\s+(?:cd|vinyl|lp|only)|art\s*book\s+only|strategy\s+guide)\b/i;
+  /\b(?:playable\s+demo|demo\s+disc|trial\s+(?:edition|version|disc)|kiosk\s+(?:demo|disc)|not\s+for\s+resale|digital\s+(?:download\s+)?code|gift\s+card|eshop\s+card|voucher\s+only|download\s+only|code[\s-]+in[\s-]+(?:a[\s-]+)?box|season\s+pass\s+only|soundtrack\s+(?:cd|vinyl|lp|only)|art\s*book\s+only|strategy\s+guide|steam\s+key|game\s+is\s+(?:dlc|(?:a\s+)?download\s+code(?:\s+only)?))\b/i;
 
 // Safe regex boundary: detects budget-reprint labels in structured Shopify/WooCommerce tags and categories.
 const STRUCTURED_BUDGET_REPRINT_RE =
   /\b(?:playstation\s+hits|greatest\s+hits|playstation\s+essentials|platinum\s+hits|nintendo\s+selects|player'?s?\s+choice|value\s+selection)\b/i;
 
-// Safe regex boundary: detects structured region import tags (`Japanese Import`, `European Import`, `USA`) or PNP manufacturer notes.
+// Safe regex boundary: extracts structured region import markers (`European Import`, `PEGI`) from Shopify tags and PNP Manufacturer strings.
 const STRUCTURED_EUROPE_REGION_RE =
   /\b(?:european\s+import|eu\s+import|uk\s+import|pal\s+import|pegi)\b/i;
-// Safe regex boundary: detects structured Japan region import tags in store metadata.
+// Safe regex boundary: extracts structured Japan region import markers (including compound `JP or AS Import` Manufacturer labels).
 const STRUCTURED_JAPAN_REGION_RE =
-  /\b(?:japanese\s+import|japan\s+import|jp\s+import|jpim)\b/i;
-// Safe regex boundary: detects structured Asia-English region import tags in store metadata.
+  /\b(?:japanese\s+import|japan\s+import|jp\s+import|jpim|(?:jp|japan(?:ese)?)\s+or\s+as(?:ian?)?\s+import)\b/i;
+// Safe regex boundary: extracts structured Asia-English region import markers (`AS Import`, `Asian English`, `MSE`) from store metadata.
 const STRUCTURED_ASIA_REGION_RE =
-  /\b(?:asian?\s+import|asian?\s+english(?:\s+import)?|mse)\b/i;
-// Safe regex boundary: matches exact `"USA"` or `"ESRB"` structured store tag token.
+  /\b(?:asian?\s+import|as\s+import|asian?\s+english(?:\s+import)?|mse)\b/i;
+// Safe regex boundary: matches closed exact `"USA"` / `"ESRB"` store tag tokens.
 const STRUCTURED_USA_REGION_RE = /^(?:usa|us|esrb)$/i;
 
-// Safe regex boundary: extracts closed retail import region tags from raw product titles as fallback.
+// Title region regexes run only as fallback when structured store tags/manufacturer omit region metadata (e.g. Game Over / VGP titles).
+// Safe regex boundary: extracts closed Europe/PAL import region markers embedded inside raw product titles.
 const FALLBACK_EUROPE_TITLE_RE =
   /\b(PAL(?:\s+IMPORT)?|PEGI|UK(?:\s+IMPORT)?|EUR(?:OPE)?(?:\s+IMPORT)?|EU\s+IMPORT)\b|\(\s*EU\s*\)/i;
-// Safe regex boundary: extracts closed Japan import markers from raw product titles as fallback.
+// Safe regex boundary: extracts closed Japan import region markers embedded inside raw product titles (including Game Over typo `IMPOROT`).
 const FALLBACK_JAPAN_TITLE_RE =
-  /\b(JPN(?:\s+IMPORT)?|JPIM|JAPAN(?:\s+IMPORT)?|JP\s+IMPORT)\b|\(\s*JP\s*\)/i;
-// Safe regex boundary: extracts closed Asian-English import markers from raw product titles as fallback.
+  /\b(JPN(?:\s+IMPORO?T)?|JPIM|JAPAN(?:\s+IMPORO?T)?|JAPANESE\s+IMPORO?T|JP\s+IMPORO?T)\b|\(\s*JP\s*\)/i;
+// Safe regex boundary: extracts closed Asia-English import region markers embedded inside raw product titles.
 const FALLBACK_ASIA_TITLE_RE =
   /\b(ASIA(?:N)?(?:\s+ENGLISH)?(?:\s+IMPORT)?|MSE)\b|\(\s*Asia\s*\)/i;
 
@@ -234,7 +301,7 @@ const AMBIGUOUS_CHOICE_PAREN_RE =
   /\s*[([](?:\s*Standard\s+(?:or|&|and)\s+[A-Za-z0-9'’.-]+(?:\s+[A-Za-z0-9'’.-]+){0,3}(?:\s+Edition)?\s*)[)\]]/gi;
 // Safe regex boundary: strips trailing delimited multi-edition choice clauses (`- Standard or Deluxe Edition`, `- Standard and Yara Edition`).
 const AMBIGUOUS_CHOICE_TRAILING_RE =
-  /\s*(?:[,:\-–—]\s*)?\bStandard\s+(?:or|&|and)\s+[A-Za-z0-9'’.-]+(?:\s+[A-Za-z0-9'’.-]+){0,3}\s+Edition\b(?=\s*(?:[-–—,[]|$))/gi;
+  /\s*(?:[,:\-–—]\s*)?\bStandard\s+(?:or|&|and)\s+[A-Za-z0-9'’.-]+(?:\s+[A-Za-z0-9'’.-]+){0,3}\s+Edition\b(?=\s*(?:[-–—,[(+]|$))/gi;
 
 /**
  * Normalizes a store manufacturer label by decoding entities and removing regional
@@ -246,12 +313,17 @@ export function normalizeStoreManufacturer(
   if (!rawManufacturer) return null;
   let cleaned = normalizeTypography(decodeHtmlEntities(rawManufacturer)).trim();
   if (!cleaned) return null;
-  // Safe regex boundary: strips trailing regional import parenthetical from PNP Manufacturer attribute (`Sega (EU Import)` -> `Sega`).
+  // Safe regex boundary: strips parenthesized/unparenthesized regional import or indirect qualifiers from PNP Manufacturer labels while collapsing whitespace.
   cleaned = cleaned
     .replace(
-      /\s*\(\s*(?:(?:eu|european?|uk|pal|jp|jpn|japanese|asia(?:n)?|us|usa)\s+)?import\s*\)\s*$/i,
+      /\s*\(\s*(?:indirect|(?:(?:eu|european?|uk|pal|jp|jpn|japan(?:ese)?|as|asia(?:n)?|us|usa)(?:\s+(?:or|\/|&)\s+(?:eu|european?|uk|pal|jp|jpn|japan(?:ese)?|as|asia(?:n)?|us|usa))*\s+)?import)\s*\)\s*$/i,
       '',
     )
+    .replace(
+      /\s+(?:(?:eu|european?|uk|pal|jp|jpn|japan(?:ese)?|as|asia(?:n)?|us|usa)(?:\s+(?:or|\/|&)\s+(?:eu|european?|uk|pal|jp|jpn|japan(?:ese)?|as|asia(?:n)?|us|usa))*\s+)?import\s*$/i,
+      '',
+    )
+    .replace(/\s+/g, ' ')
     .trim();
   const lower = cleaned.toLowerCase();
   if (
@@ -325,11 +397,17 @@ function normalizeTagsList(tags?: string[] | string | null): string[] {
 }
 
 function classifyHardwareKind(text: string): StorefrontProductKind {
-  // Safe regex boundary: distinguishes hardware consoles from accessories/merch in structured taxonomy strings.
-  if (/\b(?:consoles?|systems?|hardware)\b/i.test(text)) return 'hardware';
-  // Safe regex boundary: distinguishes merch/print/audio/apparel from controller/cable accessories.
+  // Safe regex boundary: distinguishes hardware consoles, video switches, and storage drives from accessories/merch in structured taxonomy strings.
   if (
-    /\b(?:books?|comics?|apparel|shirts?|t-?shirts?|hoodies?|vinyl|2xlp|3xlp|soundtracks?|art\s*prints?|posters?|pins?|plush(?:ies?)?|figures?|figurines?|statues?|trading\s+cards?|card\s+games?|tcg|merch(?:andise)?)\b/i.test(
+    /\b(?:consoles?|systems?|hardware|nvme|solid\s+state\s+drive|external\s+hard\s+drive|hard\s+drive\s+hdd|game\s+drive|video\s+switch)\b/i.test(
+      text,
+    )
+  ) {
+    return 'hardware';
+  }
+  // Safe regex boundary: distinguishes merch/print/audio/guides/board-games/apparel from controller/cable accessories.
+  if (
+    /\b(?:books?|comics?|guides?|board\s*games?|apparel|shirts?|t-?shirts?|hoodies?|vinyl|2xlp|3xlp|soundtracks?|art\s*prints?|posters?|pins?|plush(?:ies?)?|figures?|figurines?|statues?|trading\s+cards?|card\s+games?|tcg|storage\s+case|slipcase|slipcover|merch(?:andise)?)\b/i.test(
       text,
     )
   ) {
@@ -337,6 +415,16 @@ function classifyHardwareKind(text: string): StorefrontProductKind {
   }
   return 'accessory';
 }
+
+// Safe regex boundary: closed unambiguous title-level import/region parentheticals (`(European Import)`, `(EU)`, `(JP)`, `[PAL Import]`) strong enough to override J&L's boilerplate `USA` storefront tag.
+const EXPLICIT_TITLE_IMPORT_EUROPE_RE =
+  /\b(?:european\s+import|eu\s+import|uk\s+import|pal\s+import)\b|\(\s*(?:eu|pal|europe|uk)\s*\)|\[[^\]]*\b(?:pal|eu|europe)\b[^\]]*\]/i;
+// Safe regex boundary: closed unambiguous title-level Japan import markers (including Game Over typo `IMPOROT`) strong enough to override boilerplate `USA` tags.
+const EXPLICIT_TITLE_IMPORT_JAPAN_RE =
+  /\b(?:japanese\s+imporo?t|japan\s+imporo?t|jp\s+imporo?t|jpim)\b|\(\s*(?:jp|jpn|japan)\s*\)|\[[^\]]*\b(?:jpn?|japan)\b[^\]]*\]/i;
+// Safe regex boundary: closed unambiguous title-level Asia-English import markers strong enough to override boilerplate `USA` tags.
+const EXPLICIT_TITLE_IMPORT_ASIA_RE =
+  /\b(?:asian?\s+import|asian?\s+english(?:\s+import)?|mse)\b|\(\s*asia\s*\)|\[[^\]]*\basia(?:n)?\b[^\]]*\]/i;
 
 function resolveRegionFromStructuredAndTitle(
   rawTitle: string,
@@ -358,9 +446,21 @@ function resolveRegionFromStructuredAndTitle(
     if (STRUCTURED_ASIA_REGION_RE.test(structuredBag)) {
       return { region: 'Asia', regionBasis: 'structured' };
     }
-    if (tagsList.some((t) => STRUCTURED_USA_REGION_RE.test(t))) {
-      return { region: 'USA', regionBasis: 'structured' };
-    }
+  }
+
+  // Explicit parenthesized/import markers in titles override boilerplate store `USA` tags.
+  if (EXPLICIT_TITLE_IMPORT_EUROPE_RE.test(rawTitle)) {
+    return { region: 'Europe', regionBasis: 'regex_fallback' };
+  }
+  if (EXPLICIT_TITLE_IMPORT_JAPAN_RE.test(rawTitle)) {
+    return { region: 'Japan', regionBasis: 'regex_fallback' };
+  }
+  if (EXPLICIT_TITLE_IMPORT_ASIA_RE.test(rawTitle)) {
+    return { region: 'Asia', regionBasis: 'regex_fallback' };
+  }
+
+  if (tagsList.some((t) => STRUCTURED_USA_REGION_RE.test(t))) {
+    return { region: 'USA', regionBasis: 'structured' };
   }
 
   if (FALLBACK_EUROPE_TITLE_RE.test(rawTitle)) {
@@ -512,7 +612,7 @@ export function classifyStorefrontProduct(
     return build('toy', false, 'structured', 'structured_amiibo_platform');
   }
 
-  // 2. Multi-box / incomplete title safety invariants (apply regardless of structured game labels)
+  // 2. Multi-box / incomplete / hardware / PC-key safety invariants (apply regardless of structured game labels)
   if (STOREFRONT_MULTI_BOX_BUNDLE_RE.test(rawTitle)) {
     return build(
       'multi_box_bundle',
@@ -521,12 +621,59 @@ export function classifyStorefrontProduct(
       'multi_box_bundle_title',
     );
   }
-  if (INCOMPLETE_LOOSE_RE.test(rawTitle)) {
+  if (
+    INCOMPLETE_LOOSE_RE.test(rawTitle) ||
+    tagsList.some((t) => INCOMPLETE_LOOSE_RE.test(t))
+  ) {
+    return build(
+      'incomplete_loose',
+      false,
+      tagsList.some((t) => INCOMPLETE_LOOSE_RE.test(t))
+        ? 'structured'
+        : 'regex_fallback',
+      'incomplete_loose_title',
+    );
+  }
+  if (EXPLICIT_NON_GAME_TITLE_RE.test(rawTitle)) {
+    return build('merch', false, 'regex_fallback', 'explicit_non_game_title');
+  }
+  if (PRE_STRUCTURED_UNPLAYABLE_INVARIANT_RE.test(rawTitle)) {
     return build(
       'incomplete_loose',
       false,
       'regex_fallback',
-      'incomplete_loose_title',
+      'unplayable_listing_invariant',
+    );
+  }
+  const returnGameOrInvariant = (
+    decisionBasis: ClassificationDecisionBasis,
+    reason: string,
+  ): StorefrontClassificationResult => {
+    if (PRE_STRUCTURED_HARDWARE_INVARIANT_RE.test(rawTitle)) {
+      return build(
+        classifyHardwareKind(rawTitle),
+        false,
+        'regex_fallback',
+        'pre_structured_hardware_invariant',
+      );
+    }
+    return build('game', true, decisionBasis, reason);
+  };
+
+  if (tagsList.some((t) => EXPLICIT_PC_OR_DIGITAL_TAG_RE.test(t))) {
+    return build('merch', false, 'structured', 'shopify_pc_game_tag');
+  }
+  const normalizedStore = (input.store || '').trim().toLowerCase();
+  const isBoutiqueStore = STOREFRONT_BOUTIQUE_PUBLISHERS.has(normalizedStore);
+  if (
+    !isBoutiqueStore &&
+    tagsList.some((t) => RETAIL_HARD_NON_GAME_TAG_RE.test(t))
+  ) {
+    return build(
+      classifyHardwareKind(cleanTags),
+      false,
+      'structured',
+      'shopify_hard_non_game_tag',
     );
   }
 
@@ -552,17 +699,9 @@ export function classifyStorefrontProduct(
 
   if (pnpProdType) {
     if (pnpProdType.toLowerCase() === 'game') {
-      if (EXPLICIT_NON_GAME_TITLE_RE.test(rawTitle)) {
-        return build(
-          'merch',
-          false,
-          'regex_fallback',
-          'explicit_non_game_title',
-        );
-      }
-      return build('game', true, 'structured', 'woo_attr_product_type_game');
+      return returnGameOrInvariant('structured', 'woo_attr_product_type_game');
     }
-    if (HARDWARE_PRODUCT_TYPE_RE.test(pnpProdType)) {
+    if (hasStructuredHardwareProductType(pnpProdType)) {
       return build(
         classifyHardwareKind(pnpProdType),
         false,
@@ -586,15 +725,7 @@ export function classifyStorefrontProduct(
       );
     }
     if (hasGameCat && !hasAccCat) {
-      if (EXPLICIT_NON_GAME_TITLE_RE.test(rawTitle)) {
-        return build(
-          'merch',
-          false,
-          'regex_fallback',
-          'explicit_non_game_title',
-        );
-      }
-      return build('game', true, 'structured', 'woo_category_games');
+      return returnGameOrInvariant('structured', 'woo_category_games');
     }
   }
 
@@ -617,21 +748,13 @@ export function classifyStorefrontProduct(
           'shopify_gameover_supplies',
         );
       }
-      if (EXPLICIT_NON_GAME_TITLE_RE.test(rawTitle)) {
-        return build(
-          'merch',
-          false,
-          'regex_fallback',
-          'explicit_non_game_title',
-        );
-      }
-      return build('game', true, 'structured', 'shopify_gameover_game');
+      return returnGameOrInvariant('structured', 'shopify_gameover_game');
     }
   }
 
   // 5. General Shopify `product_type` + `tags` (LRG, J&L Game, VGP, boutique feeds)
   if (cleanType) {
-    if (HARDWARE_PRODUCT_TYPE_RE.test(cleanType)) {
+    if (hasStructuredHardwareProductType(cleanType)) {
       return build(
         classifyHardwareKind(cleanType),
         false,
@@ -648,15 +771,7 @@ export function classifyStorefrontProduct(
       );
     }
     if (EXPLICIT_GAME_TAXONOMY_RE.test(cleanType)) {
-      if (EXPLICIT_NON_GAME_TITLE_RE.test(rawTitle)) {
-        return build(
-          'merch',
-          false,
-          'regex_fallback',
-          'explicit_non_game_title',
-        );
-      }
-      return build('game', true, 'structured', 'shopify_explicit_game_type');
+      return returnGameOrInvariant('structured', 'shopify_explicit_game_type');
     }
   }
 
@@ -665,8 +780,9 @@ export function classifyStorefrontProduct(
     const hasExplicitNonGameTag = tagsList.some(
       (t) =>
         HARDWARE_PRODUCT_TYPE_RE.test(t) &&
-        // Safe regex boundary: excludes edition/format tags like `"Collector's Edition"` that aren't standalone merch.
-        !/\bedition\b/i.test(t),
+        // Safe regex boundary: excludes edition/format tags (`Collector's Edition`) and boutique `Accessories` tags (e.g. iam8bit manifold releases).
+        !/\bedition\b/i.test(t) &&
+        !(isBoutiqueStore && /^accessor(?:y|ies)$/i.test(t)),
     );
     const hasExplicitGameTag = tagsList.some((t) =>
       EXPLICIT_GAME_TAXONOMY_RE.test(t),
@@ -685,30 +801,27 @@ export function classifyStorefrontProduct(
   if (STANDALONE_TOY_PRODUCT_REGEX.test(rawTitle) && !hasGameToyBundle) {
     return build('toy', false, 'regex_fallback', 'standalone_toy_regex');
   }
-  if (EXPLICIT_NON_GAME_TITLE_RE.test(rawTitle)) {
-    return build('merch', false, 'regex_fallback', 'explicit_non_game_title');
-  }
 
-  // Safe regex boundary: strips `- Complete in Box with Game...` wrapper + merch add-ons so game+merch bundles pass.
+  // Safe regex boundary: strips Game Over clerk inventory/disclaimer suffixes (`- Complete in Box with ...`, `- Includes ...`) + merch add-ons before fallback word check.
   const titleWithoutMerchAddons = stripMerchAddonSuffix(
     rawTitle
-      .replace(/\s*[-–—]\s*Complete\s+in\s+Box\s+with\s+Game\b.*$/i, '')
+      .replace(
+        /\s*[-–—]\s*(?:complete(?:\s+in\s+(?:[\w'-]+\s+){0,3}(?:box|case))?\s+with\b|includes\s+(?:both\b|big\s+box|steel\s*book|limited\s+edition\s+gwent|game\b|\d+\s+figures?|season\s+one)).*$/i,
+        '',
+      )
       .trim(),
   );
-  if (
-    RETAIL_HARDWARE_AND_ACCESSORY_RE.test(
-      `${titleWithoutMerchAddons} ${cleanType}`.trim(),
-    )
-  ) {
+  const fallbackProbe = `${titleWithoutMerchAddons} ${cleanType}`.trim();
+  if (isHardwareOrAccessoryTitleFallback(fallbackProbe)) {
     return build(
-      classifyHardwareKind(`${titleWithoutMerchAddons} ${cleanType}`),
+      classifyHardwareKind(fallbackProbe),
       false,
       'regex_fallback',
       'hardware_or_accessory_title_regex',
     );
   }
 
-  return build('game', true, 'regex_fallback', 'title_regex_fallback_game');
+  return returnGameOrInvariant('regex_fallback', 'title_regex_fallback_game');
 }
 
 /**
@@ -724,7 +837,7 @@ export function isPositiveGameProductType(
   const cleanType = decodeHtmlEntities(productType || '').trim();
   const cleanTags = decodeHtmlEntities(tagsText || '').trim();
   if (!cleanType) return true;
-  if (HARDWARE_PRODUCT_TYPE_RE.test(cleanType)) return false;
+  if (hasStructuredHardwareProductType(cleanType)) return false;
   if (POSITIVE_GAME_PRODUCT_TYPE_RE.test(cleanType)) return true;
   return Boolean(cleanTags && POSITIVE_GAME_PRODUCT_TYPE_RE.test(cleanTags));
 }
@@ -788,7 +901,8 @@ export function isCanonicalNoiseTitle(
   if (
     BRACKET_NOISE_TAG_RE.test(title) ||
     TRAILING_BUDGET_REPRINT_RE.test(title) ||
-    EXPLICIT_NON_GAME_TITLE_RE.test(title)
+    EXPLICIT_NON_GAME_TITLE_RE.test(title) ||
+    PRE_STRUCTURED_UNPLAYABLE_INVARIANT_RE.test(title)
   ) {
     return true;
   }
@@ -812,4 +926,145 @@ export function isStandaloneToyListingFromInput(
 ): boolean {
   const res = classifyStorefrontProduct(input);
   return res.kind === 'toy';
+}
+
+/**
+ * Cleans a raw retail or boutique product title in one pass without repeating
+ * nested boutique/LGN/store-framing peels.
+ */
+export function cleanStorefrontTitle(rawTitle: string): {
+  cleanTitle: string;
+  hadAmbiguousChoice: boolean;
+} {
+  if (!rawTitle) return { cleanTitle: '', hadAmbiguousChoice: false };
+  const decoded = normalizeTypography(decodeHtmlEntities(rawTitle)).trim();
+  if (!decoded) return { cleanTitle: '', hadAmbiguousChoice: false };
+  const framed = stripStructuralStoreFraming(decoded, {
+    stripAllBrackets: false,
+  });
+  const choiceRes = stripAmbiguousChoiceEdition(framed);
+  const cleanTitle = choiceRes.hadAmbiguousChoice
+    ? stripStructuralStoreFraming(choiceRes.title, { stripAllBrackets: false })
+    : choiceRes.title;
+  return {
+    cleanTitle,
+    hadAmbiguousChoice: choiceRes.hadAmbiguousChoice,
+  };
+}
+
+export interface StorefrontCanonicalCandidateInput extends Omit<
+  StorefrontProductInput,
+  'title'
+> {
+  platformId: number | null | undefined;
+  rawTitle: string;
+  displayTitle?: string | null;
+  source: 'retail_catalog' | 'lgn';
+  barcode?: string | null;
+  defaultRegion?: string;
+}
+
+export interface StorefrontCanonicalCandidate {
+  platform_id: number;
+  raw_title: string;
+  normalized_title: string;
+  baseNormalizedTitle: string;
+  region: string;
+  variants: string | null;
+  explicitEdition: boolean;
+  barcode: string | null;
+  publisher: string | null;
+  source: 'retail_catalog' | 'lgn';
+  classification: StorefrontClassificationResult;
+}
+
+// Safe regex boundary: closed placeholder edition names (`Standard`, `Regular Edition`, `Physical Edition`) ignored when normalizing `variants`.
+const PLACEHOLDER_EDITION_VARIANT_RE =
+  /^(?:(?:standard|regular|physical)(?:\s+edition)?)$/i;
+
+/**
+ * Unified canonical-release builder for retail back-catalog snapshots, LGN feeds,
+ * boutique storefronts, and live Worker storefront crons. Enforces classification,
+ * noise gating, edition/choice normalization, region fallback, and publisher rules.
+ */
+export function buildStorefrontCanonicalCandidate(
+  input: StorefrontCanonicalCandidateInput,
+): StorefrontCanonicalCandidate | null {
+  const platformId = input.platformId;
+  if (!platformId || !Number.isFinite(platformId) || platformId <= 0) {
+    return null;
+  }
+
+  const rawTitle = (input.rawTitle || '').trim();
+  if (!rawTitle) return null;
+
+  const { hadAmbiguousChoice: rawChoice, cleanTitle: cleanedFromDisplay } =
+    cleanStorefrontTitle(input.displayTitle || rawTitle);
+  const hadAmbiguousChoice =
+    rawChoice || stripAmbiguousChoiceEdition(rawTitle).hadAmbiguousChoice;
+
+  if (!cleanedFromDisplay) return null;
+
+  const extracted = extractPhysicalEditionForVariant(cleanedFromDisplay);
+  const explicitFallbackEdition = input.edition?.trim() || null;
+  const normalizedFallbackEdition =
+    explicitFallbackEdition &&
+    !PLACEHOLDER_EDITION_VARIANT_RE.test(explicitFallbackEdition)
+      ? explicitFallbackEdition
+      : null;
+  const variants =
+    input.source === 'lgn'
+      ? null
+      : hadAmbiguousChoice
+        ? null
+        : extracted.edition || normalizedFallbackEdition || null;
+
+  const classified = classifyStorefrontProduct({
+    store: input.store,
+    title: rawTitle,
+    platformId,
+    platform: input.platform,
+    productType: input.productType,
+    tags: input.tags,
+    categories: input.categories,
+    attributes: input.attributes,
+    condition: input.condition,
+    edition: variants,
+    manufacturer: input.manufacturer,
+    categoryHint: input.categoryHint,
+    regionHint: input.regionHint,
+  });
+
+  if (!classified.isPhysicalGame || classified.isBudgetReprint) {
+    return null;
+  }
+
+  if (isCanonicalNoiseTitle(cleanedFromDisplay, platformId, variants)) {
+    return null;
+  }
+
+  const normTitle = normalizeTitleForMatching(cleanedFromDisplay);
+  if (!normTitle) return null;
+
+  const baseNorm =
+    normalizeTitleForMatching(extracted.baseTitle || cleanedFromDisplay) ||
+    normTitle;
+
+  const region =
+    (classified.region || '').trim() ||
+    (input.defaultRegion || (input.source === 'lgn' ? 'Asia' : 'USA')).trim();
+
+  return {
+    platform_id: platformId,
+    raw_title: cleanedFromDisplay,
+    normalized_title: normTitle,
+    baseNormalizedTitle: baseNorm,
+    region,
+    variants,
+    explicitEdition: Boolean(variants),
+    barcode: input.barcode?.trim() || null,
+    publisher: input.source === 'lgn' ? null : classified.publisher,
+    source: input.source,
+    classification: classified,
+  };
 }

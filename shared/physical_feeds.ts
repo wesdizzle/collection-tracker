@@ -19,7 +19,10 @@ import {
   decodeHtmlEntities,
   isStorefrontNonGameOrMultiBoxBundle,
 } from './retail.js';
-import { stripAmbiguousChoiceEdition } from './storefront_classifier.js';
+import {
+  classifyStorefrontProduct,
+  stripAmbiguousChoiceEdition,
+} from './storefront_classifier.js';
 import {
   buildStructuralTitleCandidates,
   stripBoutiqueCatalogPrefix,
@@ -332,7 +335,7 @@ function mergeBoutiquePlatformId(
  */
 export function cleanBoutiqueTitle(
   rawTitle: string,
-  options: { requirePlatform?: boolean } = {},
+  options: { requirePlatform?: boolean; skipNonGameCheck?: boolean } = {},
 ): {
   cleanTitle: string;
   platformId: number | null;
@@ -357,7 +360,10 @@ export function cleanBoutiqueTitle(
   const lowerRaw = rawTitle.toLowerCase();
 
   // Fast rejection of merchandise, soundtracks, hardware, and multi-box storefront bundles
-  if (isStorefrontNonGameOrMultiBoxBundle(rawTitle)) {
+  if (
+    !options.skipNonGameCheck &&
+    isStorefrontNonGameOrMultiBoxBundle(rawTitle)
+  ) {
     return {
       cleanTitle: rawTitle,
       platformId: null,
@@ -823,12 +829,17 @@ export function parseShopifyBoutiqueItem(
   const productType = item.product_type
     ? decodeHtmlEntities(item.product_type).trim() || undefined
     : undefined;
-  if (
-    !rawTitle ||
-    isStorefrontNonGameOrMultiBoxBundle(rawTitle, productType, tagsStr, {
-      store: config.store,
-    })
-  ) {
+  const classified = rawTitle
+    ? classifyStorefrontProduct({
+        store: config.store,
+        title: rawTitle,
+        productType,
+        tags: tagsList,
+        categoryHint: 'game',
+        regionHint: STORE_DEFAULT_REGIONS[config.store] || null,
+      })
+    : null;
+  if (!classified || !classified.isPhysicalGame) {
     return [];
   }
 
@@ -839,7 +850,10 @@ export function parseShopifyBoutiqueItem(
 
   const rawHadAmbiguousChoice =
     stripAmbiguousChoiceEdition(rawTitle).hadAmbiguousChoice;
-  const baseCleaned = cleanBoutiqueTitle(rawTitle, { requirePlatform: false });
+  const baseCleaned = cleanBoutiqueTitle(rawTitle, {
+    requirePlatform: false,
+    skipNonGameCheck: true,
+  });
   if (!baseCleaned.isGame || baseCleaned.cleanTitle.length <= 1) {
     return [];
   }
@@ -863,7 +877,9 @@ export function parseShopifyBoutiqueItem(
   }
 
   const baseRegion =
-    baseCleaned.region || STORE_DEFAULT_REGIONS[config.store] || null;
+    classified.regionBasis !== 'default'
+      ? classified.region
+      : baseCleaned.region || classified.region || null;
   const productUrl = `${config.baseUrl}/products/${item.handle}`;
   const imageUrl =
     Array.isArray(item.images) && item.images.length > 0
@@ -1114,20 +1130,24 @@ function parseWooBoutiqueItem(
         .filter(Boolean)
     : [];
   const productType = categoriesList[0] || undefined;
-  const tagsStr = [...categoriesList, ...tagsList].join(' ');
-  if (
-    !rawTitle ||
-    isStorefrontNonGameOrMultiBoxBundle(rawTitle, productType, tagsStr, {
-      store: config.store,
-      categories: categoriesList,
-    })
-  ) {
+  const classified = rawTitle
+    ? classifyStorefrontProduct({
+        store: config.store,
+        title: rawTitle,
+        productType,
+        tags: tagsList,
+        categories: categoriesList,
+        categoryHint: 'game',
+        regionHint: STORE_DEFAULT_REGIONS[config.store] || null,
+      })
+    : null;
+  if (!classified || !classified.isPhysicalGame) {
     return null;
   }
 
   const rawHadAmbiguousChoice =
     stripAmbiguousChoiceEdition(rawTitle).hadAmbiguousChoice;
-  const cleaned = cleanBoutiqueTitle(rawTitle);
+  const cleaned = cleanBoutiqueTitle(rawTitle, { skipNonGameCheck: true });
 
   if (!cleaned.isGame) {
     return null;
@@ -1135,7 +1155,10 @@ function parseWooBoutiqueItem(
 
   const isPre = cleaned.isPreOrder;
   const isAvailable = item.is_in_stock !== false;
-  const region = cleaned.region || STORE_DEFAULT_REGIONS[config.store] || null;
+  const region =
+    classified.regionBasis !== 'default'
+      ? classified.region
+      : cleaned.region || classified.region || null;
 
   let priceUsd: number | undefined;
   let priceCents: number | undefined;

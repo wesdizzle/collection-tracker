@@ -9,10 +9,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import {
-  CanonicalRelease,
-  isCanonicalNoiseTitle,
-} from '../../../shared/canonical_releases.js';
+import { CanonicalRelease } from '../../../shared/canonical_releases.js';
 import { normalizeLegacyPlatformId } from '../../../shared/igdb_platforms.js';
 import {
   BoutiqueFeedConfig,
@@ -21,29 +18,19 @@ import {
   fetchLimitedGameNewsReleases,
 } from '../../../shared/physical_feeds.js';
 import {
-  cleanRetailTitle,
   decodeHtmlEntities,
   DEFAULT_CAD_TO_USD_RATE,
   fetchPnpPreOrders,
   fetchVgpNewPreOrders,
-  isNonGameRetailTitle,
-  isStandaloneToyListing,
   resolveRetailPlatformId,
   RetailDealItem,
   RetailStoreName,
 } from '../../../shared/retail.js';
 import {
+  buildStorefrontCanonicalCandidate,
   classifyStorefrontProduct,
   normalizeStoreManufacturer,
-  resolveStorefrontPublisher,
-  stripAmbiguousChoiceEdition,
 } from '../../../shared/storefront_classifier.js';
-import {
-  extractPhysicalEditionForVariant,
-  normalizeTitleForMatching,
-  stripBoutiqueCatalogPrefix,
-  stripLgnPlatformPipeTrailer,
-} from '../../../shared/title_matching.js';
 
 export interface RetailBackCatalogSnapshot {
   fetchedAt: string;
@@ -83,14 +70,6 @@ interface WooStoreProductRaw {
     taxonomy?: string;
     terms?: Array<{ name?: string; slug?: string }>;
   }>;
-}
-
-function isHardwareOrAccessoryType(productType?: string | null): boolean {
-  if (!productType) return false;
-  // Safe regex boundary: filters Shopify/WooCommerce hardware & accessory `product_type` taxonomy strings.
-  return /\b(hardware|consoles?|controllers?|headsets?|accessories)\b/i.test(
-    productType,
-  );
 }
 
 async function fetchShopifyCollectionPages(params: {
@@ -141,12 +120,7 @@ async function fetchShopifyCollectionPages(params: {
             platform: prod.product_type || undefined,
             categoryHint: 'game',
           });
-          if (
-            !prod.title ||
-            isHardwareOrAccessoryType(prod.product_type) ||
-            !classified.isPhysicalGame ||
-            isNonGameRetailTitle(prod.title, prod.product_type, tags.join(' '))
-          ) {
+          if (!prod.title || !classified.isPhysicalGame) {
             continue;
           }
           // Dual Xbox One / Series X always resolves to Xbox One (49); never override Xbox One to 50
@@ -213,7 +187,6 @@ async function fetchShopifyCollectionPages(params: {
             onlineAvailability: true,
             categoryHint: 'game',
           };
-          if (isStandaloneToyListing(item)) continue;
           const existing = byUrl.get(itemUrl);
           if (!existing || platformId === 49) {
             byUrl.set(itemUrl, item);
@@ -408,23 +381,7 @@ async function fetchPnpBackCatalogPages(
             manufacturer,
             categoryHint: 'game',
           });
-          if (
-            !decodedName ||
-            !prod.permalink ||
-            isHardwareOrAccessoryType(catStr) ||
-            !classified.isPhysicalGame ||
-            isNonGameRetailTitle(
-              decodedName,
-              pnpProductType ?? catStr,
-              tags.join(' '),
-              {
-                store: 'PNP Games',
-                categories,
-                attributes,
-                platform: attrPlat || catStr,
-              },
-            )
-          ) {
+          if (!decodedName || !prod.permalink || !classified.isPhysicalGame) {
             continue;
           }
 
@@ -493,7 +450,6 @@ async function fetchPnpBackCatalogPages(
             onlineAvailability: true,
             categoryHint: 'game',
           };
-          if (isStandaloneToyListing(item)) continue;
           const existing = byUrl.get(prod.permalink);
           if (!existing || platformId === 49) {
             byUrl.set(prod.permalink, item);
@@ -514,99 +470,66 @@ export function parseRetailBackCatalog(
   const results: CanonicalRelease[] = [];
   const seenKeys = new Set<string>();
 
-  const addRelease = (rel: CanonicalRelease) => {
-    const dedupKey = `${rel.platform_id}::${rel.source}::${rel.normalized_title}::${rel.region || ''}::${rel.variants || ''}`;
+  const pushCandidate = (
+    candidate: ReturnType<typeof buildStorefrontCanonicalCandidate>,
+  ) => {
+    if (!candidate) return;
+    const dedupKey = `${candidate.platform_id}::${candidate.source}::${candidate.normalized_title}::${candidate.region || ''}::${candidate.variants || ''}`;
     if (seenKeys.has(dedupKey)) return;
     seenKeys.add(dedupKey);
-    results.push(rel);
+    results.push({
+      platform_id: candidate.platform_id,
+      raw_title: candidate.raw_title,
+      normalized_title: candidate.normalized_title,
+      region: candidate.region,
+      variants: candidate.variants,
+      rom_name: null,
+      rom_crc: null,
+      serial_code: null,
+      barcode: candidate.barcode,
+      publisher: candidate.publisher,
+      source: candidate.source,
+    });
   };
 
   for (const item of snapshot.lgn || []) {
-    const rawName = item.rawTitle || item.cleanTitle || '';
-    const classified = classifyStorefrontProduct({
-      store: 'Limited Game News',
-      title: rawName,
-      productType: item.productType,
-      tags: item.tags,
-      edition: item.edition,
-      categoryHint: 'game',
-    });
-    if (!classified.isPhysicalGame || classified.isBudgetReprint) {
-      continue;
-    }
-    const cleanedTitle = cleanRetailTitle(
-      stripBoutiqueCatalogPrefix(
-        stripLgnPlatformPipeTrailer(item.cleanTitle || item.rawTitle || ''),
-        { stripPreOrderPrefix: true },
-      ),
+    pushCandidate(
+      buildStorefrontCanonicalCandidate({
+        store: 'Limited Game News',
+        source: 'lgn',
+        platformId: item.platformId
+          ? normalizeLegacyPlatformId(item.platformId)
+          : null,
+        rawTitle: item.rawTitle || item.cleanTitle || '',
+        displayTitle: item.cleanTitle || item.rawTitle || '',
+        productType: item.productType,
+        tags: item.tags,
+        edition: item.edition,
+        categoryHint: 'game',
+        regionHint: item.region,
+        defaultRegion: 'Asia',
+      }),
     );
-    const normTitle = normalizeTitleForMatching(cleanedTitle);
-    const platformId = item.platformId
-      ? normalizeLegacyPlatformId(item.platformId)
-      : null;
-    if (!cleanedTitle || !normTitle || !platformId) continue;
-    if (isCanonicalNoiseTitle(cleanedTitle, platformId, item.edition)) {
-      continue;
-    }
-    addRelease({
-      platform_id: platformId,
-      raw_title: cleanedTitle,
-      normalized_title: normTitle,
-      region: item.region || classified.region || 'Asia',
-      variants: null,
-      rom_name: null,
-      rom_crc: null,
-      serial_code: null,
-      barcode: null,
-      publisher: null,
-      source: 'lgn',
-    });
   }
 
   for (const item of snapshot.boutique || []) {
-    const rawName = item.rawTitle || item.cleanTitle || '';
-    const classified = classifyStorefrontProduct({
-      store: item.store,
-      title: rawName,
-      productType: item.productType,
-      tags: item.tags,
-      edition: item.edition,
-      categoryHint: 'game',
-    });
-    if (!classified.isPhysicalGame || classified.isBudgetReprint) {
-      continue;
-    }
-    const rawChoice = stripAmbiguousChoiceEdition(rawName).hadAmbiguousChoice;
-    const cleanedTitle = cleanRetailTitle(
-      stripBoutiqueCatalogPrefix(item.cleanTitle || item.rawTitle || '', {
-        stripPreOrderPrefix: true,
+    pushCandidate(
+      buildStorefrontCanonicalCandidate({
+        store: item.store,
+        source: 'retail_catalog',
+        platformId: item.platformId
+          ? normalizeLegacyPlatformId(item.platformId)
+          : null,
+        rawTitle: item.rawTitle || item.cleanTitle || '',
+        displayTitle: item.cleanTitle || item.rawTitle || '',
+        productType: item.productType,
+        tags: item.tags,
+        edition: item.edition,
+        categoryHint: 'game',
+        regionHint: item.region,
+        defaultRegion: 'USA',
       }),
     );
-    const extracted = extractPhysicalEditionForVariant(cleanedTitle);
-    const variants = rawChoice
-      ? null
-      : extracted.edition || item.edition || null;
-    const normTitle = normalizeTitleForMatching(cleanedTitle);
-    const platformId = item.platformId
-      ? normalizeLegacyPlatformId(item.platformId)
-      : null;
-    if (!cleanedTitle || !normTitle || !platformId) continue;
-    if (isCanonicalNoiseTitle(cleanedTitle, platformId, variants)) {
-      continue;
-    }
-    addRelease({
-      platform_id: platformId,
-      raw_title: cleanedTitle,
-      normalized_title: normTitle,
-      region: item.region || classified.region || 'USA',
-      variants,
-      rom_name: null,
-      rom_crc: null,
-      serial_code: null,
-      barcode: null,
-      publisher: resolveStorefrontPublisher({ store: item.store }),
-      source: 'retail_catalog',
-    });
   }
 
   for (const item of snapshot.retail || []) {
@@ -614,50 +537,25 @@ export function parseRetailBackCatalog(
     const platformId = rawPlatformId
       ? normalizeLegacyPlatformId(rawPlatformId)
       : undefined;
-    if (!platformId) continue;
-
-    const rawChoice = stripAmbiguousChoiceEdition(item.name).hadAmbiguousChoice;
-    const cleanTitle = cleanRetailTitle(
-      stripBoutiqueCatalogPrefix(item.name, { stripPreOrderPrefix: true }),
+    pushCandidate(
+      buildStorefrontCanonicalCandidate({
+        store: item.store,
+        source: 'retail_catalog',
+        platformId,
+        rawTitle: item.name,
+        platform: item.platform,
+        productType: item.productType,
+        tags: item.tags,
+        categories: item.categories,
+        attributes: item.attributes,
+        condition: item.condition,
+        manufacturer: item.manufacturer,
+        barcode: item.upc,
+        categoryHint: item.categoryHint,
+        regionHint: item.region,
+        defaultRegion: 'USA',
+      }),
     );
-    const extracted = extractPhysicalEditionForVariant(cleanTitle);
-    const variants = rawChoice ? null : extracted.edition || null;
-    const normTitle = normalizeTitleForMatching(cleanTitle);
-    if (!cleanTitle || !normTitle) continue;
-
-    const classified = classifyStorefrontProduct({
-      store: item.store,
-      title: item.name,
-      platformId,
-      platform: item.platform,
-      productType: item.productType,
-      tags: item.tags,
-      categories: item.categories,
-      attributes: item.attributes,
-      condition: item.condition,
-      edition: variants,
-      manufacturer: item.manufacturer,
-      categoryHint: item.categoryHint,
-      regionHint: item.region,
-    });
-    if (!classified.isPhysicalGame || classified.isBudgetReprint) {
-      continue;
-    }
-    if (isCanonicalNoiseTitle(cleanTitle, platformId, variants)) continue;
-
-    addRelease({
-      platform_id: platformId,
-      raw_title: cleanTitle,
-      normalized_title: normTitle,
-      region: classified.region || 'USA',
-      variants,
-      rom_name: null,
-      rom_crc: null,
-      serial_code: null,
-      barcode: item.upc || null,
-      publisher: classified.publisher,
-      source: 'retail_catalog',
-    });
   }
 
   return results;
@@ -673,9 +571,15 @@ export function parseRetailBackCatalogReleaseDates(
   const releaseDates = new Map<string, string>();
   for (const item of snapshot.retail || []) {
     if (!item.releaseDate || !item.releaseDate.trim()) continue;
-    const classified = classifyStorefrontProduct({
+    const rawPlatformId = resolveRetailPlatformId(item.platform, item.name);
+    const platformId = rawPlatformId
+      ? normalizeLegacyPlatformId(rawPlatformId)
+      : undefined;
+    const candidate = buildStorefrontCanonicalCandidate({
       store: item.store,
-      title: item.name,
+      source: 'retail_catalog',
+      platformId,
+      rawTitle: item.name,
       platform: item.platform,
       productType: item.productType,
       tags: item.tags,
@@ -685,22 +589,10 @@ export function parseRetailBackCatalogReleaseDates(
       manufacturer: item.manufacturer,
       categoryHint: item.categoryHint,
       regionHint: item.region,
+      defaultRegion: 'USA',
     });
-    if (!classified.isPhysicalGame) {
-      continue;
-    }
-    const rawPlatformId = resolveRetailPlatformId(item.platform, item.name);
-    const platformId = rawPlatformId
-      ? normalizeLegacyPlatformId(rawPlatformId)
-      : undefined;
-    if (!platformId) continue;
-    const cleanTitle = cleanRetailTitle(
-      stripBoutiqueCatalogPrefix(item.name, { stripPreOrderPrefix: true }),
-    );
-    const normTitle = normalizeTitleForMatching(cleanTitle);
-    if (!cleanTitle || !normTitle) continue;
-    const region = classified.region || 'USA';
-    const key = `${platformId}::${normTitle}::${region}`;
+    if (!candidate) continue;
+    const key = `${candidate.platform_id}::${candidate.normalized_title}::${candidate.region}`;
     if (!releaseDates.has(key)) {
       releaseDates.set(key, item.releaseDate.trim());
     }

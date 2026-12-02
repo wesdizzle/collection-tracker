@@ -36,6 +36,44 @@ export const NUMBERED_DISC_REGEX =
 // Safe regex boundary: closed 6-word set of Japanese cardinal disc-numbering markers in Redump parentheticals.
 export const JP_DISC_REGEX = /^(?:ichi|ni|san|yon|shi|go)$/i;
 
+// Safe regex boundary: strips container/ROM image file extensions (including multi-part `.xiso.iso`) from DAT filenames before map lookup.
+export const STRIP_ROM_EXTENSION_RE = /\.(?:xiso\.iso|[a-z0-9]{2,4})$/i;
+
+// Safe regex boundary: closed pack-in companion disc descriptor markers (`Demo`, `Trial Edition`, `Bonus Disc`, `Sampler`).
+export const PACK_IN_COMPANION_DISC_RE =
+  /\b(?:demo|trial\s+edition|bonus\s+disc|sampler)\b/i;
+
+export function stripRomExtension(filename: string | null | undefined): string {
+  if (!filename) return '';
+  return filename.replace(STRIP_ROM_EXTENSION_RE, '').trim();
+}
+
+export function isPackInCompanionDiscLabel(
+  text: string | null | undefined,
+): boolean {
+  if (!text) return false;
+  return PACK_IN_COMPANION_DISC_RE.test(text);
+}
+
+/**
+ * Extracts a numeric disc/side ordering ordinal from structured `disc_label` or fallback
+ * DAT `rom_name` so multi-disc releases sort deterministically (1, 2, ..., 99).
+ */
+export function extractDiscOrdinal(rel: {
+  disc_label?: unknown;
+  rom_name?: unknown;
+}): number {
+  const label = String(rel.disc_label || '');
+  // Safe regex boundary: matches leading Redump/No-Intro disc ordinal at start of structured `disc_label`.
+  let m = label.match(/^(?:disc|disco|disque|disk)\s+(\d+)/i);
+  if (m) return parseInt(m[1], 10);
+  const rom = String(rel.rom_name || '');
+  // Safe regex boundary: fallback extraction of closed disc ordinal word+digits from DAT `rom_name`.
+  m = rom.match(/\b(?:disc|disco|disque|disk)\s*(\d+)/i);
+  if (m) return parseInt(m[1], 10);
+  return 99;
+}
+
 /**
  * Recognized disc-role parentheticals that identify a disc's function within
  * a multi-disc retail box rather than a separate edition/variant.
@@ -655,6 +693,10 @@ const REDUMP_OPTICAL_PLATFORM_IDS = new Set<number>([
   1, 10, 20, 22, 24, 28, 29, 30, 31, 32, 34, 35, 39, 42, 43, 46, 47, 48, 49, 50,
 ]);
 
+// Modern physical flash-card consoles (Switch, Switch 2, PS Vita) release native retail collections
+// under `(Best Collection)` / `(QUByte Classics)` rather than retro ROM emulator dumps.
+const MODERN_FLASH_CARD_PLATFORM_IDS = new Set<number>([26, 27, 33]);
+
 export function isCuratedPsvrDemoDiscTitle(
   title: string | null | undefined,
 ): boolean {
@@ -877,8 +919,10 @@ export function isIgnoredFormatRelease(
           inner,
         ) ||
         ((platformId === undefined ||
-          !REDUMP_OPTICAL_PLATFORM_IDS.has(platformId)) &&
-          // Safe regex boundary: filters `(Collection)`/`(Anthology)` emulator extract tags on cartridge DATs.
+          (!REDUMP_OPTICAL_PLATFORM_IDS.has(platformId) &&
+            (!MODERN_FLASH_CARD_PLATFORM_IDS.has(platformId) ||
+              isCartridgeExtension))) &&
+          // Safe regex boundary: filters `(Collection)`/`(Anthology)` emulator extract tags on retro cartridge DATs (or retro cart extensions), preserving native Switch/Vita retail collections.
           /\b(?:collection|anthology)\b/i.test(inner)) ||
         isRetailHostEmulatorExtractTag(inner, platformId)
       ) {

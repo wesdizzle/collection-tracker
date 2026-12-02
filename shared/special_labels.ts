@@ -2262,6 +2262,10 @@ const OPTICAL_PLATFORM_IDS_FOR_EXTRACT_CHECK = new Set<number>([
   1, 10, 20, 22, 24, 28, 29, 30, 31, 32, 34, 35, 39, 42, 43, 46, 47, 48, 49, 50,
 ]);
 
+// Modern physical flash-card consoles (Switch, Switch 2, PS Vita) host native retail re-releases
+// such as `(QUByte Classics)` rather than retro cartridge extract compilations.
+const MODERN_FLASH_CARD_PLATFORM_IDS = new Set<number>([26, 27, 33]);
+
 /**
  * Curated host-game emulation extract parenthetical tags in No-Intro DATs that do not
  * contain self-describing compilation nouns ("Collection", "Anthology", "All-Stars", etc.).
@@ -2322,11 +2326,12 @@ export function isRetailHostEmulatorExtractTag(
   parenInner: string,
   platformId?: number,
 ): boolean {
-  const isOptical =
+  const isNonRetroCartPlatform =
     platformId !== undefined &&
-    OPTICAL_PLATFORM_IDS_FOR_EXTRACT_CHECK.has(platformId);
+    (OPTICAL_PLATFORM_IDS_FOR_EXTRACT_CHECK.has(platformId) ||
+      MODERN_FLASH_CARD_PLATFORM_IDS.has(platformId));
   for (const rule of RETAIL_HOST_EMULATOR_EXTRACT_RULES) {
-    if (rule.cartridgeOnly && isOptical) {
+    if (rule.cartridgeOnly && isNonRetroCartPlatform) {
       continue;
     }
     if (

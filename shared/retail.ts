@@ -9,22 +9,16 @@
  * Designed to stay well within Cloudflare Workers Free Tier limits (~20 subrequests per run).
  */
 
+import { buildStructuralTitleCandidates } from './title_matching.js';
 import {
-  buildStructuralTitleCandidates,
-  normalizeTypography,
-  stripBoutiqueCatalogPrefix,
-  stripLgnPlatformPipeTrailer,
-  stripMerchAddonSuffix,
-  stripStructuralStoreFraming,
-} from './title_matching.js';
-import {
+  cleanStorefrontTitle,
   classifyStorefrontProduct,
   decodeHtmlEntities,
+  GAME_WITH_TOY_BUNDLE_REGEX,
   isPositiveGameProductType,
   isStandaloneToyListingFromInput,
   isStorefrontNonGameOrMultiBoxBundle as classifyIsNonGameOrBundle,
   normalizeStoreManufacturer,
-  stripAmbiguousChoiceEdition,
 } from './storefront_classifier.js';
 export {
   classifyStorefrontProduct,
@@ -264,34 +258,19 @@ export function resolveRetailPlatformId(
 ): number | undefined {
   const decodedRaw = rawTitle ? decodeHtmlEntities(rawTitle).trim() : '';
 
-  if (decodedRaw) {
-    // Game Over / retailer leading prefixes (dual Xbox One + Series X always maps to Xbox One 49)
-    if (
-      // Safe regex boundary: matches closed leading console codes prefixed by retailers before product titles.
-      /^(?:XSX\s+XB1|XB1\s+XSX|XB1|Xbox\s+One)\b/i.test(decodedRaw) ||
-      (/\b(Xbox\s*One|XB1)\b/i.test(decodedRaw) &&
-        /\b(Xbox\s*Series\s*[XS]|XSX)\b/i.test(decodedRaw))
-    ) {
-      return 49;
-    }
-    // Safe regex boundary: matches closed leading Xbox Series X/S retailer prefix.
-    if (/^(?:XSX|Xbox\s+Series\s+[XS](?:[|/]S)?)\b/i.test(decodedRaw)) {
-      return 50;
-    }
-    // Safe regex boundary: matches closed leading PlayStation Vita retailer prefix.
-    if (/^(?:PSV|PS\s*VITA)\b/i.test(decodedRaw)) {
-      return 33;
-    }
-    // Safe regex boundary: matches closed leading PS4 retailer prefix.
-    if (/^PS4\b/i.test(decodedRaw)) {
-      return 34;
-    }
-    // Safe regex boundary: matches closed leading PS5 retailer prefix.
-    if (/^PS5\b/i.test(decodedRaw)) {
-      return 35;
-    }
+  // Dual Xbox One + Series X releases always normalize forward-compatibly to Xbox One (49)
+  // before structured platform hints like `XSX` or `Xbox Series X`.
+  if (
+    decodedRaw &&
+    // Safe regex boundary: matches closed dual-Xbox One/Series X listing combinations before single-platform resolution.
+    (/^(?:XSX\s+XB1|XB1\s+XSX)\b/i.test(decodedRaw) ||
+      (/\b(?:Xbox\s*One|XB1)\b/i.test(decodedRaw) &&
+        /\b(?:Xbox\s*Series\s*[XS]|XSX)\b/i.test(decodedRaw)))
+  ) {
+    return 49;
   }
 
+  // Prefer structured store platform metadata before fallback title prefix/suffix heuristics.
   if (platformStr) {
     const platNorm = platformStr.toLowerCase().trim();
     const direct =
@@ -336,6 +315,27 @@ export function resolveRetailPlatformId(
   }
 
   if (decodedRaw) {
+    // Fallback leading title console codes (Game Over Videogames / unstructured feeds)
+    // Safe regex boundary: matches closed leading console codes prefixed by retailers before product titles.
+    if (/^(?:XB1|Xbox\s+One)\b/i.test(decodedRaw)) {
+      return 49;
+    }
+    // Safe regex boundary: matches closed leading Xbox Series X/S retailer prefix.
+    if (/^(?:XSX|Xbox\s+Series\s+[XS](?:[|/]S)?)\b/i.test(decodedRaw)) {
+      return 50;
+    }
+    // Safe regex boundary: matches closed leading PlayStation Vita retailer prefix.
+    if (/^(?:PSV|PS\s*VITA)\b/i.test(decodedRaw)) {
+      return 33;
+    }
+    // Safe regex boundary: matches closed leading PS4 retailer prefix.
+    if (/^PS4\b/i.test(decodedRaw)) {
+      return 34;
+    }
+    // Safe regex boundary: matches closed leading PS5 retailer prefix.
+    if (/^PS5\b/i.test(decodedRaw)) {
+      return 35;
+    }
     if (NEW_3DS_EXCLUSIVE_RE.test(decodedRaw)) {
       return 25;
     }
@@ -361,20 +361,7 @@ export function resolveRetailPlatformId(
  * e.g., "Marvel's Spider-Man: Miles Morales - PlayStation 4" -> "Marvel's Spider-Man: Miles Morales"
  */
 export function cleanRetailTitle(rawTitle: string): string {
-  if (!rawTitle) return '';
-  const decoded = normalizeTypography(decodeHtmlEntities(rawTitle)).trim();
-  const framed = stripStructuralStoreFraming(
-    stripBoutiqueCatalogPrefix(stripLgnPlatformPipeTrailer(decoded), {
-      stripPreOrderPrefix: true,
-    }),
-    { stripAllBrackets: false },
-  );
-  const { title: withoutChoice } = stripAmbiguousChoiceEdition(
-    stripMerchAddonSuffix(framed),
-  );
-  return stripStructuralStoreFraming(withoutChoice, {
-    stripAllBrackets: false,
-  });
+  return cleanStorefrontTitle(rawTitle).cleanTitle;
 }
 
 /**
@@ -732,9 +719,6 @@ async function fetchVgpNewPreOrdersWithStatus(
 
       for (const prod of products) {
         const tagStr = Array.isArray(prod.tags) ? prod.tags.join(' ') : '';
-        if (isNonGameRetailTitle(prod.title, prod.product_type, tagStr)) {
-          continue;
-        }
         const item = parseVgpProductToRetailItem(
           prod,
           cadToUsdRate,
@@ -746,7 +730,6 @@ async function fetchVgpNewPreOrdersWithStatus(
         );
         if (
           !item ||
-          isStandaloneToyListing(item) ||
           isNonGameRetailTitle(item.name, item.productType, tagStr, item)
         ) {
           continue;
@@ -835,7 +818,6 @@ async function fetchVgpDealsWithStatus(
 
     for (const prod of products) {
       const tagStr = Array.isArray(prod.tags) ? prod.tags.join(' ') : '';
-      if (isNonGameRetailTitle(prod.title, prod.product_type, tagStr)) continue;
       const item = parseVgpProductToRetailItem(prod, cadToUsdRate, true);
       if (
         item &&
@@ -1175,7 +1157,6 @@ async function fetchPnpPreOrdersWithStatus(
       );
       if (
         !item ||
-        isStandaloneToyListing(item) ||
         isNonGameRetailTitle(
           item.name,
           item.productType,
@@ -1700,13 +1681,8 @@ export async function fetchRetailBackCatalogSlice(
       const data = (await res.json()) as { products?: VgpShopifyProduct[] };
       const products = Array.isArray(data?.products) ? data.products : [];
       for (const prod of products) {
+        if (!prod.title) continue;
         const tagStr = Array.isArray(prod.tags) ? prod.tags.join(' ') : '';
-        if (
-          !prod.title ||
-          isNonGameRetailTitle(prod.title, prod.product_type, tagStr)
-        ) {
-          continue;
-        }
         const item = parseVgpProductToRetailItem(
           prod,
           DEFAULT_CAD_TO_USD_RATE,
@@ -1716,7 +1692,6 @@ export async function fetchRetailBackCatalogSlice(
         );
         if (
           !item ||
-          isStandaloneToyListing(item) ||
           isNonGameRetailTitle(item.name, item.productType, tagStr, item)
         ) {
           continue;
@@ -1755,7 +1730,6 @@ export async function fetchRetailBackCatalogSlice(
       );
       if (
         !item ||
-        isStandaloneToyListing(item) ||
         isNonGameRetailTitle(
           item.name,
           item.productType,
@@ -1840,17 +1814,21 @@ export function matchRetailGameProduct(
   product: RetailDealItem,
   candidates: CandidateGame[],
 ): number | null {
-  // Guard against matching standalone amiibo/toys or non-game merch/multi-box bundles to games
-  if (
-    isStandaloneToyListing(product) ||
-    (product.categoryHint !== 'toy' &&
-      isStorefrontNonGameOrMultiBoxBundle(
-        product.name,
-        product.productType,
-        Array.isArray(product.tags) ? product.tags.join(' ') : undefined,
-        product,
-      ))
-  ) {
+  // Single pass classifies standalone toys, non-game merch, and multi-box bundles via structured metadata first.
+  const classified = classifyStorefrontProduct({
+    store: product.store,
+    title: product.name,
+    platform: product.platform,
+    productType: product.productType,
+    tags: product.tags,
+    categories: product.categories,
+    attributes: product.attributes,
+    condition: product.condition,
+    manufacturer: product.manufacturer,
+    categoryHint: product.categoryHint,
+    regionHint: product.region,
+  });
+  if (!classified.isPhysicalGame) {
     return null;
   }
 
@@ -2016,10 +1994,6 @@ function seriesMatchesHint(
     normHint.includes(normCand)
   );
 }
-
-// Safe regex boundary: detects retail game+toy retail bundle packaging (`Starter Pack`, `Game + amiibo`, etc.).
-const GAME_WITH_TOY_BUNDLE_REGEX =
-  /\b(starter\s+pack|game\s*(?:&|and|\+)\s*amiibo|bundle|collector'?s\s+edition|limited\s+edition)\b/i;
 
 // Safe regex boundary: rejects non-toy protective/storage accessories (`Carrying Case`, `Protector`, `Binder`, etc.).
 const TOY_ACCESSORY_EXCLUSION_REGEX =

@@ -17,7 +17,11 @@ import {
   titlesMatch,
 } from './title_matching.js';
 export { stripEditionSuffix } from './title_matching.js';
-import { extractRegions, isPlatformMatch } from './source_format.js';
+import {
+  extractRegions,
+  isPackInCompanionDemoRom,
+  isPlatformMatch,
+} from './source_format.js';
 import { getRomGroupingKey, stripDiscIndicator } from './queries.js';
 import {
   extractRevisionFromVariant,
@@ -1123,7 +1127,9 @@ export function isPackInDemoRelease(r: {
   rom_name?: string | null;
   is_pack_in?: boolean;
 }): boolean {
-  if (r.is_pack_in) return true;
+  if (r.is_pack_in || isPackInCompanionDemoRom(r.platform_id, r.rom_name)) {
+    return true;
+  }
   if (!r.rom_name) return false;
   // Safe regex boundary: the three known historical physical pack-in console demo ROM titles.
   return (
