@@ -880,32 +880,114 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
   let cancelledReleasesRemoved = 0;
   if (cancelledCanonicalIds.length > 0) {
     const affectedGameIds = new Set<number>();
+    const unlinkRelStmts: D1PreparedStatement[] = [];
     const deleteRelStmts: D1PreparedStatement[] = [];
     const deleteCanonStmts: D1PreparedStatement[] = [];
+
+    let userIds: number[] = [];
+    try {
+      const usersRes = await env.DB.prepare('SELECT id FROM users').all<{
+        id: number;
+      }>();
+      userIds = (usersRes.results || []).map((u) => u.id);
+    } catch {
+      userIds = [];
+    }
+
+    const hasGameJournalEntry = async (itemIds: string[]): Promise<boolean> => {
+      if (userIds.length === 0 || itemIds.length === 0) return false;
+      try {
+        for (const uid of userIds) {
+          for (const itemId of itemIds) {
+            const jRow = await env.DB.prepare(
+              `SELECT 1 AS ok FROM journal_entries
+               WHERE user_id = ? AND item_type = 'game' AND item_id = ?
+               LIMIT 1`,
+            )
+              .bind(uid, itemId)
+              .first<{ ok: number }>();
+            if (jRow) return true;
+          }
+        }
+      } catch {
+        // Minimal test schemas may omit journal_entries
+      }
+      return false;
+    };
+
+    const checkedGameJournal = new Map<number, boolean>();
+    const gameSlugById = new Map<number, string | null>();
+
     for (const canonId of cancelledCanonicalIds) {
-      const relGames = await env.DB.prepare(
-        `SELECT DISTINCT game_id FROM game_releases WHERE canonical_release_id = ?`,
+      const relRows = await env.DB.prepare(
+        `SELECT r.id, r.game_id, g.id AS game_slug
+         FROM game_releases r
+         LEFT JOIN games g ON g.stable_id = r.game_id
+         WHERE r.canonical_release_id = ?`,
       )
         .bind(canonId)
-        .all<{ game_id: number }>();
-      for (const rg of relGames.results || []) {
-        affectedGameIds.add(rg.game_id);
-        cancelledReleasesRemoved++;
+        .all<{ id: string; game_id: number; game_slug: string | null }>();
+
+      for (const rel of relRows.results || []) {
+        gameSlugById.set(rel.game_id, rel.game_slug ?? null);
+        let hasUserHeld: boolean;
+        try {
+          const heldRow = await env.DB.prepare(
+            `SELECT 1 AS ok FROM user_game_releases
+             WHERE release_id = ?
+               AND (ownership_status IN (1, 3) OR has_media = 1 OR has_case = 1 OR has_manual = 1)
+             LIMIT 1`,
+          )
+            .bind(rel.id)
+            .first<{ ok: number }>();
+          hasUserHeld = Boolean(heldRow);
+        } catch {
+          hasUserHeld = false;
+        }
+
+        const relJournal = await hasGameJournalEntry([rel.id]);
+        let gameJournal = checkedGameJournal.get(rel.game_id);
+        if (gameJournal === undefined) {
+          const itemIds = [String(rel.game_id)];
+          if (rel.game_slug) itemIds.push(rel.game_slug);
+          gameJournal = await hasGameJournalEntry(itemIds);
+          checkedGameJournal.set(rel.game_id, gameJournal);
+        }
+
+        if (hasUserHeld || relJournal || gameJournal) {
+          unlinkRelStmts.push(
+            env.DB.prepare(
+              `UPDATE game_releases
+               SET canonical_release_id = NULL, verified_source = NULL
+               WHERE id = ?`,
+            ).bind(rel.id),
+          );
+        } else {
+          affectedGameIds.add(rel.game_id);
+          cancelledReleasesRemoved++;
+          deleteRelStmts.push(
+            env.DB.prepare(`DELETE FROM game_releases WHERE id = ?`).bind(
+              rel.id,
+            ),
+          );
+        }
       }
-      deleteRelStmts.push(
-        env.DB.prepare(
-          `DELETE FROM game_releases WHERE canonical_release_id = ?`,
-        ).bind(canonId),
-      );
+
       deleteCanonStmts.push(
         env.DB.prepare(`DELETE FROM canonical_releases WHERE id = ?`).bind(
           canonId,
         ),
       );
     }
+
+    for (let i = 0; i < unlinkRelStmts.length; i += 100) {
+      await env.DB.batch(unlinkRelStmts.slice(i, i + 100));
+    }
     for (let i = 0; i < deleteRelStmts.length; i += 100) {
       await env.DB.batch(deleteRelStmts.slice(i, i + 100));
     }
+
+    const deleteCompatStmts: D1PreparedStatement[] = [];
     const deleteGameStmts: D1PreparedStatement[] = [];
     for (const gid of affectedGameIds) {
       const remaining = await env.DB.prepare(
@@ -913,10 +995,48 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
       )
         .bind(gid)
         .first<{ ok: number }>();
-      if (!remaining) {
-        deleteGameStmts.push(
-          env.DB.prepare(`DELETE FROM games WHERE stable_id = ?`).bind(gid),
-        );
+      if (remaining) continue;
+
+      let hasUserGame: boolean;
+      try {
+        const ugRow = await env.DB.prepare(
+          `SELECT 1 AS ok FROM user_games
+           WHERE game_id = ? AND (play_status > 0 OR queued = 1)
+           LIMIT 1`,
+        )
+          .bind(gid)
+          .first<{ ok: number }>();
+        hasUserGame = Boolean(ugRow);
+      } catch {
+        hasUserGame = false;
+      }
+      if (hasUserGame) continue;
+
+      let gameJournal = checkedGameJournal.get(gid);
+      if (gameJournal === undefined) {
+        const slug = gameSlugById.get(gid);
+        const itemIds = [String(gid), ...(slug ? [slug] : [])];
+        gameJournal = await hasGameJournalEntry(itemIds);
+      }
+      if (gameJournal) continue;
+
+      deleteCompatStmts.push(
+        env.DB.prepare(
+          `DELETE FROM toy_game_compatibility WHERE game_stable_id = ?`,
+        ).bind(gid),
+      );
+      deleteGameStmts.push(
+        env.DB.prepare(`DELETE FROM games WHERE stable_id = ?`).bind(gid),
+      );
+    }
+
+    if (deleteCompatStmts.length > 0) {
+      try {
+        for (let i = 0; i < deleteCompatStmts.length; i += 100) {
+          await env.DB.batch(deleteCompatStmts.slice(i, i + 100));
+        }
+      } catch {
+        // Minimal test schemas may omit toy_game_compatibility
       }
     }
     for (let i = 0; i < deleteGameStmts.length; i += 100) {

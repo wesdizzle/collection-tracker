@@ -26,6 +26,7 @@ import { computeGameCanonicalSeriesWithSource } from '../shared/canonical_series
 import { RetailDealItem } from '../shared/retail';
 import {
   TrackingRuleGameInput,
+  isTrackingReleaseSourceVerified,
   normalizeAutoSeekReleaseScope,
   selectTrackingRuleTargetsForGame,
 } from '../shared/tracking_rules';
@@ -285,8 +286,9 @@ export async function applyReactiveSeriesAutoTracking(
 
     // Find all sibling games in this canonical_series and their releases
     const { results: seriesReleases } = await env.DB.prepare(
-      `SELECT g.stable_id, g.id as game_slug, g.platform_id, g.title, g.collections, g.franchises,
+      `SELECT g.stable_id, g.id as game_slug, g.platform_id, g.igdb_id, g.title, g.collections, g.franchises,
               r.id as release_id, COALESCE(r.region, g.region) as region, r.variants, r.rom_name,
+              r.canonical_release_id, r.verified_source,
               COALESCE(ugr.ownership_status, 0) as ownership_status
        FROM games g
        JOIN game_releases r ON r.game_id = g.stable_id
@@ -299,6 +301,7 @@ export async function applyReactiveSeriesAutoTracking(
         stable_id: number;
         game_slug: string | null;
         platform_id: number | null;
+        igdb_id: number | null;
         title: string | null;
         collections: string | null;
         franchises: string | null;
@@ -306,13 +309,49 @@ export async function applyReactiveSeriesAutoTracking(
         region: string | null;
         variants: string | null;
         rom_name: string | null;
+        canonical_release_id: number | null;
+        verified_source: string | null;
         ownership_status: number;
       }>();
+
+    // Load all games this user already tracks to deduplicate across hardware-revision sibling platforms (e.g. 23<->25, 14<->18)
+    const userTrackedGames: Array<{
+      stable_id: number;
+      platform_id: number | null;
+      title: string | null;
+      igdb_id: number | null;
+    }> = [];
+    try {
+      const trackedRows = await env.DB.prepare(
+        `SELECT DISTINCT g.stable_id, g.platform_id, g.title, g.igdb_id
+         FROM user_game_releases ugr
+         JOIN game_releases gr ON gr.id = ugr.release_id
+         JOIN games g ON g.stable_id = gr.game_id
+         WHERE ugr.user_id = ? AND ugr.ownership_status > 0`,
+      )
+        .bind(userId)
+        .all<{
+          stable_id: number;
+          platform_id: number | null;
+          title: string | null;
+          igdb_id: number | null;
+        }>();
+      for (const row of trackedRows.results || []) {
+        userTrackedGames.push(row);
+      }
+    } catch {
+      // Minimal test mocks without full games/game_releases columns
+    }
 
     const untrackableGames = new Set<number>();
     const gameMetaById = new Map<
       number,
-      { gameSlug: string; platformId: number | null; title: string }
+      {
+        gameSlug: string;
+        platformId: number | null;
+        igdbId: number | null;
+        title: string;
+      }
     >();
     const byGame = new Map<
       number,
@@ -321,6 +360,8 @@ export async function applyReactiveSeriesAutoTracking(
         region: string | null;
         variants: string | null;
         rom_name: string | null;
+        canonical_release_id: number | null;
+        verified_source: string | null;
         ownership_status: number;
       }>
     >();
@@ -332,6 +373,7 @@ export async function applyReactiveSeriesAutoTracking(
         gameMetaById.set(row.stable_id, {
           gameSlug: row.game_slug || row.release_id,
           platformId: row.platform_id ?? null,
+          igdbId: row.igdb_id ?? null,
           title: row.title || canonicalSeries,
         });
         if (
@@ -355,8 +397,38 @@ export async function applyReactiveSeriesAutoTracking(
       if (untrackableGames.has(stableId)) continue;
 
       const meta = gameMetaById.get(stableId);
+      const siblingPid =
+        meta?.platformId != null
+          ? getHardwareRevisionSiblingPlatformId(meta.platformId)
+          : null;
+      const normTitle = normalizeTitleForMatching(meta?.title || '');
+      const alreadyOwnedOrTrackedEquivalent = userTrackedGames.some((owned) => {
+        if (owned.stable_id === stableId) return false;
+        const sameOrSiblingPlatform =
+          owned.platform_id === (meta?.platformId ?? null) ||
+          (siblingPid !== null && owned.platform_id === siblingPid);
+        if (!sameOrSiblingPlatform) return false;
+        if (meta?.igdbId && meta.igdbId > 0 && owned.igdb_id === meta.igdbId) {
+          return true;
+        }
+        return Boolean(
+          normTitle &&
+          normalizeTitleForMatching(owned.title || '') === normTitle,
+        );
+      });
+      if (alreadyOwnedOrTrackedEquivalent) continue;
+
       const matchingRels = rels.filter(
         (r) =>
+          isTrackingReleaseSourceVerified({
+            id: r.release_id,
+            region: r.region,
+            canonicalReleaseId: r.canonical_release_id,
+            romName: r.rom_name,
+            isSourceVerified: Boolean(
+              r.verified_source && r.verified_source.trim().length > 0,
+            ),
+          }) &&
           !isPackInCompanionDemoRom(meta?.platformId ?? null, r.rom_name) &&
           (regionScope === 'any' || isRegionMatchingHome(r.region, homeRegion)),
       );

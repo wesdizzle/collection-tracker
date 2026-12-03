@@ -39,6 +39,7 @@ import worker, {
   getBackupChunkR2Key,
   getBroadCatalogSeedStatus,
   getCanonicalTailerConfig,
+  invalidateEdgeApiCache,
   isAuthorizedAdmin,
   logCronExecution,
   markCanonicalReleasesDirty,
@@ -5012,10 +5013,10 @@ describe('Worker API Logic', () => {
           VALUES
             (701, 'pikmin-1', 'Pikmin', 20, 'Pikmin', 'Pikmin', 'USA'),
             (702, 'pikmin-2', 'Pikmin 2', 20, 'Pikmin', 'Pikmin', 'USA');
-          INSERT INTO game_releases (id, game_id, region)
+          INSERT INTO game_releases (id, game_id, region, verified_source)
           VALUES
-            ('pikmin-1-usa', 701, 'USA'),
-            ('pikmin-2-usa', 702, 'USA');
+            ('pikmin-1-usa', 701, 'USA', 'dat'),
+            ('pikmin-2-usa', 702, 'USA', 'dat');
         `);
 
         const token = await signSession(
@@ -8539,23 +8540,23 @@ describe('Worker API Logic', () => {
       expect(resolvedLegacy.id).toBe(1);
       expect(resolvedLegacy.username).toBe('alice');
 
-      const resolvedClaimsOnly = await syncOrResolveOidcUser(
-        { ...degradedEnv, BACKUP_BUCKET: undefined },
-        {
-          iss: 'https://id.example.com',
-          sub: '77',
-          aud: 'collection-tracker',
-          exp: Math.floor(Date.now() / 1000) + 600,
-          iat: Math.floor(Date.now() / 1000),
-          email: 'claims@example.com',
-          email_verified: true,
-          preferred_username: 'claims_user',
-          name: 'Claims User',
-        },
-        'https://collection-tracker.example.com/api/auth/callback',
-      );
-      expect(resolvedClaimsOnly.id).toBe(77);
-      expect(resolvedClaimsOnly.username).toBe('claims_user');
+      await expect(
+        syncOrResolveOidcUser(
+          { ...degradedEnv, BACKUP_BUCKET: undefined },
+          {
+            iss: 'https://id.example.com',
+            sub: '77',
+            aud: 'collection-tracker',
+            exp: Math.floor(Date.now() / 1000) + 600,
+            iat: Math.floor(Date.now() / 1000),
+            email: 'claims@example.com',
+            email_verified: true,
+            preferred_username: 'claims_user',
+            name: 'Claims User',
+          },
+          'https://collection-tracker.example.com/api/auth/callback',
+        ),
+      ).rejects.toThrow('OIDC storage backend unavailable');
 
       // 4. GET /api/auth/callback succeeds under D1 quota errors, evicts auth-me edge cache, and silent token failure redirects to ?sso=checked
       const cacheStore = new Map<string, Response>();
@@ -16953,6 +16954,203 @@ describe('Worker API Logic', () => {
       } finally {
         fetchSpy.mockRestore();
       }
+    });
+
+    it('applyReactiveSeriesAutoTracking skips unverified placeholder releases and hardware-revision siblings (23<->25)', async () => {
+      db.exec(`
+        INSERT INTO users (id, username, is_public, home_region, auto_track_series_on_add, auto_seek_release_scope, auto_seek_region_scope)
+        VALUES (9, 'series_guard', 0, 'USA', 1, 'one_per_game', 'home');
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id, canonical_series, collections, region)
+        VALUES
+          (751, 'metroid-samus-returns-3ds', 'Metroid: Samus Returns', 23, 55501, 'Metroid', 'Metroid', 'USA'),
+          (752, 'metroid-samus-returns-n3ds', 'Metroid: Samus Returns', 25, 55501, 'Metroid', 'Metroid', 'USA'),
+          (753, 'metroid-prime-4', 'Metroid Prime 4: Beyond', 26, 55502, 'Metroid', 'Metroid', 'USA'),
+          (754, 'metroid-dread', 'Metroid Dread', 26, 55503, 'Metroid', 'Metroid', 'USA');
+        INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source)
+        VALUES
+          ('751-usa', 751, 'USA', NULL, 'dat'),
+          ('752-usa', 752, 'USA', NULL, 'dat'),
+          ('753-usa', 753, 'USA', NULL, NULL),
+          ('754-usa', 754, 'USA', NULL, 'nscollectors');
+        INSERT INTO user_game_releases (user_id, release_id, ownership_status)
+        VALUES (9, '751-usa', 1);
+      `);
+
+      const res = await applyReactiveSeriesAutoTracking(
+        mockEnv,
+        9,
+        751,
+        'Metroid',
+      );
+      expect(res.trackedSeries).toBe('Metroid');
+
+      const trackedRows = db
+        .prepare(
+          `SELECT release_id, ownership_status FROM user_game_releases WHERE user_id = 9 ORDER BY release_id`,
+        )
+        .all() as Array<{ release_id: string; ownership_status: number }>;
+      // 752-usa skipped (hardware-revision sibling 23<->25); 753-usa skipped (unverified); 754-usa added as Seeking
+      expect(trackedRows).toEqual([
+        { release_id: '751-usa', ownership_status: 1 },
+        { release_id: '754-usa', ownership_status: 2 },
+      ]);
+    });
+
+    it('protects Ordered/journaled releases on cancelled upcoming pruning and clears toy_game_compatibility before orphan game delete', async () => {
+      db.exec(`
+        INSERT INTO users (id, username, is_public, home_region) VALUES (2, 'collector2', 0, 'USA');
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source)
+        VALUES
+          (8101, 26, 'Cancelled Orphan With Toy', 'cancelledorphanwithtoy', 'USA', 'nscollectors_upcoming'),
+          (8102, 26, 'Cancelled Ordered Preorder', 'cancelledorderedpreorder', 'USA', 'nscollectors_upcoming');
+        INSERT INTO games (stable_id, id, title, platform_id, region)
+        VALUES
+          (8101, '8101', 'Cancelled Orphan With Toy', 26, 'USA'),
+          (8102, '8102', 'Cancelled Ordered Preorder', 26, 'USA');
+        INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source)
+        VALUES
+          ('8101-1', 8101, 'USA', 8101, 'nscollectors_upcoming'),
+          ('8102-1', 8102, 'USA', 8102, 'nscollectors_upcoming');
+        INSERT INTO toys (stable_id, id, name, line) VALUES (8101, 'toy-8101', 'Test Amiibo', 'amiibo');
+        INSERT INTO toy_game_compatibility (toy_stable_id, game_stable_id, can_read, can_write)
+        VALUES (8101, 8101, 1, 0);
+        INSERT INTO user_game_releases (user_id, release_id, ownership_status)
+        VALUES (2, '8102-1', 3);
+        INSERT INTO sync_state (key, value)
+        VALUES ('nscollectors_upcoming_missing_v1', '{"8101":1,"8102":1}');
+      `);
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) => {
+          const urlStr = String(input);
+          if (urlStr.includes('gid=238551450')) {
+            // Empty valid sheet header triggers 2nd consecutive miss safely only when active count allows; provide 3 active upcoming items elsewhere?
+            // Wait: 0 parsed of 2 -> < 50% sanity gate would skip; include 2 unrelated upcoming titles to exceed 50%!
+            return new Response(
+              'Title,Region,Release Date,Publisher\nUnrelated One,NA,2027-01-01,PubA\nUnrelated Two,NA,2027-02-01,PubB\n',
+              { status: 200, headers: { 'Content-Type': 'text/csv' } },
+            );
+          }
+          return new Response('Title,Region\n', { status: 200 });
+        });
+
+      try {
+        const res = await syncWorkerNsCollectors(mockEnv);
+        expect(res.cancelledCanonical).toBe(2);
+
+        // Unowned 8101 with toy_game_compatibility pruned cleanly without FK constraint failure
+        expect(
+          db.prepare('SELECT 1 FROM games WHERE stable_id = 8101').get(),
+        ).toBeUndefined();
+        expect(
+          db
+            .prepare(
+              'SELECT 1 FROM toy_game_compatibility WHERE game_stable_id = 8101',
+            )
+            .get(),
+        ).toBeUndefined();
+
+        // Ordered release 8102-1 preserved and unlinked rather than cascade-deleted!
+        const preservedRel = db
+          .prepare(
+            'SELECT id, canonical_release_id, verified_source FROM game_releases WHERE id = ?',
+          )
+          .get('8102-1') as {
+          id: string;
+          canonical_release_id: number | null;
+          verified_source: string | null;
+        };
+        expect(preservedRel).toEqual({
+          id: '8102-1',
+          canonical_release_id: null,
+          verified_source: null,
+        });
+        const preservedUgr = db
+          .prepare(
+            'SELECT ownership_status FROM user_game_releases WHERE user_id = 2 AND release_id = ?',
+          )
+          .get('8102-1') as { ownership_status: number };
+        expect(preservedUgr.ownership_status).toBe(3);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('isolates personal invalidateEdgeApiCache evictions and preserves boutique_feed_hash on collection toggles', async () => {
+      const deletedKeys: string[] = [];
+      const prevCaches = (globalThis as Record<string, unknown>)['caches'];
+      (globalThis as Record<string, unknown>)['caches'] = {
+        default: {
+          match: async () => undefined,
+          put: async () => {},
+          delete: async (req: Request | string) => {
+            deletedKeys.push(typeof req === 'string' ? req : req.url);
+            return true;
+          },
+        },
+      };
+
+      try {
+        await invalidateEdgeApiCache(
+          'https://tracker.example.com/api/collection/toggle',
+          {
+            userId: 2,
+            username: 'bob',
+          },
+        );
+        expect(deletedKeys).toContain(
+          'https://edge-cache.internal/auth-me/user:2',
+        );
+        expect(deletedKeys).toContain(
+          'https://tracker.example.com/api/games?__uid=2',
+        );
+        expect(deletedKeys).toContain('https://tracker.example.com/api/u/bob');
+        expect(deletedKeys).not.toContain(
+          'https://tracker.example.com/api/games',
+        );
+        expect(deletedKeys).not.toContain(
+          'https://edge-cache.internal/auth-me/user:1',
+        );
+        expect(deletedKeys).not.toContain(
+          'https://tracker.example.com/api/games?__uid=1',
+        );
+      } finally {
+        (globalThis as Record<string, unknown>)['caches'] = prevCaches;
+      }
+
+      db.exec(`
+        INSERT INTO sync_state (key, value) VALUES ('boutique_feed_hash', 'keep-hash-123');
+        INSERT INTO games (stable_id, id, title, platform_id) VALUES (9101, '9101', 'Toggle Hash Test', 26);
+        INSERT INTO game_releases (id, game_id, region) VALUES ('9101-1', 9101, 'USA');
+      `);
+      const token = await signSession(
+        { id: 1, username: 'alice', role: 'admin', homeRegion: 'USA' },
+        mockEnv.SESSION_SECRET!,
+      );
+      const toggleRes = await worker.fetch(
+        new Request('http://localhost/api/collection/toggle', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: `${SESSION_COOKIE}=${token}`,
+          },
+          body: JSON.stringify({
+            id: '9101-1',
+            type: 'game',
+            status: 1,
+            field: 'ownership_status',
+          }),
+        }),
+        mockEnv,
+      );
+      expect(toggleRes.status).toBe(200);
+      const hashRow = db
+        .prepare(
+          "SELECT value FROM sync_state WHERE key = 'boutique_feed_hash'",
+        )
+        .get() as { value: string } | undefined;
+      expect(hashRow?.value).toBe('keep-hash-123');
     });
   });
 });

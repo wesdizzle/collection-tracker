@@ -193,4 +193,65 @@ describe('AuthSessionService', () => {
     expect(service.trackIndividualMedia()).toBe(true);
     expect(service.canTrackIndividualMedia()).toBe(false);
   });
+
+  it('prevents silent auto sign-in bounce and clears local session when upstream OIDC reports loggedOut: true', async () => {
+    const redirectTo = vi.fn();
+    service.registerHooks({ redirectTo });
+    service._currentUser.set({
+      id: 1,
+      username: 'alice',
+      role: 'admin',
+      isPublic: false,
+      homeRegion: 'USA',
+      displayName: null,
+      bio: null,
+    });
+
+    const fetchSpy = vi
+      .fn()
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const urlStr = typeof input === 'string' ? input : input.toString();
+        if (urlStr.startsWith('https://auth.example.com/api/auth/status')) {
+          return new Response(
+            JSON.stringify({
+              authenticated: false,
+              authorized: false,
+              cookiePresent: false,
+              loggedOut: true,
+              user: null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (urlStr === '/api/auth/logout?silent=1') {
+          return new Response(JSON.stringify({ ok: true, success: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response('Not Found', { status: 404 });
+      });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    try {
+      const autoSignedIn = await service.trySilentAutoSignIn(
+        'https://auth.example.com',
+        'collection-tracker',
+      );
+      expect(autoSignedIn).toBe(false);
+      expect(redirectTo).not.toHaveBeenCalled();
+
+      const stillValid = await service.verifyUpstreamOidcSession(
+        'https://auth.example.com',
+      );
+      expect(stillValid).toBe(false);
+      expect(service.currentUser()).toBeNull();
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/auth/logout?silent=1',
+        expect.objectContaining({ method: 'POST' }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

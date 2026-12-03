@@ -2,7 +2,6 @@
  * OIDC user provisioning and edge session resolution.
  */
 
-import { DEFAULT_USER_HOME_REGION } from '../shared/queries';
 import {
   SessionUser,
   OidcIdTokenClaims,
@@ -240,31 +239,9 @@ export async function syncOrResolveOidcUser(
         return snapshotRowToDbUserRow(legacyAdminRow);
       }
     }
-    // Safe regex boundary: checks whether OIDC `sub` claim is a legacy numeric database user ID.
-    if (!/^\d+$/.test(sub)) {
-      throw new OidcStorageUnavailableError(
-        'OIDC storage backend unavailable for non-numeric subject',
-      );
-    }
-    const parsedId = Number(sub);
-    if (!Number.isSafeInteger(parsedId) || parsedId <= 0) {
-      throw new OidcStorageUnavailableError(
-        'OIDC storage backend unavailable for invalid numeric subject',
-      );
-    }
-    return {
-      id: parsedId,
-      username: rawUsername,
-      oidc_sub: sub,
-      is_public: 0,
-      home_region: DEFAULT_USER_HOME_REGION,
-      display_name: claimDisplayName,
-      bio: null,
-      auto_track_series_on_add: 1,
-      auto_seek_release_scope: 'one_per_game',
-      auto_seek_region_scope: 'home',
-      track_individual_media: 0,
-    };
+    throw new OidcStorageUnavailableError(
+      'OIDC storage backend unavailable for unprovisioned user',
+    );
   }
 }
 

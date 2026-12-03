@@ -2996,9 +2996,7 @@ Disallow: /
         userId: currentUserId,
         username: sessionUser?.username,
       });
-      await markDbDirty(env, type === 'game' ? 'games' : 'toys', id, {
-        clearBoutiqueHash: type === 'game' && field === 'ownership_status',
-      });
+      await markDbDirty(env, type === 'game' ? 'games' : 'toys', id);
       return Response.json({ success: true });
     }
 
@@ -3486,10 +3484,7 @@ Disallow: /
           userId: currentUserId,
           username: sessionUser?.username,
         });
-        await markDbDirty(env, 'games', 'verify-ownership-apply', {
-          clearBoutiqueHash:
-            verifiedTransfers.length > 0 || declarationMap.size > 0,
-        });
+        await markDbDirty(env, 'games', 'verify-ownership-apply');
       }
 
       return Response.json({

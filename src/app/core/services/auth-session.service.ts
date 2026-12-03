@@ -296,7 +296,11 @@ export class AuthSessionService {
       return true;
     }
 
-    if (status.reachable && status.cookiePresent === false) {
+    if (
+      status.reachable &&
+      status.cookiePresent === false &&
+      !status.loggedOut
+    ) {
       markSilentSsoAttempt(oidcClientId);
       this._isAutoSigningIn.set(true);
       const currentReturn = getCurrentReturnToPath('/collection/games');
@@ -322,7 +326,11 @@ export class AuthSessionService {
     if (!status.reachable || status.degraded || this.isAnyDegraded()) {
       return true;
     }
-    if (!status.authenticated && status.cookiePresent === false) {
+    if (
+      !status.authenticated &&
+      status.cookiePresent === false &&
+      !status.loggedOut
+    ) {
       return true;
     }
     if (!status.authenticated || !status.authorized) {

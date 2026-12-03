@@ -139,22 +139,27 @@ export async function invalidateEdgeApiCache(
     const rawOrigin = originUrl || workerCacheState.lastKnownOrigin;
     if (!rawOrigin) return;
     const origin = new URL(rawOrigin).origin;
-    const paths = ['/api/games', '/api/toys', '/api/platforms'];
-    for (const p of paths) {
-      await edgeCache.delete(new Request(`${origin}${p}`));
-      try {
-        await edgeCache.delete(new Request(`${origin}${p}`), {
-          ignoreSearch: true,
-        });
-      } catch {
-        // ignoreSearch may not be supported in all environments
+    const isPersonalOnly =
+      Boolean(options?.userId) && !options?.invalidateCatalog;
+
+    if (!isPersonalOnly) {
+      const paths = ['/api/games', '/api/toys', '/api/platforms'];
+      for (const p of paths) {
+        await edgeCache.delete(new Request(`${origin}${p}`));
+        try {
+          await edgeCache.delete(new Request(`${origin}${p}`), {
+            ignoreSearch: true,
+          });
+        } catch {
+          // ignoreSearch may not be supported in all environments
+        }
       }
     }
 
     // Deterministically purge user-scoped edge cache keys across isolates
-    const userIds = Array.from(
-      new Set([1, ...(options?.userId ? [options.userId] : [])]),
-    );
+    const userIds = isPersonalOnly
+      ? [options!.userId!]
+      : Array.from(new Set([1, ...(options?.userId ? [options.userId] : [])]));
     for (const uid of userIds) {
       await edgeCache
         .delete(new Request(`https://edge-cache.internal/auth-me/user:${uid}`))
@@ -212,10 +217,36 @@ export async function invalidateEdgeApiCache(
       }
     }
 
-    for (const urlStr of trackedEdgeCacheUrls) {
-      await edgeCache.delete(new Request(urlStr)).catch(() => {});
+    if (isPersonalOnly) {
+      const targetUid = String(options!.userId!);
+      const encodedUsernames = usernames.map((u) =>
+        encodeURIComponent(u.trim()).toLowerCase(),
+      );
+      for (const urlStr of Array.from(trackedEdgeCacheUrls)) {
+        try {
+          const parsed = new URL(urlStr);
+          const urlUid = parsed.searchParams.get('__uid');
+          const matchesTargetUid = urlUid === targetUid;
+          const lowerPath = parsed.pathname.toLowerCase();
+          const matchesTargetProfile = encodedUsernames.some(
+            (eu) =>
+              lowerPath === `/api/u/${eu}` ||
+              lowerPath.startsWith(`/api/u/${eu}/`),
+          );
+          if (matchesTargetUid || matchesTargetProfile) {
+            await edgeCache.delete(new Request(urlStr)).catch(() => {});
+            trackedEdgeCacheUrls.delete(urlStr);
+          }
+        } catch {
+          // Ignore malformed tracked URL
+        }
+      }
+    } else {
+      for (const urlStr of trackedEdgeCacheUrls) {
+        await edgeCache.delete(new Request(urlStr)).catch(() => {});
+      }
+      trackedEdgeCacheUrls.clear();
     }
-    trackedEdgeCacheUrls.clear();
 
     if (options?.invalidateCatalog) {
       workerCacheState.cachedCatalogDeltaGames = null;
