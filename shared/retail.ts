@@ -27,10 +27,7 @@ export {
 };
 
 export type RetailStoreName =
-  | 'VGP'
-  | 'PNP Games'
-  | 'Game Over Videogames'
-  | 'J&L Game';
+  'VGP' | 'PNP Games' | 'Game Over Videogames' | 'J&L Game';
 
 export interface RetailDealItem {
   store: RetailStoreName;

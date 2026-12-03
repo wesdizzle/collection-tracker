@@ -14,9 +14,11 @@ import {
 import {
   type DbUserRow,
   type Env,
+  getEdgeCache,
   getSessionSecret,
   invalidateEdgeApiCache,
   isSafeLoopbackDevBypass,
+  putEdgeCacheEntry,
 } from './runtime_env';
 import {
   loadMetaSnapshotForFallback,
@@ -245,6 +247,130 @@ export async function syncOrResolveOidcUser(
   }
 }
 
+const SESSION_REVOKED_KEY_PREFIX = 'session_revoked_before_ms:';
+
+function getSessionRevocationCacheKey(userId: number): Request {
+  return new Request(
+    `https://edge-cache.internal/session-revocation/user:${userId}`,
+  );
+}
+
+function parseRevokedMsValue(val: unknown): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+export async function getUserSessionRevokedBeforeMs(
+  env: Env,
+  userId: number,
+): Promise<number> {
+  const edgeCache = await getEdgeCache();
+  const cacheKey = getSessionRevocationCacheKey(userId);
+  if (edgeCache) {
+    const cached = await edgeCache.match(cacheKey).catch(() => null);
+    if (cached) {
+      try {
+        const parsed = (await cached.clone().json()) as {
+          revokedBeforeMs?: unknown;
+        };
+        if (
+          typeof parsed.revokedBeforeMs === 'number' &&
+          Number.isFinite(parsed.revokedBeforeMs)
+        ) {
+          return parsed.revokedBeforeMs;
+        }
+      } catch {
+        // Ignore malformed cache entry
+      }
+    }
+  }
+
+  const syncKey = `${SESSION_REVOKED_KEY_PREFIX}${userId}`;
+  let revokedBeforeMs = 0;
+  let d1Ok = true;
+  if (env.DB && typeof env.DB.prepare === 'function') {
+    try {
+      const row = (await env.DB.prepare(
+        'SELECT value FROM sync_state WHERE key = ?',
+      )
+        .bind(syncKey)
+        .first()) as { value?: string } | null;
+      if (row) {
+        revokedBeforeMs = parseRevokedMsValue(row.value);
+      }
+    } catch {
+      d1Ok = false;
+      const snapshot = await loadMetaSnapshotForFallback(env.BACKUP_BUCKET);
+      const r2SyncState = snapshot?.tables?.['sync_state'] || [];
+      const match = r2SyncState.find((r) => String(r['key'] || '') === syncKey);
+      if (match) {
+        revokedBeforeMs = parseRevokedMsValue(match['value']);
+      }
+    }
+  }
+
+  if (d1Ok && edgeCache) {
+    await putEdgeCacheEntry(
+      edgeCache,
+      cacheKey,
+      new Response(JSON.stringify({ revokedBeforeMs }), {
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'public, max-age=60',
+        },
+      }),
+      false,
+    );
+  }
+
+  return revokedBeforeMs;
+}
+
+export async function recordUserSessionRevocation(
+  env: Env,
+  userId: number,
+  username: string,
+  nowMs: number = Date.now(),
+  requestUrl?: string,
+): Promise<void> {
+  const syncKey = `${SESSION_REVOKED_KEY_PREFIX}${userId}`;
+  await env.DB.prepare(
+    `INSERT INTO sync_state (key, value, updated_at)
+     VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET
+       value = excluded.value,
+       updated_at = datetime('now')`,
+  )
+    .bind(syncKey, String(nowMs))
+    .run();
+  await markDbDirty(env);
+
+  const edgeCache = await getEdgeCache();
+  if (edgeCache) {
+    await putEdgeCacheEntry(
+      edgeCache,
+      getSessionRevocationCacheKey(userId),
+      new Response(JSON.stringify({ revokedBeforeMs: nowMs }), {
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'public, max-age=60',
+        },
+      }),
+      false,
+    );
+  }
+
+  await invalidateEdgeApiCache(requestUrl, {
+    userId,
+    username,
+  });
+}
+
 /**
  * Resolves the authenticated SessionUser from the signed session cookie (`__Host-app_user_session`
  * or `app_user_session`), constant-time admin key header, or safe local loopback dev fallback.
@@ -263,6 +389,12 @@ export async function resolveSessionUser(
   if (token && secret) {
     const user = await verifySession(token, secret);
     if (user) {
+      const revokedBeforeMs = await getUserSessionRevokedBeforeMs(env, user.id);
+      const tokenIssuedMs =
+        user.iatMs ?? (user.iat !== undefined ? user.iat * 1000 : 0);
+      if (revokedBeforeMs > 0 && tokenIssuedMs <= revokedBeforeMs) {
+        return null;
+      }
       return user;
     }
   }

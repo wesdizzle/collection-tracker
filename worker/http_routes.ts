@@ -50,7 +50,7 @@ import {
 } from './web_push';
 import {
   OIDC_STATE_TTL_SECONDS,
-  DEFAULT_SESSION_DAYS,
+  DOWNSTREAM_SESSION_DAYS,
   SessionUser,
   signSession,
   generateRandomBase64Url,
@@ -58,6 +58,7 @@ import {
   signOidcStateCookie,
   verifyOidcStateCookie,
   verifyOidcIdToken,
+  verifyOidcLogoutToken,
   parseCookies,
   isLoopbackRequest,
   isSecureOrigin,
@@ -146,7 +147,9 @@ import {
   resolveUserProfileWithFallback,
 } from './catalog_snapshots';
 import {
+  getUserSessionRevokedBeforeMs,
   OidcStorageUnavailableError,
+  recordUserSessionRevocation,
   resolveSessionUser,
   syncOrResolveOidcUser,
 } from './oidc_users';
@@ -251,6 +254,9 @@ Disallow: /
 
   try {
     // Enforce Fetch Metadata + Origin CSRF protection on all state-mutating requests
+    // (exempting server-to-server OIDC Back-Channel Logout authenticated by signed JWT)
+    const isBackchannelLogout =
+      path === '/api/auth/backchannel-logout' && request.method === 'POST';
     const isLogoutEndpoint =
       path === '/api/auth/logout' ||
       path === '/api/admin/logout' ||
@@ -269,6 +275,7 @@ Disallow: /
     }
 
     if (
+      !isBackchannelLogout &&
       isCrossOriginMutatingRequest(request, url, {
         allowedOrigins: allowedMutationOrigins,
       })
@@ -723,17 +730,34 @@ Disallow: /
         if (normalizedRegion !== undefined) {
           const secret = getSessionSecret(env, url);
           if (secret) {
+            const parsedDays = env.ADMIN_SESSION_DAYS
+              ? parseInt(env.ADMIN_SESSION_DAYS, 10)
+              : NaN;
+            const validDays =
+              !isNaN(parsedDays) && parsedDays > 0
+                ? parsedDays
+                : DOWNSTREAM_SESSION_DAYS;
+            const revokedBeforeMs = await getUserSessionRevokedBeforeMs(
+              env,
+              profile.id,
+            );
+            const signNowMs = Math.max(Date.now(), revokedBeforeMs + 1);
             const updatedUser: SessionUser = {
               id: profile.id,
               username: profile.username,
               role: sessionUser.role,
               homeRegion: profile.home_region || 'USA',
             };
-            const token = await signSession(updatedUser, secret);
+            const token = await signSession(
+              updatedUser,
+              secret,
+              validDays,
+              signNowMs,
+            );
             const isSecure = isSecureOrigin(url);
             res.headers.set(
               'Set-Cookie',
-              serializeSessionCookie(token, isSecure, 30 * 86400),
+              serializeSessionCookie(token, isSecure, validDays * 86400),
             );
           }
         }
@@ -2338,12 +2362,17 @@ Disallow: /
 
       const sessionDays = env.ADMIN_SESSION_DAYS
         ? parseInt(env.ADMIN_SESSION_DAYS, 10)
-        : DEFAULT_SESSION_DAYS;
+        : DOWNSTREAM_SESSION_DAYS;
       const validDays =
         isNaN(sessionDays) || sessionDays <= 0
-          ? DEFAULT_SESSION_DAYS
+          ? DOWNSTREAM_SESSION_DAYS
           : sessionDays;
       const maxAge = validDays * 24 * 60 * 60;
+      const revokedBeforeMs = await getUserSessionRevokedBeforeMs(
+        env,
+        userRow.id,
+      );
+      const signNowMs = Math.max(Date.now(), revokedBeforeMs + 1);
 
       const sessionPayloadUser: SessionUser = {
         id: userRow.id,
@@ -2355,6 +2384,7 @@ Disallow: /
         sessionPayloadUser,
         sessionSecret,
         validDays,
+        signNowMs,
       );
 
       const targetUrl = new URL(returnTo, request.url).toString();
@@ -2514,12 +2544,17 @@ Disallow: /
         claims.role === 'admin' ? 'admin' : 'user';
       const sessionDays = env.ADMIN_SESSION_DAYS
         ? parseInt(env.ADMIN_SESSION_DAYS, 10)
-        : DEFAULT_SESSION_DAYS;
+        : DOWNSTREAM_SESSION_DAYS;
       const validDays =
         isNaN(sessionDays) || sessionDays <= 0
-          ? DEFAULT_SESSION_DAYS
+          ? DOWNSTREAM_SESSION_DAYS
           : sessionDays;
       const maxAge = validDays * 24 * 60 * 60;
+      const revokedBeforeMs = await getUserSessionRevokedBeforeMs(
+        env,
+        userRow.id,
+      );
+      const signNowMs = Math.max(Date.now(), revokedBeforeMs + 1);
 
       const sessionPayloadUser: SessionUser = {
         id: userRow.id,
@@ -2531,6 +2566,7 @@ Disallow: /
         sessionPayloadUser,
         sessionSecret,
         validDays,
+        signNowMs,
       );
 
       const returnTo = sanitizeReturnToPath(
@@ -2579,6 +2615,93 @@ Disallow: /
       });
     }
 
+    // Endpoint: POST /api/auth/backchannel-logout (OIDC Back-Channel Logout 1.0 Receiver)
+    else if (path === '/api/auth/backchannel-logout') {
+      const noStoreHeaders = { 'Cache-Control': 'no-store' };
+      if (request.method !== 'POST') {
+        return Response.json(
+          { error: 'Method Not Allowed: POST required.' },
+          { status: 405, headers: { ...noStoreHeaders, Allow: 'POST' } },
+        );
+      }
+
+      const oidcIssuer = getOidcIssuer(env);
+      if (!oidcIssuer) {
+        return Response.json(
+          { error: 'OIDC issuer is not configured.' },
+          { status: 503, headers: noStoreHeaders },
+        );
+      }
+
+      let logoutToken: string;
+      const contentType = (
+        request.headers.get('Content-Type') || ''
+      ).toLowerCase();
+      if (contentType.includes('application/json')) {
+        const body = (await request.json().catch(() => ({}))) as {
+          logout_token?: string;
+        };
+        logoutToken =
+          typeof body.logout_token === 'string' ? body.logout_token.trim() : '';
+      } else {
+        const formText = await request.text().catch(() => '');
+        const params = new URLSearchParams(formText);
+        logoutToken = (params.get('logout_token') || '').trim();
+      }
+
+      if (!logoutToken) {
+        return Response.json(
+          {
+            error: 'invalid_request',
+            error_description: 'Missing logout_token',
+          },
+          { status: 400, headers: noStoreHeaders },
+        );
+      }
+
+      const logoutClaims = await verifyOidcLogoutToken(logoutToken, {
+        issuer: oidcIssuer,
+        clientId: getOidcClientId(env),
+      });
+      if (!logoutClaims) {
+        return Response.json(
+          {
+            error: 'invalid_request',
+            error_description: 'Invalid or expired logout_token',
+          },
+          { status: 400, headers: noStoreHeaders },
+        );
+      }
+
+      const sub = logoutClaims.sub.trim();
+      let targetUser = (await env.DB.prepare(
+        'SELECT id, username FROM users WHERE oidc_sub = ? AND oidc_sub IS NOT NULL',
+      )
+        .bind(sub)
+        .first()) as { id: number; username: string } | null;
+
+      if (!targetUser && sub === '1') {
+        targetUser = (await env.DB.prepare(
+          'SELECT id, username FROM users WHERE id = 1 AND oidc_sub IS NULL',
+        ).first()) as { id: number; username: string } | null;
+      }
+
+      if (targetUser) {
+        await recordUserSessionRevocation(
+          env,
+          targetUser.id,
+          targetUser.username,
+          Date.now(),
+          request.url,
+        );
+      }
+
+      return Response.json(
+        { ok: true },
+        { status: 200, headers: noStoreHeaders },
+      );
+    }
+
     // Endpoint: POST /api/auth/logout, /api/admin/logout, /admin/logout
     else if (
       path === '/api/auth/logout' ||
@@ -2590,6 +2713,23 @@ Disallow: /
           { error: 'Method Not Allowed: Use POST to log out.' },
           { status: 405, headers: { Allow: 'POST' } },
         );
+      }
+
+      const hasSessionCookie = Boolean(
+        readSessionCookie(parseCookies(request.headers.get('Cookie'))),
+      );
+      if (sessionUser && hasSessionCookie) {
+        try {
+          await recordUserSessionRevocation(
+            env,
+            sessionUser.id,
+            sessionUser.username,
+            Date.now(),
+            request.url,
+          );
+        } catch {
+          // Non-fatal if D1 is degraded; still clear browser session cookies
+        }
       }
 
       const oidcIssuer = getOidcIssuer(env);

@@ -4,6 +4,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import * as webPush from './web_push';
 import {
+  base64UrlEncode,
+  DOWNSTREAM_SESSION_TTL_SECONDS,
   signSession,
   verifySession,
   SESSION_COOKIE,
@@ -12,6 +14,7 @@ import {
   parseCookies,
   resetOidcJwksCache,
 } from './auth';
+import { OIDC_BACKCHANNEL_LOGOUT_EVENT } from '@wesdizzle/app-kit/worker';
 import worker, {
   Env,
   type WorkerCanonicalMergeRow,
@@ -904,7 +907,7 @@ describe('Worker API Logic', () => {
     const cookies = res.headers.getSetCookie();
     expect(
       cookies.some(
-        (c) => c.includes('app_user_session=') && c.includes('Max-Age=2592000'),
+        (c) => c.includes('app_user_session=') && c.includes('Max-Age=86400'),
       ),
     ).toBe(true);
 
@@ -6353,8 +6356,7 @@ describe('Worker API Logic', () => {
               "SELECT stable_id, metadata_json FROM games WHERE title = 'Super Mega Trilogy Pack' AND platform_id = 26",
             )
             .get() as
-            | { stable_id: number; metadata_json: string | null }
-            | undefined;
+            { stable_id: number; metadata_json: string | null } | undefined;
           expect(compGame).toBeDefined();
           expect(JSON.parse(compGame?.metadata_json || '{}')).toMatchObject({
             game_type: 3,
@@ -7369,8 +7371,7 @@ describe('Worker API Logic', () => {
               'SELECT canonical_release_id FROM game_releases WHERE game_id = ?',
             )
             .get(outlastTrinity!.stable_id) as
-            | { canonical_release_id: number }
-            | undefined;
+            { canonical_release_id: number } | undefined;
           expect(trinityRel?.canonical_release_id).toBe(10001);
 
           const blasphemousRels = db
@@ -17151,6 +17152,224 @@ describe('Worker API Logic', () => {
         )
         .get() as { value: string } | undefined;
       expect(hashRow?.value).toBe('keep-hash-123');
+    });
+
+    it('mints 24h downstream cookies and revokes active sessions immediately via OIDC Back-Channel Logout', async () => {
+      const ecPair = (await crypto.subtle.generateKey(
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        true,
+        ['sign', 'verify'],
+      )) as CryptoKeyPair;
+      const pubJwk = await crypto.subtle.exportKey('jwk', ecPair.publicKey);
+      const nowSec = Math.floor(Date.now() / 1000);
+      const encoder = new TextEncoder();
+
+      const oidcEnv: Env = {
+        ...mockEnv,
+        OIDC_ISSUER: 'https://auth.example.com',
+        OIDC_CLIENT_ID: 'collection-tracker',
+      };
+
+      const signJwt = async (
+        header: Record<string, unknown>,
+        claims: Record<string, unknown>,
+      ) => {
+        const h = base64UrlEncode(
+          encoder.encode(
+            JSON.stringify({ alg: 'ES256', kid: 'k-ct-bcl', ...header }),
+          ),
+        );
+        const p = base64UrlEncode(encoder.encode(JSON.stringify(claims)));
+        const sig = await crypto.subtle.sign(
+          { name: 'ECDSA', hash: 'SHA-256' },
+          ecPair.privateKey,
+          encoder.encode(`${h}.${p}`),
+        );
+        return `${h}.${p}.${base64UrlEncode(new Uint8Array(sig))}`;
+      };
+
+      let activeNonce = '';
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) => {
+          const urlStr = typeof input === 'string' ? input : input.toString();
+          if (urlStr === 'https://auth.example.com/token') {
+            const idToken = await signJwt(
+              { typ: 'JWT' },
+              {
+                iss: 'https://auth.example.com',
+                sub: 'sub-ct-bcl',
+                aud: 'collection-tracker',
+                exp: nowSec + 3600,
+                iat: nowSec,
+                nonce: activeNonce,
+                preferred_username: 'collector_bcl',
+                email: 'collector_bcl@example.com',
+                email_verified: true,
+              },
+            );
+            return Response.json({
+              access_token: 'at-ct-bcl',
+              token_type: 'Bearer',
+              expires_in: 3600,
+              id_token: idToken,
+            });
+          }
+          if (urlStr === 'https://auth.example.com/.well-known/jwks.json') {
+            return Response.json({
+              keys: [{ ...pubJwk, kid: 'k-ct-bcl', alg: 'ES256', use: 'sig' }],
+            });
+          }
+          return new Response('Not Found', { status: 404 });
+        });
+
+      const cacheStore = new Map<string, Response>();
+      const prevCaches = (globalThis as Record<string, unknown>)['caches'];
+      (globalThis as Record<string, unknown>)['caches'] = {
+        default: {
+          match: async (req: Request | string) => {
+            const k = typeof req === 'string' ? req : req.url;
+            const hit = cacheStore.get(k);
+            return hit ? hit.clone() : undefined;
+          },
+          put: async (req: Request | string, res: Response) => {
+            const k = typeof req === 'string' ? req : req.url;
+            cacheStore.set(k, res.clone());
+          },
+          delete: async (req: Request | string) => {
+            const k = typeof req === 'string' ? req : req.url;
+            return cacheStore.delete(k);
+          },
+        },
+      };
+
+      try {
+        const doOidcLogin = async () => {
+          const loginRes = await worker.fetch(
+            new Request('https://tracker.example.com/api/auth/login'),
+            oidcEnv,
+          );
+          const authUrl = new URL(loginRes.headers.get('Location')!);
+          const stateParam = authUrl.searchParams.get('state')!;
+          activeNonce = authUrl.searchParams.get('nonce')!;
+          const stateCookie = loginRes.headers
+            .getSetCookie()
+            .find((c) => c.startsWith(`${HOST_OIDC_STATE_COOKIE}=`))!;
+
+          const cbRes = await worker.fetch(
+            new Request(
+              `https://tracker.example.com/api/auth/callback?code=c-bcl&state=${encodeURIComponent(stateParam)}`,
+              { headers: { Cookie: stateCookie.split(';')[0] } },
+            ),
+            oidcEnv,
+          );
+          const sessionCookieHdr = cbRes.headers
+            .getSetCookie()
+            .find((c) => c.startsWith(`${HOST_SESSION_COOKIE}=`))!;
+          return { cbRes, sessionCookieHdr };
+        };
+
+        const login1 = await doOidcLogin();
+        expect(login1.cbRes.status).toBe(302);
+        expect(login1.sessionCookieHdr).toContain(
+          `Max-Age=${DOWNSTREAM_SESSION_TTL_SECONDS}`,
+        );
+        const cookieKv1 = login1.sessionCookieHdr.split(';')[0];
+
+        // 1. Session works prior to back-channel logout
+        const me1 = await worker.fetch(
+          new Request('https://tracker.example.com/api/auth/me', {
+            headers: { Cookie: cookieKv1 },
+          }),
+          oidcEnv,
+        );
+        expect(
+          ((await me1.json()) as { authenticated: boolean }).authenticated,
+        ).toBe(true);
+
+        // 2. Reject logout_token carrying forbidden nonce claim
+        const badLogoutToken = await signJwt(
+          { typ: 'logout+jwt' },
+          {
+            iss: 'https://auth.example.com',
+            sub: 'sub-ct-bcl',
+            aud: 'collection-tracker',
+            iat: nowSec,
+            exp: nowSec + 120,
+            jti: 'jti-ct-bad',
+            nonce: 'forbidden-nonce',
+            events: { [OIDC_BACKCHANNEL_LOGOUT_EVENT]: {} },
+          },
+        );
+        const badRes = await worker.fetch(
+          new Request(
+            'https://tracker.example.com/api/auth/backchannel-logout',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: new URLSearchParams({
+                logout_token: badLogoutToken,
+              }).toString(),
+            },
+          ),
+          oidcEnv,
+        );
+        expect(badRes.status).toBe(400);
+
+        // 3. Valid server-to-server back-channel logout immediately invalidates session1
+        const validLogoutToken = await signJwt(
+          { typ: 'logout+jwt' },
+          {
+            iss: 'https://auth.example.com',
+            sub: 'sub-ct-bcl',
+            aud: 'collection-tracker',
+            iat: nowSec,
+            exp: nowSec + 120,
+            jti: 'jti-ct-ok',
+            events: { [OIDC_BACKCHANNEL_LOGOUT_EVENT]: {} },
+          },
+        );
+        const bclRes = await worker.fetch(
+          new Request(
+            'https://tracker.example.com/api/auth/backchannel-logout',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: new URLSearchParams({
+                logout_token: validLogoutToken,
+              }).toString(),
+            },
+          ),
+          oidcEnv,
+        );
+        expect(bclRes.status).toBe(200);
+
+        const meRevoked = await worker.fetch(
+          new Request('https://tracker.example.com/api/auth/me', {
+            headers: { Cookie: cookieKv1 },
+          }),
+          oidcEnv,
+        );
+        expect(
+          ((await meRevoked.json()) as { authenticated: boolean })
+            .authenticated,
+        ).toBe(false);
+
+        // 4. Fresh OIDC login after revocation issues newer iatMs and works cleanly
+        const login2 = await doOidcLogin();
+        const meFresh = await worker.fetch(
+          new Request('https://tracker.example.com/api/auth/me', {
+            headers: { Cookie: login2.sessionCookieHdr.split(';')[0] },
+          }),
+          oidcEnv,
+        );
+        expect(
+          ((await meFresh.json()) as { authenticated: boolean }).authenticated,
+        ).toBe(true);
+      } finally {
+        (globalThis as Record<string, unknown>)['caches'] = prevCaches;
+        fetchSpy.mockRestore();
+      }
     });
   });
 });

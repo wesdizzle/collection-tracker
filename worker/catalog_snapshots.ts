@@ -1412,9 +1412,7 @@ export function buildGameDetailFromSnapshot(
   const fallbackReleaseDate =
     (primaryRel?.['release_date'] as string | null | undefined) ??
     (gameReleases.find((r) => Boolean(r['release_date']))?.['release_date'] as
-      | string
-      | null
-      | undefined) ??
+      string | null | undefined) ??
     (g['release_date'] as string | null | undefined) ??
     null;
   const primaryUgr =

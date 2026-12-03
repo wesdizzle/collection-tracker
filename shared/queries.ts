@@ -1954,8 +1954,7 @@ function formatCoverUrl(rawUrl?: string | null): string | null {
 export interface IgdbLocalizationEntry {
   name?: string;
   region?:
-    | number
-    | { id?: number; name?: string | null; identifier?: string | null };
+    number | { id?: number; name?: string | null; identifier?: string | null };
   region_name?: string | null;
   region_identifier?: string | null;
   cover?: { url?: string | null; image_id?: string | null } | number | null;

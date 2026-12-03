@@ -366,9 +366,7 @@ export function isRomValidForGame(
 }
 
 export type CorruptedRomReason =
-  | 'cross_igdb_crc_collision'
-  | 'lego_brand_mismatch'
-  | 'english_wrong_game_rom';
+  'cross_igdb_crc_collision' | 'lego_brand_mismatch' | 'english_wrong_game_rom';
 
 export interface CorruptedRomAuditItem {
   releaseId: string;

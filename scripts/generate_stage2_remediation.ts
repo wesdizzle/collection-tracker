@@ -1609,8 +1609,7 @@ function applyApprovedDeletionsAndOrphanCleanup(db: Database.Database): {
 
   for (const rid of OD3_CONDITIONAL_RELEASE_IDS) {
     const row = checkExistsStmt.get(rid) as
-      | { id: string; canonical_release_id: number | null }
-      | undefined;
+      { id: string; canonical_release_id: number | null } | undefined;
     if (!row) continue;
     if (row.canonical_release_id === null) {
       delUgrByRelStmt.run(rid);
@@ -1623,8 +1622,7 @@ function applyApprovedDeletionsAndOrphanCleanup(db: Database.Database): {
 
   for (const rid of STEP_GH_APPROVED_DELETE_RELEASE_IDS) {
     const row = checkExistsStmt.get(rid) as
-      | { id: string; canonical_release_id: number | null }
-      | undefined;
+      { id: string; canonical_release_id: number | null } | undefined;
     if (!row) continue;
     if (row.canonical_release_id === null) {
       delUgrByRelStmt.run(rid);

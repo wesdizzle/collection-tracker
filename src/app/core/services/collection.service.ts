@@ -564,9 +564,9 @@ export class CollectionService implements OnDestroy {
 
   public getTrackingRules(): Observable<UserTrackingRule[]> {
     return this.http
-      .get<
-        UserTrackingRule[] | { rules?: UserTrackingRule[] }
-      >('/api/user/tracking-rules')
+      .get<UserTrackingRule[] | { rules?: UserTrackingRule[] }>(
+        '/api/user/tracking-rules',
+      )
       .pipe(
         map((res) => {
           const list = Array.isArray(res) ? res : res?.rules || [];
@@ -626,9 +626,10 @@ export class CollectionService implements OnDestroy {
     recomputeCoverageNow?: boolean;
   }): Observable<CatalogSeedStatus> {
     return this.http
-      .post<
-        CatalogSeedStatus | { status: CatalogSeedStatus }
-      >('/api/admin/catalog-seed', payload)
+      .post<CatalogSeedStatus | { status: CatalogSeedStatus }>(
+        '/api/admin/catalog-seed',
+        payload,
+      )
       .pipe(map((res) => (res && 'status' in res ? res.status : res)));
   }
 

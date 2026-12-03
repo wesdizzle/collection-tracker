@@ -201,8 +201,7 @@ export class OwnershipVerificationService {
    */
   public crawlFromFileList(
     files:
-      | FileList
-      | ReadonlyArray<{ name: string; webkitRelativePath?: string }>,
+      FileList | ReadonlyArray<{ name: string; webkitRelativePath?: string }>,
   ): DirectoryCrawlResult {
     const entries: CrawledFileEntry[] = [];
     let rootFolderName = 'MediaLibrary';

@@ -1229,8 +1229,7 @@ export async function fetchBoutiquePreOrders(
         }
 
         const json = (await resp.json()) as
-          | ShopifyFeedResponse
-          | WooProductItem[];
+          ShopifyFeedResponse | WooProductItem[];
 
         if (
           config.type === 'shopify' &&

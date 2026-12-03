@@ -689,8 +689,7 @@ describe('syncCanonicalSources (Multi-Source Adapter Integration)', () => {
         `SELECT id, raw_title, publisher FROM canonical_releases WHERE source = 'retail_catalog' AND lower(raw_title) LIKE '%deluxe%'`,
       )
       .get() as
-      | { id: number; raw_title: string; publisher: string | null }
-      | undefined;
+      { id: number; raw_title: string; publisher: string | null } | undefined;
     expect(retailDeluxe).toBeDefined();
     expect(retailDeluxe?.raw_title).toBe('Borderlands 3 Deluxe');
     expect(retailDeluxe?.publisher).toBeNull();

@@ -505,6 +505,20 @@ export function runCollectionStaticSchemaCostGuard(
       sql: buildTargetedCompanionByVersionParentQuery(1),
       params: [1, 10760, 26],
     },
+    {
+      name: 'sync_state lookup by key PK (revocation watermark)',
+      sql: 'SELECT value FROM sync_state WHERE key = ?',
+      params: ['session_revoked_before_ms:1'],
+    },
+    {
+      name: 'sync_state upsert by key PK (revocation watermark)',
+      sql: `INSERT INTO sync_state (key, value, updated_at)
+            VALUES (?, ?, datetime('now'))
+            ON CONFLICT(key) DO UPDATE SET
+              value = excluded.value,
+              updated_at = datetime('now')`,
+      params: ['session_revoked_before_ms:1', '1796322800000'],
+    },
   ];
 
   const result = runStaticSchemaCostGuard({

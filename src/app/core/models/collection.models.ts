@@ -351,29 +351,17 @@ export type ProvenanceStatusFilter =
   | 'has_notes';
 
 export type ConditionFilter =
-  | 'all'
-  | 'cib'
-  | 'boxed_only'
-  | 'loose'
-  | 'manual_only';
+  'all' | 'cib' | 'boxed_only' | 'loose' | 'manual_only';
 
 export type ReleaseDecadeFilter =
-  | 'all'
-  | '70s_80s'
-  | '90s'
-  | '00s'
-  | '10s'
-  | '20s';
+  'all' | '70s_80s' | '90s' | '00s' | '10s' | '20s';
 
 export interface FilterState {
   ownership: 'all' | 'seeking_or_unowned' | OwnershipStatus;
   play_status?: 'all' | PlayStatus;
   has_media?: 'all' | 0 | 1;
   budget_label?:
-    | 'all'
-    | 'standard_only'
-    | 'standard_and_budget'
-    | 'budget_only';
+    'all' | 'standard_only' | 'standard_and_budget' | 'budget_only';
   condition?: ConditionFilter;
   release_decade?: ReleaseDecadeFilter;
   platform_id?: number;

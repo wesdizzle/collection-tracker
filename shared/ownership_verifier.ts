@@ -2079,9 +2079,8 @@ export function scanMediaEntries(options: {
 
   // 2. Determine folder layout mode (platform_override vs single_platform vs multi_platform_root)
   let detectedMode:
-    | 'multi_platform_root'
-    | 'single_platform'
-    | 'platform_override' = 'multi_platform_root';
+    'multi_platform_root' | 'single_platform' | 'platform_override' =
+    'multi_platform_root';
   let singlePlatform: PlatformRow | null = null;
 
   if (platformOverrideId !== null && platformOverrideId !== undefined) {

@@ -34,14 +34,14 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "dependencies": {
-    "@angular/common": "^22.3.0",
-    "@angular/compiler": "^22.3.0",
-    "@angular/core": "^22.3.0",
-    "@angular/forms": "^22.3.0",
-    "@angular/platform-browser": "^22.3.0",
-    "@angular/router": "^22.3.0",
-    "@angular/service-worker": "^22.3.0",
-    "@wesdizzle/app-kit": "git+https://github.com/wesdizzle/app-kit.git#v2.2.0",
+    "@angular/common": "^22.3.2",
+    "@angular/compiler": "^22.3.2",
+    "@angular/core": "^22.3.2",
+    "@angular/forms": "^22.3.2",
+    "@angular/platform-browser": "^22.3.2",
+    "@angular/router": "^22.3.2",
+    "@angular/service-worker": "^22.3.2",
+    "@wesdizzle/app-kit": "git+https://github.com/wesdizzle/app-kit.git#v2.3.0",
     "rxjs": "~7.8.0",
     "tslib": "^2.3.0"
   },
@@ -50,18 +50,18 @@
     "@analogjs/vitest-angular": "^2.9.7",
     "@angular/build": "^22.3.0",
     "@angular/cli": "^22.3.0",
-    "@angular/compiler-cli": "^22.3.0",
-    "@cloudflare/workers-types": "^4.20260412.1",
+    "@angular/compiler-cli": "^22.3.2",
+    "@cloudflare/workers-types": "^5.20261201.1",
     "@emnapi/core": "1.9.2",
     "@emnapi/runtime": "1.9.2",
     "@emnapi/wasi-threads": "1.2.1",
     "@eslint/js": "^10.0.1",
     "@types/better-sqlite3": "^7.6.13",
-    "@types/node": "^25.6.0",
+    "@types/node": "^26.6.11",
     "@typescript-eslint/eslint-plugin": "^8.73.0",
     "@typescript-eslint/parser": "^8.73.0",
     "@vitest/ui": "^4.1.12",
-    "better-sqlite3": "^12.8.0",
+    "better-sqlite3": "^12.11.1",
     "dotenv": "^17.4.2",
     "esbuild": "^0.28.0",
     "eslint": "^10.15.0",
@@ -75,9 +75,18 @@
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.73.0",
     "vitest": "^4.1.12",
-    "wrangler": "^4.81.1"
+    "wrangler": "^4.170.0"
   },
   "lint-staged": {
     "*": "prettier --write --ignore-unknown"
+  },
+  "allowScripts": {
+    "@parcel/watcher@2.6.0": true,
+    "@wesdizzle/app-kit@2.3.0": true,
+    "better-sqlite3@12.11.1": true,
+    "esbuild@0.28.2": true,
+    "lmdb@3.5.9": true,
+    "msgpackr-extract@3.0.7": true,
+    "workerd@1.20261129.1": true
   }
 }

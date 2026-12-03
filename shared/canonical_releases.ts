@@ -131,9 +131,7 @@ export interface BundleDefinition {
   parentTitle: string;
   parentPlatformId: number;
   bundleType:
-    | 'same_platform_multidisc'
-    | 'cross_platform_multidisc'
-    | 'compilation_cart';
+    'same_platform_multidisc' | 'cross_platform_multidisc' | 'compilation_cart';
   includedGames: IncludedBundleGame[];
 }
 
@@ -2543,12 +2541,10 @@ export class CanonicalLinkingExclusivityGuard {
       return { valid: false, reason: 'alias_blocked_or_unmatched' };
     }
 
-    if (
-      !(
-        areCanonicalTitlesSequelCompatible(game.title, effectiveTitle) ||
-        areUniqueSequelsGe2Compatible(game.title, effectiveTitle)
-      )
-    ) {
+    if (!(
+      areCanonicalTitlesSequelCompatible(game.title, effectiveTitle) ||
+      areUniqueSequelsGe2Compatible(game.title, effectiveTitle)
+    )) {
       // Allow explicit "Zero" <-> "0" localized subtitle equivalence (e.g. "Phantom Blade Zero" <-> "Phantom Blade 0").
       // Safe regex boundary: folds standalone word `Zero` to `0` strictly for fallback localized numeral check.
       const zeroFoldGame = game.title.replace(/\bzero\b/gi, '0');

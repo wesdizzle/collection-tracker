@@ -2,12 +2,15 @@ import {
   HOST_SESSION_COOKIE as KIT_HOST_SESSION_COOKIE,
   SESSION_COOKIE as KIT_SESSION_COOKIE,
   DEFAULT_SESSION_DAYS as KIT_DEFAULT_SESSION_DAYS,
+  DOWNSTREAM_SESSION_DAYS,
+  DOWNSTREAM_SESSION_TTL_SECONDS,
   HOST_OIDC_STATE_COOKIE as KIT_HOST_OIDC_STATE_COOKIE,
   OIDC_STATE_COOKIE as KIT_OIDC_STATE_COOKIE,
   OIDC_STATE_TTL_SECONDS as KIT_OIDC_STATE_TTL_SECONDS,
   UserRole,
   OidcStatePayload,
   OidcIdTokenClaims,
+  OidcLogoutTokenClaims,
   base64UrlEncode,
   base64UrlDecode,
   generateRandomBase64Url,
@@ -36,6 +39,7 @@ import {
   timingSafeEqualStrings,
   resetOidcJwksCache,
   verifyOidcIdToken,
+  verifyOidcLogoutToken,
 } from '@wesdizzle/app-kit/worker';
 
 export const HOST_SESSION_COOKIE = KIT_HOST_SESSION_COOKIE;
@@ -45,7 +49,12 @@ export const HOST_OIDC_STATE_COOKIE = KIT_HOST_OIDC_STATE_COOKIE;
 export const OIDC_STATE_COOKIE = KIT_OIDC_STATE_COOKIE;
 export const OIDC_STATE_TTL_SECONDS = KIT_OIDC_STATE_TTL_SECONDS;
 
-export type { UserRole, OidcStatePayload, OidcIdTokenClaims };
+export type {
+  UserRole,
+  OidcStatePayload,
+  OidcIdTokenClaims,
+  OidcLogoutTokenClaims,
+};
 
 /** Claims carried in the signed session cookie. Short keys keep the cookie small. */
 export interface SessionUser {
@@ -53,9 +62,13 @@ export interface SessionUser {
   username: string;
   role: UserRole;
   homeRegion: string;
+  iat?: number;
+  iatMs?: number;
 }
 
 export {
+  DOWNSTREAM_SESSION_DAYS,
+  DOWNSTREAM_SESSION_TTL_SECONDS,
   base64UrlEncode,
   base64UrlDecode,
   generateRandomBase64Url,
@@ -82,6 +95,7 @@ export {
   timingSafeEqualStrings,
   resetOidcJwksCache,
   verifyOidcIdToken,
+  verifyOidcLogoutToken,
 };
 
 /**
@@ -107,12 +121,19 @@ export async function verifySession(
 ): Promise<SessionUser | null> {
   const verified = await kitVerifySession(token, secret, nowMs);
   if (!verified) return null;
-  return {
+  const user: SessionUser = {
     id: verified.id,
     username: verified.username,
     role: verified.role,
     homeRegion: verified.homeRegion || 'USA',
   };
+  if (verified.iat !== undefined) {
+    user.iat = verified.iat;
+  }
+  if (verified.iatMs !== undefined) {
+    user.iatMs = verified.iatMs;
+  }
+  return user;
 }
 
 export function buildSessionCookie(
