@@ -23,7 +23,7 @@ describe('CollectionGrowthChartComponent', () => {
   const freshExpiresIso = new Date(nowMs + 5 * 60 * 60 * 1000).toISOString();
   const fetchedIso = new Date(nowMs - 10 * 60 * 1000).toISOString();
 
-  const mockJournalEntriesMap = signal<Map<string, JournalEntry>>(new Map());
+  const mockJournalEntriesMap = signal<Map<string, JournalEntry[]>>(new Map());
   const mockMarketPricesMap = signal<Map<string, EphemeralMarketPrice>>(
     new Map(),
   );
@@ -126,15 +126,15 @@ describe('CollectionGrowthChartComponent', () => {
   ];
 
   const makeJournalEntry = (
-    itemType: 'game' | 'toy',
+    itemType: 'release' | 'toy',
     itemId: string,
     purchaseDate: string | null,
     pricePaid: number | null,
     isApprox = 0,
   ): JournalEntry => ({
     id: Math.floor(Math.random() * 10000),
-    item_type: itemType,
-    item_id: itemId,
+    release_id: itemType === 'release' ? itemId : null,
+    toy_id: itemType === 'toy' ? itemId : null,
     purchase_date: purchaseDate,
     is_approximate_date: isApprox,
     price_paid: pricePaid,
@@ -166,19 +166,16 @@ describe('CollectionGrowthChartComponent', () => {
   });
 
   beforeEach(async () => {
-    const jMap = new Map<string, JournalEntry>();
-    jMap.set(
-      'game:chrono-trigger-snes',
-      makeJournalEntry('game', 'chrono-trigger-snes', '2020-04-10', 100, 1),
-    );
-    jMap.set(
-      'game:zelda-totk-switch',
-      makeJournalEntry('game', 'zelda-totk-switch', '2023-05-12', 60, 0),
-    );
-    jMap.set(
-      'toy:link-totk-amiibo',
+    const jMap = new Map<string, JournalEntry[]>();
+    jMap.set('release:chrono-trigger-snes', [
+      makeJournalEntry('release', 'chrono-trigger-snes', '2020-04-10', 100, 1),
+    ]);
+    jMap.set('release:zelda-totk-switch', [
+      makeJournalEntry('release', 'zelda-totk-switch', '2023-05-12', 60, 0),
+    ]);
+    jMap.set('toy:link-totk-amiibo', [
       makeJournalEntry('toy', 'link-totk-amiibo', '2023-06-01', 20, 0),
-    );
+    ]);
     mockJournalEntriesMap.set(jMap);
     mockMarketPricesMap.set(new Map());
     mockNowMs.set(nowMs);

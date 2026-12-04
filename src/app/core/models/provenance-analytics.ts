@@ -9,6 +9,7 @@ import {
   getMarketPriceKey,
   isMarketPriceFresh,
 } from './collection.models';
+import { getRomGroupingKey } from './title-mappings';
 
 export interface ParsedJournalDate {
   raw: string;
@@ -85,10 +86,12 @@ export interface CollectionGrowthSeriesResult {
   };
 }
 
+export type JournalEntriesMap = ReadonlyMap<string, readonly JournalEntry[]>;
+
 export interface ComputeCollectionGrowthParams {
   ownedGames: readonly Game[];
   ownedToys: readonly Toy[];
-  journalMap: ReadonlyMap<string, JournalEntry>;
+  journalMap: JournalEntriesMap;
   marketPricesMap: ReadonlyMap<string, EphemeralMarketPrice>;
   nowMs: number;
   canViewMarketPrices: boolean;
@@ -123,32 +126,136 @@ function getMonthEndDay(year: number, month: number): number {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
-export function findGameJournalEntry(
-  game: Pick<Game, 'id' | 'game_id' | 'stable_id'>,
-  journalMap: ReadonlyMap<string, JournalEntry>,
-): JournalEntry | null {
-  if (!journalMap || journalMap.size === 0) return null;
-  if (game.game_id) {
-    const byCanonical = journalMap.get(`game:${game.game_id}`);
-    if (byCanonical) return byCanonical;
-  }
-  if (game.id) {
-    const byId = journalMap.get(`game:${game.id}`);
-    if (byId) return byId;
-  }
-  if (game.stable_id !== undefined && game.stable_id !== null) {
-    const byStable = journalMap.get(`game:${game.stable_id}`);
-    if (byStable) return byStable;
-  }
+export function getJournalMapKey(
+  entry: Pick<JournalEntry, 'release_id' | 'toy_id'>,
+): string | null {
+  if (entry.release_id) return `release:${entry.release_id}`;
+  if (entry.toy_id) return `toy:${entry.toy_id}`;
   return null;
+}
+
+export function sortJournalEntriesDescending(
+  a: JournalEntry,
+  b: JournalEntry,
+): number {
+  const aDate = (a.purchase_date || '').trim();
+  const bDate = (b.purchase_date || '').trim();
+  if (bDate !== aDate) return bDate.localeCompare(aDate);
+  return (b.id || 0) - (a.id || 0);
+}
+
+export function buildJournalEntriesMap(
+  entries: readonly JournalEntry[],
+): Map<string, JournalEntry[]> {
+  const map = new Map<string, JournalEntry[]>();
+  for (const entry of entries) {
+    const key = getJournalMapKey(entry);
+    if (!key) continue;
+    const list = map.get(key);
+    if (list) {
+      list.push(entry);
+    } else {
+      map.set(key, [entry]);
+    }
+  }
+  for (const list of map.values()) {
+    if (list.length > 1) {
+      list.sort(sortJournalEntriesDescending);
+    }
+  }
+  return map;
+}
+
+export function getGameJournalReleaseIds(
+  game: Pick<Game, 'id' | 'rom_name' | 'mediaItems' | 'releases'>,
+): string[] {
+  const ids: string[] = [];
+  const push = (val: string | null | undefined) => {
+    const trimmed = (val || '').trim();
+    if (trimmed && !ids.includes(trimmed)) {
+      ids.push(trimmed);
+    }
+  };
+  push(game.id);
+  if (Array.isArray(game.mediaItems)) {
+    for (const m of game.mediaItems) {
+      push(m.id);
+    }
+  }
+  const romKey = getRomGroupingKey(game.rom_name);
+  if (romKey.startsWith('multi:') && Array.isArray(game.releases)) {
+    for (const r of game.releases) {
+      if (getRomGroupingKey(r.rom_name) === romKey) {
+        push(r.id);
+      }
+    }
+  }
+  return ids;
+}
+
+function collectMapEntriesForKey(
+  journalMap: JournalEntriesMap,
+  key: string,
+  seenIds: Set<number>,
+  out: JournalEntry[],
+): void {
+  const value = journalMap.get(key);
+  if (!value) return;
+  for (const entry of value) {
+    if (!seenIds.has(entry.id)) {
+      seenIds.add(entry.id);
+      out.push(entry);
+    }
+  }
+}
+
+export function findGameJournalEntries(
+  game: Pick<Game, 'id' | 'rom_name' | 'mediaItems' | 'releases'>,
+  journalMap: JournalEntriesMap,
+): JournalEntry[] {
+  if (!journalMap || journalMap.size === 0) return [];
+  const releaseIds = getGameJournalReleaseIds(game);
+  if (releaseIds.length === 0) return [];
+  const results: JournalEntry[] = [];
+  const seenIds = new Set<number>();
+  for (const releaseId of releaseIds) {
+    collectMapEntriesForKey(
+      journalMap,
+      `release:${releaseId}`,
+      seenIds,
+      results,
+    );
+  }
+  if (results.length > 1) {
+    results.sort(sortJournalEntriesDescending);
+  }
+  return results;
+}
+
+export function findGameJournalEntry(
+  game: Pick<Game, 'id' | 'rom_name' | 'mediaItems' | 'releases'>,
+  journalMap: JournalEntriesMap,
+): JournalEntry | null {
+  return findGameJournalEntries(game, journalMap)[0] ?? null;
+}
+
+export function findToyJournalEntries(
+  toy: Pick<Toy, 'id'>,
+  journalMap: JournalEntriesMap,
+): JournalEntry[] {
+  if (!journalMap || journalMap.size === 0 || !toy.id) return [];
+  const list = journalMap.get(`toy:${toy.id}`);
+  if (!list || list.length === 0) return [];
+  return list.length > 1
+    ? [...list].sort(sortJournalEntriesDescending)
+    : [...list];
 }
 
 export function findToyJournalEntry(
   toy: Pick<Toy, 'id'>,
-  journalMap: ReadonlyMap<string, JournalEntry>,
+  journalMap: JournalEntriesMap,
 ): JournalEntry | null {
-  if (!journalMap || journalMap.size === 0 || !toy.id) return null;
-  return journalMap.get(`toy:${toy.id}`) ?? null;
+  return findToyJournalEntries(toy, journalMap)[0] ?? null;
 }
 
 export function parseJournalDate(
@@ -258,6 +365,26 @@ export function getJournalPricePaidNumber(
   return Number.isFinite(num) && num >= 0 ? num : null;
 }
 
+export function getTotalJournalPricePaidNumber(
+  entryOrEntries: JournalEntry | readonly JournalEntry[] | null | undefined,
+): number | null {
+  const list = Array.isArray(entryOrEntries)
+    ? entryOrEntries
+    : entryOrEntries
+      ? [entryOrEntries]
+      : [];
+  let sum = 0;
+  let hasAny = false;
+  for (const entry of list) {
+    const val = getJournalPricePaidNumber(entry);
+    if (val !== null) {
+      sum += val;
+      hasAny = true;
+    }
+  }
+  return hasAny ? Math.round(sum * 100) / 100 : null;
+}
+
 export function hasProvenanceDetails(
   entry: JournalEntry | null | undefined,
 ): boolean {
@@ -285,37 +412,9 @@ function formatCompactDateChip(parsed: ParsedJournalDate): string {
   return `${prefix}${SHORT_MONTHS[parsed.month - 1]} ${parsed.year}`;
 }
 
-export function formatCompactProvenanceBadge(
-  entry: JournalEntry | null | undefined,
-): CompactProvenanceBadge | null {
-  if (!entry || !hasProvenanceDetails(entry)) return null;
-
-  const parsed = parseJournalDate(
-    entry.purchase_date,
-    entry.is_approximate_date,
-  );
+function buildSingleEntryTooltip(entry: JournalEntry): string {
   const pricePaid = getJournalPricePaidNumber(entry);
-  const giftedBy = (entry.gifted_by || '').trim();
   const sourceLabel = getProvenanceSourceLabel(entry);
-
-  const chipParts: string[] = [];
-  if (parsed) {
-    chipParts.push(formatCompactDateChip(parsed));
-  }
-  if (pricePaid !== null && !(pricePaid === 0 && giftedBy)) {
-    chipParts.push(formatCompactPricePaid(pricePaid));
-  }
-  if (sourceLabel) {
-    chipParts.push(sourceLabel);
-  }
-  if (chipParts.length === 0) {
-    if ((entry.receipt_url || '').trim()) {
-      chipParts.push('Receipt');
-    } else if ((entry.notes || '').trim()) {
-      chipParts.push('Provenance Notes');
-    }
-  }
-
   const titleParts: string[] = [];
   if (entry.purchase_date?.trim()) {
     titleParts.push(
@@ -338,11 +437,80 @@ export function formatCompactProvenanceBadge(
   if ((entry.notes || '').trim()) {
     titleParts.push(`Notes: ${entry.notes!.trim()}`);
   }
+  return titleParts.join(' · ');
+}
+
+export function formatCompactProvenanceBadge(
+  entryOrEntries: JournalEntry | readonly JournalEntry[] | null | undefined,
+): CompactProvenanceBadge | null {
+  const rawList = Array.isArray(entryOrEntries)
+    ? entryOrEntries
+    : entryOrEntries
+      ? [entryOrEntries]
+      : [];
+  const entries = rawList.filter((e) => hasProvenanceDetails(e));
+  if (entries.length === 0) return null;
+
+  if (entries.length === 1) {
+    const entry = entries[0];
+    const parsed = parseJournalDate(
+      entry.purchase_date,
+      entry.is_approximate_date,
+    );
+    const pricePaid = getJournalPricePaidNumber(entry);
+    const giftedBy = (entry.gifted_by || '').trim();
+    const sourceLabel = getProvenanceSourceLabel(entry);
+
+    const chipParts: string[] = [];
+    if (parsed) {
+      chipParts.push(formatCompactDateChip(parsed));
+    }
+    if (pricePaid !== null && !(pricePaid === 0 && giftedBy)) {
+      chipParts.push(formatCompactPricePaid(pricePaid));
+    }
+    if (sourceLabel) {
+      chipParts.push(sourceLabel);
+    }
+    if (chipParts.length === 0) {
+      if ((entry.receipt_url || '').trim()) {
+        chipParts.push('Receipt');
+      } else if ((entry.notes || '').trim()) {
+        chipParts.push('Provenance Notes');
+      }
+    }
+
+    return {
+      text: chipParts.join(' · '),
+      title: buildSingleEntryTooltip(entry),
+      icon: giftedBy ? 'gift' : 'book-open',
+    };
+  }
+
+  const totalPaid = getTotalJournalPricePaidNumber(entries);
+  const chipParts: string[] = [`${entries.length} copies`];
+  if (totalPaid !== null) {
+    chipParts.push(formatCompactPricePaid(totalPaid));
+  } else {
+    const sources = Array.from(
+      new Set(
+        entries
+          .map((e) => getProvenanceSourceLabel(e))
+          .filter((s): s is string => Boolean(s)),
+      ),
+    );
+    if (sources.length > 0) {
+      chipParts.push(sources.join(', '));
+    }
+  }
+  const allGifts = entries.every((e) => Boolean((e.gifted_by || '').trim()));
+  const titleLines = entries
+    .map((e, i) => `Copy ${i + 1}: ${buildSingleEntryTooltip(e)}`)
+    .filter(Boolean);
 
   return {
     text: chipParts.join(' · '),
-    title: titleParts.join(' · '),
-    icon: giftedBy ? 'gift' : 'book-open',
+    title: titleLines.join('\n'),
+    icon: allGifts ? 'gift' : 'book-open',
   };
 }
 
@@ -396,7 +564,7 @@ export function isProvenanceSort(sortBy: FilterState['sortBy']): boolean {
   );
 }
 
-export function matchesProvenanceFilters(
+function matchesSingleProvenanceEntryFilters(
   entry: JournalEntry | null | undefined,
   f: FilterState,
   normalizeStr: (val: string) => string,
@@ -499,11 +667,36 @@ export function matchesProvenanceFilters(
   return true;
 }
 
+export function matchesProvenanceFilters(
+  entryOrEntries: JournalEntry | readonly JournalEntry[] | null | undefined,
+  f: FilterState,
+  normalizeStr: (val: string) => string,
+): boolean {
+  const entries = Array.isArray(entryOrEntries)
+    ? entryOrEntries
+    : entryOrEntries
+      ? [entryOrEntries]
+      : [];
+  if (entries.length === 0) {
+    return matchesSingleProvenanceEntryFilters(null, f, normalizeStr);
+  }
+  if (f.provenance_status === 'missing') {
+    if (entries.some((e) => hasProvenanceDetails(e))) {
+      return false;
+    }
+    return matchesSingleProvenanceEntryFilters(null, f, normalizeStr);
+  }
+  return entries.some((entry) =>
+    matchesSingleProvenanceEntryFilters(entry, f, normalizeStr),
+  );
+}
+
 interface ScopedTimelineItem {
   itemType: 'game' | 'toy';
   parsedDate: ParsedJournalDate;
   pricePaidCents: number | null;
   currentValueCents: number | null;
+  isAdditionalCopy?: boolean;
 }
 
 interface PeriodDescriptor {
@@ -707,8 +900,11 @@ export function computeCollectionGrowthSeries(
       ) {
         continue;
       }
-      const key = g.game_id || g.stable_id || g.id;
-      if (!seen.has(key)) {
+      const romKey = getRomGroupingKey(g.rom_name);
+      const key = romKey.startsWith('multi:')
+        ? `${g.stable_id ?? g.game_id ?? ''}:${romKey}`
+        : g.id || g.stable_id || g.game_id || '';
+      if (key && !seen.has(key)) {
         seen.add(key);
         dedupedGames.push(g);
       }
@@ -750,11 +946,11 @@ export function computeCollectionGrowthSeries(
 
   const processItem = (
     itemType: 'game' | 'toy',
-    entry: JournalEntry | null,
+    entries: readonly JournalEntry[],
     currentValueCents: number | null,
   ) => {
-    const paidDollars = getJournalPricePaidNumber(entry);
-    if (isWithCostBasis && paidDollars === null) {
+    const totalPaidDollars = getTotalJournalPricePaidNumber(entries);
+    if (isWithCostBasis && totalPaidDollars === null) {
       return;
     }
 
@@ -763,57 +959,82 @@ export function computeCollectionGrowthSeries(
       hasFreshMarketPrices = true;
     }
 
-    const parsedDate = parseJournalDate(
-      entry?.purchase_date,
-      entry?.is_approximate_date,
-    );
-    if (!parsedDate) {
-      undatedItemCount++;
+    const parsedCopyDates: Array<{
+      entry: JournalEntry;
+      parsedDate: ParsedJournalDate;
+      pricePaidCents: number | null;
+    }> = [];
+    let hadAnyApprox = false;
+
+    for (const entry of entries) {
+      const parsedDate = parseJournalDate(
+        entry.purchase_date,
+        entry.is_approximate_date,
+      );
+      if (!parsedDate) continue;
+      if (parsedDate.isApproximate) {
+        hadAnyApprox = true;
+        if (!includeApproximateDates) continue;
+      }
+      const paidDollars = getJournalPricePaidNumber(entry);
+      const pricePaidCents =
+        paidDollars !== null ? Math.round(paidDollars * 100) : null;
+      parsedCopyDates.push({ entry, parsedDate, pricePaidCents });
+    }
+
+    if (parsedCopyDates.length === 0) {
+      if (hadAnyApprox && !includeApproximateDates) {
+        approximateDateCount++;
+        excludedApproximateCount++;
+      } else {
+        undatedItemCount++;
+      }
       return;
     }
-    if (parsedDate.isApproximate) {
+    if (hadAnyApprox) {
       approximateDateCount++;
-      if (!includeApproximateDates) {
-        excludedApproximateCount++;
-        return;
-      }
     }
 
-    const pricePaidCents =
-      paidDollars !== null ? Math.round(paidDollars * 100) : null;
-
+    parsedCopyDates.sort((a, b) =>
+      a.parsedDate.sortKey.localeCompare(b.parsedDate.sortKey),
+    );
+    const totalPaidCents =
+      totalPaidDollars !== null ? Math.round(totalPaidDollars * 100) : null;
     if (
       matchedOnly &&
-      (pricePaidCents === null || currentValueCents === null)
+      (totalPaidCents === null || currentValueCents === null)
     ) {
       return;
     }
 
-    if (pricePaidCents !== null) pricedPaidCount++;
+    if (totalPaidCents !== null) pricedPaidCount++;
     if (currentValueCents !== null) marketValuedCount++;
-    if (pricePaidCents !== null && currentValueCents !== null) matchedCount++;
+    if (totalPaidCents !== null && currentValueCents !== null) matchedCount++;
 
-    datedItems.push({
-      itemType,
-      parsedDate,
-      pricePaidCents,
-      currentValueCents,
+    parsedCopyDates.forEach((copy, idx) => {
+      datedItems.push({
+        itemType,
+        parsedDate: copy.parsedDate,
+        pricePaidCents: copy.pricePaidCents,
+        currentValueCents: idx === 0 ? currentValueCents : null,
+        isAdditionalCopy: idx > 0,
+      });
     });
   };
 
   for (const g of dedupedGames) {
-    const entry = findGameJournalEntry(g, journalMap);
+    const entries = findGameJournalEntries(g, journalMap);
     const canonicalId = g.game_id || g.id;
     const price = lookupFreshMarketPrice('game', g.id, canonicalId);
     const est = price ? computeItemEstimatedValueCents(g, price).cents : null;
-    processItem('game', entry, est);
+    processItem('game', entries, est);
   }
 
   for (const t of scopedToys) {
-    const entry = findToyJournalEntry(t, journalMap);
+    const entries = findToyJournalEntries(t, journalMap);
     const price = lookupFreshMarketPrice('toy', t.id);
     const est = price ? computeItemEstimatedValueCents(t, price).cents : null;
-    processItem('toy', entry, est);
+    processItem('toy', entries, est);
   }
 
   if (datedItems.length === 0) {
@@ -919,10 +1140,14 @@ export function computeCollectionGrowthSeries(
     let pVal = 0;
     let pValCount = 0;
 
+    let pPrimaryItems = 0;
     for (const it of items) {
-      if (it.itemType === 'game') pGames++;
-      else pToys++;
-      if (it.parsedDate.isApproximate) pApprox++;
+      if (!it.isAdditionalCopy) {
+        pPrimaryItems++;
+        if (it.itemType === 'game') pGames++;
+        else pToys++;
+        if (it.parsedDate.isApproximate) pApprox++;
+      }
 
       if (it.pricePaidCents !== null) {
         pCost += it.pricePaidCents;
@@ -932,14 +1157,24 @@ export function computeCollectionGrowthSeries(
         pVal += it.currentValueCents;
         pValCount++;
       }
-      if (it.pricePaidCents !== null && it.currentValueCents !== null) {
+      if (
+        !it.isAdditionalCopy &&
+        it.pricePaidCents !== null &&
+        it.currentValueCents !== null
+      ) {
         cumMatchedCostCents += it.pricePaidCents;
         cumMatchedValCents += it.currentValueCents;
         cumMatchedCount++;
+      } else if (
+        it.isAdditionalCopy &&
+        it.pricePaidCents !== null &&
+        cumMatchedCount > 0
+      ) {
+        cumMatchedCostCents += it.pricePaidCents;
       }
     }
 
-    cumItems += items.length;
+    cumItems += pPrimaryItems;
     cumGames += pGames;
     cumToys += pToys;
     cumCostCents += pCost;
@@ -963,7 +1198,7 @@ export function computeCollectionGrowthSeries(
       shortLabel: desc.shortLabel,
       drillFromIso: desc.drillFromIso,
       drillToIso: desc.drillToIso,
-      periodItemCount: items.length,
+      periodItemCount: pPrimaryItems,
       periodGamesCount: pGames,
       periodToysCount: pToys,
       periodApproximateCount: pApprox,

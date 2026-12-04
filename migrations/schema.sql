@@ -206,8 +206,8 @@ CREATE TABLE IF NOT EXISTS user_toys (
 CREATE TABLE IF NOT EXISTS journal_entries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    item_type TEXT NOT NULL CHECK (item_type IN ('game', 'toy')),
-    item_id TEXT NOT NULL,
+    release_id TEXT REFERENCES game_releases (id) ON DELETE CASCADE,
+    toy_id TEXT REFERENCES toys (id) ON DELETE CASCADE,
     purchase_date TEXT,
     is_approximate_date INTEGER NOT NULL DEFAULT 0 CHECK (is_approximate_date IN (0, 1)),
     price_paid REAL,
@@ -217,7 +217,10 @@ CREATE TABLE IF NOT EXISTS journal_entries (
     notes TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (user_id, item_type, item_id)
+    CHECK (
+        (release_id IS NOT NULL AND toy_id IS NULL)
+        OR (release_id IS NULL AND toy_id IS NOT NULL)
+    )
 );
 
 CREATE TABLE IF NOT EXISTS push_subscriptions (
@@ -300,6 +303,9 @@ CREATE INDEX IF NOT EXISTS idx_tgc_game_stable_id ON toy_game_compatibility (gam
 CREATE INDEX IF NOT EXISTS idx_ugr_release ON user_game_releases (release_id);
 CREATE INDEX IF NOT EXISTS idx_ug_game ON user_games (game_id);
 CREATE INDEX IF NOT EXISTS idx_ut_toy ON user_toys (toy_id);
+CREATE INDEX IF NOT EXISTS idx_journal_user ON journal_entries (user_id);
+CREATE INDEX IF NOT EXISTS idx_journal_release ON journal_entries (release_id);
+CREATE INDEX IF NOT EXISTS idx_journal_toy ON journal_entries (toy_id);
 CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions (user_id);
 
 -- ============================================================================

@@ -2620,8 +2620,8 @@ describe('CollectionListComponent', () => {
     const journalEntries: JournalEntry[] = [
       {
         id: 1,
-        item_type: 'game',
-        item_id: 'game-ebay-2022',
+        release_id: 'game-ebay-2022',
+        toy_id: null,
         purchase_date: '2022-06-15',
         is_approximate_date: 0,
         price_paid: 45,
@@ -2632,8 +2632,8 @@ describe('CollectionListComponent', () => {
       },
       {
         id: 2,
-        item_type: 'game',
-        item_id: 'game-gift-2020',
+        release_id: 'game-gift-2020',
+        toy_id: null,
         purchase_date: '2020-12-25',
         is_approximate_date: 0,
         price_paid: 0,
@@ -2644,8 +2644,8 @@ describe('CollectionListComponent', () => {
       },
       {
         id: 3,
-        item_type: 'game',
-        item_id: 'game-missing-date',
+        release_id: 'game-missing-date',
+        toy_id: null,
         purchase_date: null,
         is_approximate_date: 0,
         price_paid: 120,
@@ -2656,8 +2656,8 @@ describe('CollectionListComponent', () => {
       },
       {
         id: 4,
-        item_type: 'toy',
-        item_id: 'toy-target-2021',
+        release_id: null,
+        toy_id: 'toy-target-2021',
         purchase_date: '2021-03-10',
         is_approximate_date: 0,
         price_paid: 15.99,
@@ -2668,8 +2668,8 @@ describe('CollectionListComponent', () => {
       },
       {
         id: 5,
-        item_type: 'toy',
-        item_id: 'toy-gift-2019',
+        release_id: null,
+        toy_id: 'toy-gift-2019',
         purchase_date: '2019-07-04',
         is_approximate_date: 0,
         price_paid: 0,
@@ -2913,8 +2913,8 @@ describe('CollectionListComponent', () => {
       entries: [
         {
           id: 1,
-          item_type: 'game',
-          item_id: 'game-1',
+          release_id: 'game-1',
+          toy_id: null,
           purchase_date: '2023-04-01',
           is_approximate_date: 0,
           price_paid: 50,
@@ -3547,8 +3547,8 @@ describe('CollectionListComponent', () => {
       entries: [
         {
           id: 1,
-          item_type: 'game',
-          item_id: 'alpha-game',
+          release_id: 'alpha-game',
+          toy_id: null,
           purchase_date: '2024-01-01',
           is_approximate_date: 0,
           price_paid: 50,
@@ -3559,8 +3559,8 @@ describe('CollectionListComponent', () => {
         },
         {
           id: 2,
-          item_type: 'game',
-          item_id: 'beta-game',
+          release_id: 'beta-game',
+          toy_id: null,
           purchase_date: '2024-02-01',
           is_approximate_date: 0,
           price_paid: 20,

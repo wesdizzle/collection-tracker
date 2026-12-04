@@ -22,7 +22,7 @@ import {
 } from '../../../../core/models/collection.models';
 import {
   CompactProvenanceBadge,
-  findGameJournalEntry,
+  findGameJournalEntries,
   formatCompactProvenanceBadge,
 } from '../../../../core/models/provenance-analytics';
 import { CollectionService } from '../../../../core/services/collection.service';
@@ -84,8 +84,8 @@ export class GameCardComponent {
       if (!this.collectionService?.canShowPersonalState?.()) return null;
       const map = this.collectionService.journalEntriesMap?.();
       if (!map || map.size === 0) return null;
-      const entry = findGameJournalEntry(this.game(), map);
-      return formatCompactProvenanceBadge(entry);
+      const entries = findGameJournalEntries(this.game(), map);
+      return formatCompactProvenanceBadge(entries);
     },
   );
 

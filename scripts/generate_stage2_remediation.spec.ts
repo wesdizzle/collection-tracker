@@ -149,10 +149,10 @@ describe('generateStage2Remediation', () => {
       INSERT INTO user_games (user_id, game_id, play_status, queued)
       VALUES (1, 2005, 1, 0);
 
-      INSERT INTO journal_entries (id, user_id, item_type, item_id, purchase_date, merchant)
+      INSERT INTO journal_entries (id, user_id, release_id, toy_id, purchase_date, merchant)
       VALUES
-        (1757, 1, 'game', '1668', '2025-02-10', 'Amazon'),
-        (1758, 1, 'game', '1667', '2019-03-19', 'Special Reserve Games');
+        (1757, 1, '1668-1', NULL, '2025-02-10', 'Amazon'),
+        (1758, 1, '1667-1', NULL, '2019-03-19', 'Special Reserve Games');
     `);
     db.close();
 
@@ -267,12 +267,12 @@ describe('generateStage2Remediation', () => {
       expect(
         stagedDb
           .prepare(
-            `SELECT id, item_id, merchant FROM journal_entries ORDER BY id`,
+            `SELECT id, release_id, merchant FROM journal_entries ORDER BY id`,
           )
           .all(),
       ).toEqual([
-        { id: 1757, item_id: '1667', merchant: 'Amazon' },
-        { id: 1758, item_id: '1668', merchant: 'Special Reserve Games' },
+        { id: 1757, release_id: '1667-1', merchant: 'Amazon' },
+        { id: 1758, release_id: '1668-1', merchant: 'Special Reserve Games' },
       ]);
 
       // Romancing SaGa 3: Destinies United linked to 1208102

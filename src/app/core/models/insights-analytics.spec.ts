@@ -112,28 +112,32 @@ describe('insights-analytics', () => {
     },
   ];
 
-  const journalMap = new Map<string, JournalEntry>([
+  const journalMap = new Map<string, JournalEntry[]>([
     [
-      'game:ct-snes',
-      {
-        id: 1,
-        item_type: 'game',
-        item_id: 'ct-snes',
-        purchase_date: '2021-06-01',
-        price_paid: 150,
-        merchant: 'eBay',
-      },
+      'release:ct-snes',
+      [
+        {
+          id: 1,
+          release_id: 'ct-snes',
+          toy_id: null,
+          purchase_date: '2021-06-01',
+          price_paid: 150,
+          merchant: 'eBay',
+        },
+      ],
     ],
     [
       'toy:mario-amiibo',
-      {
-        id: 2,
-        item_type: 'toy',
-        item_id: 'mario-amiibo',
-        purchase_date: null,
-        price_paid: 15,
-        merchant: 'Best Buy',
-      },
+      [
+        {
+          id: 2,
+          release_id: null,
+          toy_id: 'mario-amiibo',
+          purchase_date: null,
+          price_paid: 15,
+          merchant: 'Best Buy',
+        },
+      ],
     ],
   ]);
 

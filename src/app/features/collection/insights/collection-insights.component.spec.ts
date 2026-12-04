@@ -37,7 +37,7 @@ describe('CollectionInsightsComponent', () => {
   const mockPublicProfile = signal<PublicUserProfile | null>(null);
   const mockCanShowPersonalState = signal<boolean>(false);
   const mockJournalLoaded = signal<boolean>(false);
-  const mockJournalEntriesMap = signal<Map<string, JournalEntry>>(new Map());
+  const mockJournalEntriesMap = signal<Map<string, JournalEntry[]>>(new Map());
   const mockCanViewMarketPrices = signal<boolean>(false);
   const mockMarketPricingConfigured = signal<boolean | null>(true);
   const nowMs = Date.UTC(2026, 10, 19, 12, 0, 0);
@@ -627,42 +627,48 @@ describe('CollectionInsightsComponent', () => {
       },
     ]);
 
-    const entries = new Map<string, JournalEntry>([
+    const entries = new Map<string, JournalEntry[]>([
       [
-        'game:chrono-trigger-snes',
-        {
-          id: 1,
-          item_type: 'game',
-          item_id: 'chrono-trigger-snes',
-          purchase_date: '2018-05-10',
-          is_approximate_date: 0,
-          price_paid: 120.0,
-          merchant: 'eBay',
-        },
+        'release:chrono-trigger-snes',
+        [
+          {
+            id: 1,
+            release_id: 'chrono-trigger-snes',
+            toy_id: null,
+            purchase_date: '2018-05-10',
+            is_approximate_date: 0,
+            price_paid: 120.0,
+            merchant: 'eBay',
+          },
+        ],
       ],
       [
-        'game:smw-snes',
-        {
-          id: 2,
-          item_type: 'game',
-          item_id: 'smw-snes',
-          purchase_date: '2019-06-01',
-          is_approximate_date: 0,
-          price_paid: 40.0,
-          merchant: 'eBay',
-        },
+        'release:smw-snes',
+        [
+          {
+            id: 2,
+            release_id: 'smw-snes',
+            toy_id: null,
+            purchase_date: '2019-06-01',
+            is_approximate_date: 0,
+            price_paid: 40.0,
+            merchant: 'eBay',
+          },
+        ],
       ],
       [
-        'game:botw-switch',
-        {
-          id: 3,
-          item_type: 'game',
-          item_id: 'botw-switch',
-          purchase_date: '2020-02-01',
-          is_approximate_date: 0,
-          price_paid: 50.0,
-          merchant: 'Best Buy',
-        },
+        'release:botw-switch',
+        [
+          {
+            id: 3,
+            release_id: 'botw-switch',
+            toy_id: null,
+            purchase_date: '2020-02-01',
+            is_approximate_date: 0,
+            price_paid: 50.0,
+            merchant: 'Best Buy',
+          },
+        ],
       ],
     ]);
     mockJournalEntriesMap.set(entries);
@@ -910,19 +916,21 @@ describe('CollectionInsightsComponent', () => {
       },
     ]);
 
-    const journalMap = new Map<string, JournalEntry>();
-    journalMap.set('game:g-pub', {
-      id: 1,
-      item_type: 'game',
-      item_id: 'g-pub',
-      purchase_date: '2024-03-01',
-      is_approximate_date: 0,
-      price_paid: 45,
-      merchant: 'Secret eBay Seller',
-      gifted_by: null,
-      receipt_url: null,
-      notes: null,
-    });
+    const journalMap = new Map<string, JournalEntry[]>();
+    journalMap.set('release:g-pub', [
+      {
+        id: 1,
+        release_id: 'g-pub',
+        toy_id: null,
+        purchase_date: '2024-03-01',
+        is_approximate_date: 0,
+        price_paid: 45,
+        merchant: 'Secret eBay Seller',
+        gifted_by: null,
+        receipt_url: null,
+        notes: null,
+      },
+    ]);
     mockJournalEntriesMap.set(journalMap);
 
     const pricesMap = new Map<string, EphemeralMarketPrice>();

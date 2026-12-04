@@ -1916,45 +1916,45 @@ export function buildJournalEntriesFromSnapshot(
   const entries = snapshot.tables?.['journal_entries'] || [];
   return entries
     .filter((e) => Number(e['user_id']) === userId)
-    .sort((a, b) =>
-      String(b['updated_at'] || b['id'] || '').localeCompare(
-        String(a['updated_at'] || a['id'] || ''),
-      ),
-    );
+    .sort((a, b) => {
+      const aDate = String(a['purchase_date'] || '');
+      const bDate = String(b['purchase_date'] || '');
+      if (bDate !== aDate) return bDate.localeCompare(aDate);
+      return Number(b['id'] || 0) - Number(a['id'] || 0);
+    });
+}
+
+export function findJournalEntriesFromSnapshot(
+  snapshot: R2BackupSnapshot<SnapshotTables>,
+  userId: number,
+  releaseId: string | null,
+  toyId: string | null,
+): Array<Record<string, unknown>> {
+  const entries = snapshot.tables?.['journal_entries'] || [];
+  return entries
+    .filter((e) => {
+      if (Number(e['user_id']) !== userId) return false;
+      if (releaseId) return String(e['release_id'] || '') === releaseId;
+      if (toyId) return String(e['toy_id'] || '') === toyId;
+      return false;
+    })
+    .sort((a, b) => {
+      const aDate = String(a['purchase_date'] || '');
+      const bDate = String(b['purchase_date'] || '');
+      if (bDate !== aDate) return bDate.localeCompare(aDate);
+      return Number(b['id'] || 0) - Number(a['id'] || 0);
+    });
 }
 
 export function findJournalEntryFromSnapshot(
   snapshot: R2BackupSnapshot<SnapshotTables>,
   userId: number,
-  itemType: string,
-  itemId: string,
+  releaseId: string | null,
+  toyId: string | null,
 ): Record<string, unknown> | null {
-  let canonicalId = itemId;
-  if (itemType === 'game') {
-    const rel = (snapshot.tables?.['game_releases'] || []).find(
-      (r) => String(r['id']) === itemId,
-    );
-    if (rel && rel['game_id'] !== undefined && rel['game_id'] !== null) {
-      canonicalId = String(rel['game_id']);
-    } else {
-      const g = (snapshot.tables?.['games'] || []).find(
-        (item) =>
-          String(item['id']) === itemId || String(item['stable_id']) === itemId,
-      );
-      if (g && g['stable_id'] !== undefined && g['stable_id'] !== null) {
-        canonicalId = String(g['stable_id']);
-      }
-    }
-  }
-  const entries = snapshot.tables?.['journal_entries'] || [];
   return (
-    entries.find(
-      (e) =>
-        Number(e['user_id']) === userId &&
-        String(e['item_type'] || '') === itemType &&
-        (String(e['item_id'] || '') === itemId ||
-          String(e['item_id'] || '') === canonicalId),
-    ) || null
+    findJournalEntriesFromSnapshot(snapshot, userId, releaseId, toyId)[0] ||
+    null
   );
 }
 

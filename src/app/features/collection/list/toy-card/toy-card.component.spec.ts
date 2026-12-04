@@ -154,8 +154,8 @@ describe('ToyCardComponent', () => {
       entries: [
         {
           id: 2,
-          item_type: 'toy',
-          item_id: 'mario-smash-amiibo',
+          release_id: null,
+          toy_id: 'mario-smash-amiibo',
           purchase_date: '2014-12-25',
           is_approximate_date: 0,
           price_paid: 0,

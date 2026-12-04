@@ -1493,7 +1493,7 @@ describe('Worker API Logic', () => {
 
       const getRes = await worker.fetch(
         new Request(
-          'https://tracker.example.com/api/journal?item_type=game&item_id=mario',
+          'https://tracker.example.com/api/journal?release_id=gb-mario',
         ),
         lockedEnv,
       );
@@ -1522,8 +1522,7 @@ describe('Worker API Logic', () => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            item_type: 'game',
-            item_id: 'mario',
+            release_id: 'gb-mario',
             price_paid: 19.99,
           }),
         }),
@@ -1532,15 +1531,14 @@ describe('Worker API Logic', () => {
       expect(postRes.status).toBe(401);
     });
 
-    it('normalizes merchant names, approximate dates, receipt URLs, and canonical game IDs on save, read, and delete', async () => {
+    it('normalizes merchant names, approximate dates, receipt URLs, and supports multiple copies per release_id on save, edit, read, and delete', async () => {
       // Request from localhost is authorized in dev/test mode
       const postRes = await worker.fetch(
         new Request('http://localhost/api/journal', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            item_type: 'game',
-            item_id: 'gb-mario', // Release ID that resolves to canonical game ID 'mario'
+            release_id: 'gb-mario',
             purchase_date: '~2009-06',
             price_paid: 4.1,
             merchant: 'eBay (hrlcksgames)',
@@ -1556,8 +1554,9 @@ describe('Worker API Logic', () => {
       const savedData = (await postRes.json()) as {
         success: boolean;
         entry: {
-          item_type: string;
-          item_id: string;
+          id: number;
+          release_id: string | null;
+          toy_id: string | null;
           purchase_date: string;
           is_approximate_date: number;
           price_paid: number;
@@ -1567,7 +1566,8 @@ describe('Worker API Logic', () => {
         };
       };
       expect(savedData.success).toBe(true);
-      expect(savedData.entry.item_id).toBe('1');
+      expect(savedData.entry.release_id).toBe('gb-mario');
+      expect(savedData.entry.toy_id).toBeNull();
       expect(savedData.entry.purchase_date).toBe('2009-06');
       expect(savedData.entry.is_approximate_date).toBe(1);
       expect(savedData.entry.price_paid).toBe(4.1);
@@ -1576,30 +1576,36 @@ describe('Worker API Logic', () => {
         'https://mail.google.com/mail/u/0/#all/16867f8a6f04196d',
       );
 
-      // Querying via release ID 'gb-mario' resolves to canonical numeric stable_id '1' entry
+      const firstEntryId = savedData.entry.id;
+
       const getRes = await worker.fetch(
-        new Request(
-          'http://localhost/api/journal?item_type=game&item_id=gb-mario',
-        ),
+        new Request('http://localhost/api/journal?release_id=gb-mario'),
         mockEnv,
       );
       expect(getRes.status).toBe(200);
       const getData = (await getRes.json()) as {
         authorized: boolean;
-        entry: { item_id: string; merchant: string; receipt_url: string };
+        entry: {
+          id: number;
+          release_id: string;
+          merchant: string;
+          receipt_url: string;
+        };
+        entries: Array<{ id: number }>;
       };
       expect(getData.authorized).toBe(true);
-      expect(getData.entry.item_id).toBe('1');
+      expect(getData.entry.release_id).toBe('gb-mario');
       expect(getData.entry.merchant).toBe('eBay');
+      expect(getData.entries).toHaveLength(1);
 
-      // Update with a non-Gmail external receipt link
+      // Update copy #1 in place using id
       const updateRes = await worker.fetch(
         new Request('http://localhost/api/journal', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            item_type: 'game',
-            item_id: 'mario',
+            id: firstEntryId,
+            release_id: 'gb-mario',
             purchase_date: 'Around 2013',
             price_paid: 0,
             merchant: 'Best Buy',
@@ -1612,18 +1618,41 @@ describe('Worker API Logic', () => {
       expect(updateRes.status).toBe(200);
       const updated = (await updateRes.json()) as {
         entry: {
+          id: number;
           purchase_date: string;
           is_approximate_date: number;
           receipt_url: string;
         };
       };
+      expect(updated.entry.id).toBe(firstEntryId);
       expect(updated.entry.purchase_date).toBe('2013');
       expect(updated.entry.is_approximate_date).toBe(1);
       expect(updated.entry.receipt_url).toBe(
         'https://www.bestbuy.com/orders/12345',
       );
 
-      // List all entries
+      // Add a second copy on the same release_id by omitting id
+      const secondCopyRes = await worker.fetch(
+        new Request('http://localhost/api/journal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            release_id: 'gb-mario',
+            purchase_date: '2024-05-01',
+            price_paid: 45,
+            merchant: 'Local Game Store',
+            notes: 'CIB second copy',
+          }),
+        }),
+        mockEnv,
+      );
+      expect(secondCopyRes.status).toBe(200);
+      const secondCopy = (await secondCopyRes.json()) as {
+        entry: { id: number; merchant: string };
+      };
+      expect(secondCopy.entry.id).not.toBe(firstEntryId);
+
+      // List all entries (now 2 copies)
       const listRes = await worker.fetch(
         new Request('http://localhost/api/journal/entries'),
         mockEnv,
@@ -1633,14 +1662,32 @@ describe('Worker API Logic', () => {
         entries: unknown[];
       };
       expect(listData.authorized).toBe(true);
-      expect(listData.entries).toHaveLength(1);
+      expect(listData.entries).toHaveLength(2);
 
-      // Delete entry
+      // Delete only the first copy by ?id=
+      const delOneRes = await worker.fetch(
+        new Request(`http://localhost/api/journal?id=${firstEntryId}`, {
+          method: 'DELETE',
+        }),
+        mockEnv,
+      );
+      expect(delOneRes.status).toBe(200);
+
+      const afterFirstDel = (await (
+        await worker.fetch(
+          new Request('http://localhost/api/journal/entries'),
+          mockEnv,
+        )
+      ).json()) as { entries: Array<{ id: number }> };
+      expect(afterFirstDel.entries.map((e) => e.id)).toEqual([
+        secondCopy.entry.id,
+      ]);
+
+      // Delete remaining by ?release_id=
       const delRes = await worker.fetch(
-        new Request(
-          'http://localhost/api/journal?item_type=game&item_id=gb-mario',
-          { method: 'DELETE' },
-        ),
+        new Request('http://localhost/api/journal?release_id=gb-mario', {
+          method: 'DELETE',
+        }),
         mockEnv,
       );
       expect(delRes.status).toBe(200);
@@ -2991,8 +3038,8 @@ describe('Worker API Logic', () => {
            VALUES (1, 'del-game-usa', 1), (1, 'del-game-eu', 2)`,
         ).run();
         db.prepare(
-          `INSERT INTO journal_entries (user_id, item_type, item_id, notes)
-           VALUES (1, 'game', 'del-game', 'bought at a flea market')`,
+          `INSERT INTO journal_entries (user_id, release_id, toy_id, notes)
+           VALUES (1, 'del-game-usa', NULL, 'bought at a flea market')`,
         ).run();
       });
 
@@ -3038,7 +3085,7 @@ describe('Worker API Logic', () => {
         expect(
           db
             .prepare(
-              `SELECT 1 FROM journal_entries WHERE item_type = 'game' AND item_id = 'del-game'`,
+              `SELECT 1 FROM journal_entries WHERE release_id = 'del-game-usa'`,
             )
             .get(),
         ).toBeDefined();
@@ -4339,8 +4386,7 @@ describe('Worker API Logic', () => {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                item_type: 'game',
-                item_id: 'mario',
+                release_id: 'gb-mario',
                 receipt_url: 'javascript:alert(1)',
               }),
             }),
@@ -4349,7 +4395,7 @@ describe('Worker API Logic', () => {
           expect(badUrlJournalRes.status).toBe(200);
           const journalRow = db
             .prepare(
-              `SELECT receipt_url FROM journal_entries WHERE item_type = 'game' AND item_id = 'mario'`,
+              `SELECT receipt_url FROM journal_entries WHERE release_id = 'gb-mario'`,
             )
             .get() as { receipt_url: string | null } | undefined;
           expect(journalRow?.receipt_url ?? null).toBeNull();
@@ -4547,8 +4593,8 @@ describe('Worker API Logic', () => {
                  (1, 'ff7-rev0-d2', 1, 0, 1, 1);
           INSERT INTO user_games (user_id, game_id, play_status, queued)
           VALUES (1, 50, 2, 1);
-          INSERT INTO journal_entries (user_id, item_type, item_id, purchase_date, price_paid, merchant)
-          VALUES (1, 'game', 'ff7-ps1', '1997-09-07', 49.99, 'EB Games');
+          INSERT INTO journal_entries (user_id, release_id, toy_id, purchase_date, price_paid, merchant)
+          VALUES (1, 'ff7-rev0-d1', NULL, '1997-09-07', 49.99, 'EB Games');
         `);
 
         const token = await signSession(
@@ -4654,11 +4700,15 @@ describe('Worker API Logic', () => {
 
         const journal = db
           .prepare(
-            "SELECT item_id, price_paid, merchant FROM journal_entries WHERE user_id = 1 AND item_id = 'ff7-ps1'",
+            "SELECT release_id, price_paid, merchant FROM journal_entries WHERE user_id = 1 AND release_id = 'ff7-rev1-d1'",
           )
-          .get() as { item_id: string; price_paid: number; merchant: string };
+          .get() as {
+          release_id: string;
+          price_paid: number;
+          merchant: string;
+        };
         expect(journal).toEqual({
-          item_id: 'ff7-ps1',
+          release_id: 'ff7-rev1-d1',
           price_paid: 49.99,
           merchant: 'EB Games',
         });
@@ -6899,8 +6949,8 @@ describe('Worker API Logic', () => {
             (1, '9702-2', 2, 0, 0),
             (1, '9703-1', 2, 0, 0),
             (1, '9706-1', 2, 0, 0);
-          INSERT INTO journal_entries (user_id, item_type, item_id, notes)
-          VALUES (1, 'game', '9702', 'Duplicate journal note');
+          INSERT INTO journal_entries (user_id, release_id, toy_id, notes)
+          VALUES (1, '9702-1', NULL, 'Duplicate journal note');
         `);
 
         stubIgdbFetch({
@@ -6989,10 +7039,10 @@ describe('Worker API Logic', () => {
 
           const migratedJournal = db
             .prepare(
-              "SELECT item_id FROM journal_entries WHERE user_id = 1 AND notes = 'Duplicate journal note'",
+              "SELECT release_id FROM journal_entries WHERE user_id = 1 AND notes = 'Duplicate journal note'",
             )
-            .get() as { item_id: string };
-          expect(migratedJournal.item_id).toBe('9703');
+            .get() as { release_id: string };
+          expect(migratedJournal.release_id).toBe('9703-1');
 
           // Compilation 9706 was NOT merged into single game 9703
           const g9706 = db
@@ -8300,7 +8350,7 @@ describe('Worker API Logic', () => {
       const cookieHeader = `${HOST_SESSION_COOKIE}=${token}`;
 
       db.prepare(
-        `INSERT INTO journal_entries (user_id, item_type, item_id, merchant, price_paid) VALUES (1, 'game', '1', 'Retro Shop', 39.99)`,
+        `INSERT INTO journal_entries (user_id, release_id, toy_id, merchant, price_paid) VALUES (1, 'gb-mario', NULL, 'Retro Shop', 39.99)`,
       ).run();
 
       await performScheduledBackup(mockEnv);
@@ -9209,7 +9259,7 @@ describe('Worker API Logic', () => {
           `INSERT INTO game_releases (id, game_id, region) VALUES ('journal-test-rel', 50, 'USA')`,
         ).run();
         db.prepare(
-          `INSERT INTO journal_entries (user_id, item_type, item_id, merchant, price_paid) VALUES (1, 'game', 'journal-test-game', 'Shop A', 49.99)`,
+          `INSERT INTO journal_entries (user_id, release_id, toy_id, merchant, price_paid) VALUES (1, 'journal-test-rel', NULL, 'Shop A', 49.99)`,
         ).run();
 
         const preparedSqls: string[] = [];
@@ -9276,8 +9326,7 @@ describe('Worker API Logic', () => {
               Cookie: cookieHeader,
             },
             body: JSON.stringify({
-              item_type: 'game',
-              item_id: 'journal-test-game',
+              release_id: 'journal-test-rel',
               merchant: 'Shop B',
               price_paid: 29.99,
             }),
@@ -14163,21 +14212,24 @@ describe('Worker API Logic', () => {
       }
     });
 
-    it('refuses mergeDuplicateGameIntoTarget when both source and target hold journal_entries for the same user', async () => {
+    it('preserves and repoints release-scoped journal_entries when mergeDuplicateGameIntoTarget consolidates or dedupes releases', async () => {
       db.exec(`
         INSERT OR IGNORE INTO platforms (id, name, display_name, igdb_id) VALUES (49, 'xboxone', 'Xbox One', 49);
         INSERT INTO games (stable_id, id, title, platform_id, igdb_id) VALUES
           (9101, '9101', 'Slime Rancher', 49, 16287),
           (9102, '9102', 'Slime Rancher: Deluxe Edition', 49, NULL);
-        INSERT INTO game_releases (id, game_id, region) VALUES
-          ('9101-1', 9101, 'USA'),
-          ('9102-1', 9102, 'USA');
+        INSERT INTO game_releases (id, game_id, region, variants, rom_crc) VALUES
+          ('9101-1', 9101, 'USA', NULL, 'CRC11111'),
+          ('9102-1', 9102, 'USA', NULL, 'CRC11111'),
+          ('9102-2', 9102, 'USA', 'Collector Edition', 'CRC22222');
         INSERT INTO user_game_releases (user_id, release_id, ownership_status, has_media) VALUES
           (1, '9101-1', 1, 1),
-          (1, '9102-1', 1, 1);
-        INSERT INTO journal_entries (user_id, item_type, item_id, purchase_date, price_paid, merchant) VALUES
-          (1, 'game', '9101', '2021-01-05', 12.13, 'eBay'),
-          (1, 'game', '9102', '2020-12-30', 32.61, 'Amazon');
+          (1, '9102-1', 1, 1),
+          (1, '9102-2', 1, 1);
+        INSERT INTO journal_entries (user_id, release_id, toy_id, purchase_date, price_paid, merchant) VALUES
+          (1, '9101-1', NULL, '2021-01-05', 12.13, 'eBay'),
+          (1, '9102-1', NULL, '2020-12-30', 32.61, 'Amazon'),
+          (1, '9102-2', NULL, '2022-04-15', 79.99, 'Limited Run Games');
       `);
 
       const res = await mergeDuplicateGameIntoTarget(mockEnv, {
@@ -14191,18 +14243,19 @@ describe('Worker API Logic', () => {
         extractedVariantOverride: 'Deluxe Edition',
       });
 
-      expect(res.merged).toBe(false);
+      expect(res.merged).toBe(true);
       expect(
         db.prepare(`SELECT stable_id FROM games WHERE stable_id = 9102`).get(),
-      ).toBeTruthy();
+      ).toBeUndefined();
       const journals = db
         .prepare(
-          `SELECT item_id, merchant FROM journal_entries WHERE user_id = 1 AND item_type = 'game' AND item_id IN ('9101', '9102') ORDER BY item_id`,
+          `SELECT release_id, merchant FROM journal_entries WHERE user_id = 1 AND release_id IN ('9101-1', '9102-1', '9102-2') ORDER BY id`,
         )
         .all();
       expect(journals).toEqual([
-        { item_id: '9101', merchant: 'eBay' },
-        { item_id: '9102', merchant: 'Amazon' },
+        { release_id: '9101-1', merchant: 'eBay' },
+        { release_id: '9101-1', merchant: 'Amazon' },
+        { release_id: '9102-2', merchant: 'Limited Run Games' },
       ]);
     });
 

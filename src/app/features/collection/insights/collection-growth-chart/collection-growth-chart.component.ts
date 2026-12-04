@@ -20,7 +20,6 @@ import {
 import {
   EphemeralMarketPrice,
   Game,
-  JournalEntry,
   Platform,
   Toy,
 } from '../../../../core/models/collection.models';
@@ -29,6 +28,7 @@ import {
   GrowthGranularity,
   GrowthTimeBucket,
   GrowthTimeRange,
+  JournalEntriesMap,
   computeCollectionGrowthSeries,
 } from '../../../../core/models/provenance-analytics';
 import { CollectionService } from '../../../../core/services/collection.service';
@@ -77,7 +77,7 @@ export class CollectionGrowthChartComponent {
     () => this.collectionService.marketPricingConfigured?.() === false,
   );
 
-  private readonly journalMap = computed<ReadonlyMap<string, JournalEntry>>(
+  private readonly journalMap = computed<JournalEntriesMap>(
     () => this.collectionService.journalEntriesMap?.() ?? new Map(),
   );
 

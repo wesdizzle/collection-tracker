@@ -269,8 +269,8 @@ describe('GameCardComponent', () => {
       entries: [
         {
           id: 1,
-          item_type: 'game',
-          item_id: 'super-mario-galaxy-wii',
+          release_id: 'super-mario-galaxy-wii',
+          toy_id: null,
           purchase_date: '2018-05-10',
           is_approximate_date: 0,
           price_paid: 45,

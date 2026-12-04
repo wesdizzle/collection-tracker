@@ -1491,15 +1491,35 @@
             </h2>
             <div class="flex items-center gap-sm">
               @if (!isEditingJournal()) {
+                @if (journalEntries().length === 1) {
+                  <button
+                    type="button"
+                    class="btn-journal-action"
+                    (click)="openJournalEditor(journalEntries()[0])"
+                    data-testid="btn-edit-journal"
+                  >
+                    <app-icon name="edit" [size]="14" />
+                    <span>Edit Provenance</span>
+                  </button>
+                }
                 <button
                   type="button"
                   class="btn-journal-action"
-                  (click)="openJournalEditor()"
-                  data-testid="btn-edit-journal"
+                  (click)="openJournalEditor(null)"
+                  [attr.data-testid]="
+                    journalEntries().length > 0
+                      ? 'btn-add-journal-copy'
+                      : 'btn-edit-journal'
+                  "
                 >
-                  <app-icon name="edit" [size]="14" />
+                  <app-icon
+                    [name]="journalEntries().length > 0 ? 'copy' : 'edit'"
+                    [size]="14"
+                  />
                   <span>{{
-                    journalEntry() ? 'Edit Provenance' : 'Record Provenance'
+                    journalEntries().length > 0
+                      ? 'Add Copy'
+                      : 'Record Provenance'
                   }}</span>
                 </button>
               }
@@ -1671,7 +1691,7 @@
                 class="journal-editor-actions flex justify-between items-center mt-md"
               >
                 <div>
-                  @if (journalEntry()) {
+                  @if (editingJournalEntryId() !== null) {
                     <button
                       type="button"
                       class="btn-journal-delete"
@@ -1703,103 +1723,139 @@
                 </div>
               </div>
             </div>
-          } @else if (journalEntry(); as entry) {
-            <div
-              class="pricing-grid journal-revealed-grid"
-              data-testid="journal-revealed-state"
-            >
-              <div class="price-tier-card has-price">
-                <span class="tier-label">Acquired Date</span>
-                <span
-                  class="tier-price text-lg"
-                  data-testid="journal-date-display"
-                >
-                  {{
-                    formatAcquisitionDate(
-                      entry.purchase_date,
-                      entry.is_approximate_date
-                    )
-                  }}
-                </span>
-                <span class="tier-sub">
-                  {{
-                    isApproximateEntry(entry)
-                      ? 'Approximate Date'
-                      : entry.purchase_date
-                        ? 'Verified Purchase Date'
-                        : 'Date Unrecorded'
-                  }}
-                </span>
-              </div>
-
-              <div class="price-tier-card has-price">
-                <span class="tier-label">Price Paid</span>
-                <span class="tier-price" data-testid="journal-price-display">
-                  {{
-                    entry.price_paid !== null && entry.price_paid !== undefined
-                      ? '$' + entry.price_paid.toFixed(2)
-                      : 'Unrecorded'
-                  }}
-                </span>
-                <span class="tier-sub flex items-center gap-2xs">
-                  @if (entry.gifted_by) {
-                    <app-icon name="gift" [size]="12" />
-                    <span>Gifted by {{ entry.gifted_by }}</span>
-                  } @else if (entry.price_paid === 0) {
-                    <span>Free / Pack-in / Redeemed</span>
-                  } @else {
-                    <span>Actual Cost Basis (USD)</span>
-                  }
-                </span>
-              </div>
-
-              <div class="price-tier-card has-price">
-                <span class="tier-label">Merchant / Source</span>
-                <span
-                  class="tier-price text-lg"
-                  data-testid="journal-merchant-display"
-                >
-                  {{
-                    entry.merchant ||
-                      (entry.gifted_by
-                        ? 'Gift (' + entry.gifted_by + ')'
-                        : 'Unrecorded')
-                  }}
-                </span>
-                <span class="tier-sub">
-                  @if (entry.receipt_url) {
-                    <a
-                      [href]="entry.receipt_url"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="receipt-deeplink"
-                      data-testid="journal-receipt-link"
-                    >
-                      <app-icon name="mail" [size]="12" />
-                      <span>View Source Receipt ↗</span>
-                    </a>
-                  } @else {
-                    <span>Acquisition Channel</span>
-                  }
-                </span>
-              </div>
-            </div>
-
-            @if (entry.notes) {
-              <div
-                class="journal-notes-callout mt-md p-sm rounded-md"
-                data-testid="journal-notes-display"
-              >
+          } @else if (journalEntries().length > 0) {
+            <div class="journal-copies-list flex flex-col gap-md">
+              @for (
+                entry of journalEntries();
+                track entry.id;
+                let idx = $index
+              ) {
                 <div
-                  class="text-xs font-bold uppercase tracking-wider text-secondary mb-2xs"
+                  class="journal-copy-block"
+                  [class.journal-copy-multi]="journalEntries().length > 1"
                 >
-                  Provenance & Acquisition Notes
+                  @if (journalEntries().length > 1) {
+                    <div
+                      class="journal-copy-header flex justify-between items-center mb-sm"
+                    >
+                      <span
+                        class="text-xs font-bold uppercase tracking-wider text-secondary"
+                        >Copy #{{ idx + 1 }}</span
+                      >
+                      <button
+                        type="button"
+                        class="btn-journal-action"
+                        (click)="openJournalEditor(entry)"
+                        data-testid="btn-edit-journal-copy"
+                      >
+                        <app-icon name="edit" [size]="13" />
+                        <span>Edit</span>
+                      </button>
+                    </div>
+                  }
+                  <div
+                    class="pricing-grid journal-revealed-grid"
+                    data-testid="journal-revealed-state"
+                  >
+                    <div class="price-tier-card has-price">
+                      <span class="tier-label">Acquired Date</span>
+                      <span
+                        class="tier-price text-lg"
+                        data-testid="journal-date-display"
+                      >
+                        {{
+                          formatAcquisitionDate(
+                            entry.purchase_date,
+                            entry.is_approximate_date
+                          )
+                        }}
+                      </span>
+                      <span class="tier-sub">
+                        {{
+                          isApproximateEntry(entry)
+                            ? 'Approximate Date'
+                            : entry.purchase_date
+                              ? 'Verified Purchase Date'
+                              : 'Date Unrecorded'
+                        }}
+                      </span>
+                    </div>
+
+                    <div class="price-tier-card has-price">
+                      <span class="tier-label">Price Paid</span>
+                      <span
+                        class="tier-price"
+                        data-testid="journal-price-display"
+                      >
+                        {{
+                          entry.price_paid !== null &&
+                          entry.price_paid !== undefined
+                            ? '$' + entry.price_paid.toFixed(2)
+                            : 'Unrecorded'
+                        }}
+                      </span>
+                      <span class="tier-sub flex items-center gap-2xs">
+                        @if (entry.gifted_by) {
+                          <app-icon name="gift" [size]="12" />
+                          <span>Gifted by {{ entry.gifted_by }}</span>
+                        } @else if (entry.price_paid === 0) {
+                          <span>Free / Pack-in / Redeemed</span>
+                        } @else {
+                          <span>Actual Cost Basis (USD)</span>
+                        }
+                      </span>
+                    </div>
+
+                    <div class="price-tier-card has-price">
+                      <span class="tier-label">Merchant / Source</span>
+                      <span
+                        class="tier-price text-lg"
+                        data-testid="journal-merchant-display"
+                      >
+                        {{
+                          entry.merchant ||
+                            (entry.gifted_by
+                              ? 'Gift (' + entry.gifted_by + ')'
+                              : 'Unrecorded')
+                        }}
+                      </span>
+                      <span class="tier-sub">
+                        @if (entry.receipt_url) {
+                          <a
+                            [href]="entry.receipt_url"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="receipt-deeplink"
+                            data-testid="journal-receipt-link"
+                          >
+                            <app-icon name="mail" [size]="12" />
+                            <span>View Source Receipt ↗</span>
+                          </a>
+                        } @else {
+                          <span>Acquisition Channel</span>
+                        }
+                      </span>
+                    </div>
+                  </div>
+
+                  @if (entry.notes) {
+                    <div
+                      class="journal-notes-callout mt-md p-sm rounded-md"
+                      data-testid="journal-notes-display"
+                    >
+                      <div
+                        class="text-xs font-bold uppercase tracking-wider text-secondary mb-2xs"
+                      >
+                        Provenance & Acquisition Notes
+                      </div>
+                      <div class="text-sm text-on-surface leading-normal">
+                        {{ entry.notes }}
+                      </div>
+                    </div>
+                  }
                 </div>
-                <div class="text-sm text-on-surface leading-normal">
-                  {{ entry.notes }}
-                </div>
-              </div>
-            }
+              }
+            </div>
           } @else {
             <div
               class="journal-empty-card p-md rounded-lg border border-outline-variant bg-surface-container-low flex flex-col md:flex-row items-start md:items-center justify-between gap-md"
@@ -1807,7 +1863,7 @@
             >
               <div>
                 <div class="font-semibold text-sm">
-                  No acquisition provenance recorded for this item yet.
+                  No acquisition provenance recorded for this release yet.
                 </div>
                 <div class="text-xs text-secondary mt-2xs">
                   Record the purchase date, price paid, merchant, and source
@@ -1817,7 +1873,7 @@
               <button
                 type="button"
                 class="btn-journal-action"
-                (click)="openJournalEditor()"
+                (click)="openJournalEditor(null)"
               >
                 <app-icon name="edit" [size]="14" />
                 <span>Record Provenance</span>

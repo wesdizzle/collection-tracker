@@ -2849,68 +2849,6 @@ export async function mergeDuplicateGameIntoTarget(
     };
   }
 
-  // Pre-flight guard: never merge if any user holds journal_entries on BOTH source and target,
-  // so purchase receipts on distinct editions/releases are never silently deleted.
-  const pendingJournalMoves: number[] = [];
-  try {
-    const usersRes = await env.DB.prepare(
-      `SELECT id FROM users WHERE id > 0`,
-    ).all<{ id: number }>();
-    const tgtSlugRow = await env.DB.prepare(
-      `SELECT id FROM games WHERE stable_id = ?`,
-    )
-      .bind(params.targetStableId)
-      .first<{ id: string | null }>();
-    const srcItemIds = Array.from(
-      new Set(
-        [String(params.sourceStableId), params.sourceSlug].filter(Boolean),
-      ),
-    );
-    const tgtItemIds = Array.from(
-      new Set(
-        [String(params.targetStableId), tgtSlugRow?.id || ''].filter(Boolean),
-      ),
-    );
-    for (const u of usersRes.results || []) {
-      let srcHasAny = false;
-      const srcIdsForUser: number[] = [];
-      for (const srcItemId of srcItemIds) {
-        const srcJ = await env.DB.prepare(
-          `SELECT id FROM journal_entries
-           WHERE user_id = ? AND item_type = 'game' AND item_id = ?
-           LIMIT 1`,
-        )
-          .bind(u.id, srcItemId)
-          .first<{ id: number }>();
-        if (srcJ?.id) {
-          srcHasAny = true;
-          srcIdsForUser.push(srcJ.id);
-        }
-      }
-      if (!srcHasAny) continue;
-      for (const tgtItemId of tgtItemIds) {
-        const tgtJ = await env.DB.prepare(
-          `SELECT id FROM journal_entries
-           WHERE user_id = ? AND item_type = 'game' AND item_id = ?
-           LIMIT 1`,
-        )
-          .bind(u.id, tgtItemId)
-          .first<{ id: number }>();
-        if (tgtJ?.id) {
-          return {
-            merged: false,
-            writesUsed: 0,
-            movedReleases: 0,
-            dedupedReleases: 0,
-          };
-        }
-      }
-      pendingJournalMoves.push(...srcIdsForUser);
-    }
-  } catch {
-    // Minimal test schemas may omit journal_entries/users
-  }
-
   const tgtByCanonId = new Map<number, MergeReleaseRow>();
   const tgtCrcOwner = new Map<string, MergeReleaseRow>();
   for (const tr of tgtRels) {
@@ -3236,6 +3174,18 @@ export async function mergeDuplicateGameIntoTarget(
         writesUsed += 7;
       }
 
+      try {
+        await env.DB.prepare(
+          `UPDATE journal_entries
+           SET release_id = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE release_id = ?`,
+        )
+          .bind(existingTargetRelId, sr.id)
+          .run();
+      } catch {
+        // Minimal test schemas may omit journal_entries
+      }
+
       await env.DB.prepare(`DELETE FROM game_releases WHERE id = ?`)
         .bind(sr.id)
         .run();
@@ -3317,6 +3267,17 @@ export async function mergeDuplicateGameIntoTarget(
           )
             .bind(fallbackTgt.id, sr.id)
             .run();
+          try {
+            await env.DB.prepare(
+              `UPDATE journal_entries
+               SET release_id = ?, updated_at = CURRENT_TIMESTAMP
+               WHERE release_id = ?`,
+            )
+              .bind(fallbackTgt.id, sr.id)
+              .run();
+          } catch {
+            // Minimal test schemas may omit journal_entries
+          }
         }
         await env.DB.prepare(`DELETE FROM game_releases WHERE id = ?`)
           .bind(sr.id)
@@ -3351,19 +3312,6 @@ export async function mergeDuplicateGameIntoTarget(
       .bind(params.sourceStableId)
       .run();
     writesUsed += (srcUgRes.results?.length ?? 0) * 2;
-  }
-
-  // Migrate conflict-free journal_entries onto targetStableId (conflicts rejected pre-flight)
-  if (pendingJournalMoves.length > 0) {
-    const tgtItemId = String(params.targetStableId);
-    for (const journalId of pendingJournalMoves) {
-      await env.DB.prepare(
-        `UPDATE journal_entries SET item_id = ? WHERE id = ?`,
-      )
-        .bind(tgtItemId, journalId)
-        .run();
-      writesUsed += 2;
-    }
   }
 
   // Migrate price_query_overrides by primary key

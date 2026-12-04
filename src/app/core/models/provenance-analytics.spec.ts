@@ -9,7 +9,9 @@ import {
   getMarketPriceKey,
 } from './collection.models';
 import {
+  buildJournalEntriesMap,
   computeCollectionGrowthSeries,
+  findGameJournalEntries,
   findGameJournalEntry,
   findToyJournalEntry,
   formatCompactProvenanceBadge,
@@ -63,8 +65,8 @@ function makeToy(overrides: Partial<Toy> = {}): Toy {
 function makeEntry(overrides: Partial<JournalEntry> = {}): JournalEntry {
   return {
     id: 1,
-    item_type: 'game',
-    item_id: 'game-1-switch',
+    release_id: 'game-1-switch',
+    toy_id: null,
     purchase_date: '2024-02-10',
     is_approximate_date: 0,
     price_paid: 59.99,
@@ -157,19 +159,40 @@ describe('provenance-analytics', () => {
   });
 
   describe('lookup and compact badge formatting', () => {
-    it('resolves game entries via game_id, id, or stable_id and toy entries via toy:id', () => {
-      const gEntry = makeEntry({ item_id: 'canonical-zelda' });
+    it('resolves game entries strictly by release_id and toy entries via toy:id without leaking to unowned sibling releases', () => {
+      const gEntry = makeEntry({
+        id: 10,
+        release_id: 'zelda-usa',
+        toy_id: null,
+      });
+      const ff7Disc2Entry = makeEntry({
+        id: 11,
+        release_id: 'ff7-disc2',
+        toy_id: null,
+        price_paid: 40,
+        merchant: 'eBay',
+      });
+      const ff7Disc1SecondCopy = makeEntry({
+        id: 12,
+        release_id: 'ff7-disc1',
+        toy_id: null,
+        price_paid: 45,
+        merchant: 'GameStop',
+      });
       const tEntry = makeEntry({
-        item_type: 'toy',
-        item_id: 'mario-amiibo',
+        id: 13,
+        release_id: null,
+        toy_id: 'mario-amiibo',
         merchant: null,
         gifted_by: 'Mom',
         price_paid: 0,
         purchase_date: '2016',
       });
-      const map = new Map<string, JournalEntry>([
-        ['game:canonical-zelda', gEntry],
-        ['toy:mario-amiibo', tEntry],
+      const map = buildJournalEntriesMap([
+        gEntry,
+        ff7Disc2Entry,
+        ff7Disc1SecondCopy,
+        tEntry,
       ]);
 
       expect(
@@ -178,6 +201,28 @@ describe('provenance-analytics', () => {
           map,
         ),
       ).toBe(gEntry);
+      // Unowned sibling edition sharing same game_id & stable_id must NOT inherit release provenance
+      expect(
+        findGameJournalEntry(
+          makeGame({ id: 'zelda-collector', game_id: 'canonical-zelda' }),
+          map,
+        ),
+      ).toBeNull();
+      // Multi-disc game resolves entries across its mediaItems discs
+      const multiDiscEntries = findGameJournalEntries(
+        makeGame({
+          id: 'ff7-disc1',
+          mediaItems: [
+            { id: 'ff7-disc1', label: 'Disc 1', hasMedia: 1 },
+            { id: 'ff7-disc2', label: 'Disc 2', hasMedia: 1 },
+          ],
+        }),
+        map,
+      );
+      expect(multiDiscEntries.map((e) => e.id)).toEqual([12, 11]);
+      expect(formatCompactProvenanceBadge(multiDiscEntries)?.text).toBe(
+        '2 copies · $85',
+      );
       expect(findToyJournalEntry(makeToy(), map)).toBe(tEntry);
 
       const gameBadge = formatCompactProvenanceBadge(gEntry);
@@ -410,12 +455,14 @@ describe('provenance-analytics', () => {
           stable_id: 1,
           id: 'g1-disc1',
           game_id: 'g1',
+          rom_name: 'Game 1 (USA) (Disc 1).iso',
           platform_id: 26,
         }),
         makeGame({
           stable_id: 1,
           id: 'g1-disc2',
           game_id: 'g1',
+          rom_name: 'Game 1 (USA) (Disc 2).iso',
           platform_id: 26,
         }),
         makeGame({ stable_id: 2, id: 'g2', game_id: 'g2', platform_id: 35 }),
@@ -428,33 +475,29 @@ describe('provenance-analytics', () => {
       ];
       const toys: Toy[] = [makeToy({ stable_id: 10, id: 't1' })];
 
-      const journalMap = new Map<string, JournalEntry>([
-        [
-          'game:g1',
-          makeEntry({
-            item_id: 'g1',
-            purchase_date: '2024-03-10',
-            price_paid: 40,
-          }),
-        ],
-        [
-          'game:g2',
-          makeEntry({
-            item_id: 'g2',
-            purchase_date: '2026-02-15',
-            price_paid: 60,
-          }),
-        ],
-        [
-          'toy:t1',
-          makeEntry({
-            item_type: 'toy',
-            item_id: 't1',
-            purchase_date: '2025',
-            is_approximate_date: 1,
-            price_paid: 15,
-          }),
-        ],
+      const journalMap = buildJournalEntriesMap([
+        makeEntry({
+          id: 1,
+          release_id: 'g1-disc1',
+          toy_id: null,
+          purchase_date: '2024-03-10',
+          price_paid: 40,
+        }),
+        makeEntry({
+          id: 2,
+          release_id: 'g2',
+          toy_id: null,
+          purchase_date: '2026-02-15',
+          price_paid: 60,
+        }),
+        makeEntry({
+          id: 3,
+          release_id: null,
+          toy_id: 't1',
+          purchase_date: '2025',
+          is_approximate_date: 1,
+          price_paid: 15,
+        }),
       ]);
 
       const marketPricesMap = new Map<string, EphemeralMarketPrice>([

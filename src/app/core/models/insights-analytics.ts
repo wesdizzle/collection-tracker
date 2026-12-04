@@ -11,10 +11,12 @@ import {
   isMarketPriceFresh,
 } from './collection.models';
 import {
-  findGameJournalEntry,
-  findToyJournalEntry,
+  JournalEntriesMap,
+  findGameJournalEntries,
+  findToyJournalEntries,
   getJournalPricePaidNumber,
   getProvenanceSourceLabel,
+  getTotalJournalPricePaidNumber,
   parseJournalDate,
 } from './provenance-analytics';
 
@@ -52,7 +54,7 @@ export interface ComputeScopedValuationParams {
   ownedGames: readonly Game[];
   ownedToys: readonly Toy[];
   platforms: readonly Platform[];
-  journalMap: ReadonlyMap<string, JournalEntry>;
+  journalMap: JournalEntriesMap;
   marketPricesMap: ReadonlyMap<string, EphemeralMarketPrice>;
   nowMs: number;
   scope: string;
@@ -82,7 +84,7 @@ export interface ScopedJournalSummary {
 export interface ComputeScopedJournalParams {
   ownedGames: readonly Game[];
   ownedToys: readonly Toy[];
-  journalMap: ReadonlyMap<string, JournalEntry>;
+  journalMap: JournalEntriesMap;
   scope: string;
 }
 
@@ -180,8 +182,9 @@ export function computeScopedValuation(
       if (platformId !== null && !gameMatchesPlatform(g, platformId)) {
         continue;
       }
-      const jEntry = findGameJournalEntry(g, journalMap);
-      const paidDollars = getJournalPricePaidNumber(jEntry);
+      const jEntries = findGameJournalEntries(g, journalMap);
+      const jEntry = jEntries[0] ?? null;
+      const paidDollars = getTotalJournalPricePaidNumber(jEntries);
       if (scope === 'with_cost_basis' && paidDollars === null) {
         continue;
       }
@@ -218,8 +221,9 @@ export function computeScopedValuation(
 
   if (includeToys) {
     for (const t of ownedToys) {
-      const jEntry = findToyJournalEntry(t, journalMap);
-      const paidDollars = getJournalPricePaidNumber(jEntry);
+      const jEntries = findToyJournalEntries(t, journalMap);
+      const jEntry = jEntries[0] ?? null;
+      const paidDollars = getTotalJournalPricePaidNumber(jEntries);
       if (scope === 'with_cost_basis' && paidDollars === null) {
         continue;
       }
@@ -372,41 +376,48 @@ export function computeScopedJournalSummary(
     { count: number; totalSpendDollars: number }
   >();
 
-  const accumulateEntry = (entry: JournalEntry | null) => {
-    const paidDollars = getJournalPricePaidNumber(entry);
-    if (scope === 'with_cost_basis' && paidDollars === null) {
+  const accumulateEntries = (entries: readonly JournalEntry[]) => {
+    const totalPaidDollars = getTotalJournalPricePaidNumber(entries);
+    if (scope === 'with_cost_basis' && totalPaidDollars === null) {
       return;
     }
 
     totalOwnedCount++;
-    if (!entry) {
+    if (entries.length === 0) {
       undatedCount++;
       return;
     }
     recordedCount++;
 
-    if (parseJournalDate(entry.purchase_date, entry.is_approximate_date)) {
+    if (
+      entries.some((e) =>
+        parseJournalDate(e.purchase_date, e.is_approximate_date),
+      )
+    ) {
       datedCount++;
     } else {
       undatedCount++;
     }
 
-    if (paidDollars !== null) {
-      totalTrackedSpendDollars += paidDollars;
-      if (paidDollars > 0) {
-        paidEntryCount++;
+    for (const entry of entries) {
+      const paidDollars = getJournalPricePaidNumber(entry);
+      if (paidDollars !== null) {
+        totalTrackedSpendDollars += paidDollars;
+        if (paidDollars > 0) {
+          paidEntryCount++;
+        }
       }
-    }
 
-    const merchantName = getProvenanceSourceLabel(entry);
-    if (merchantName) {
-      const cur = merchantCounts.get(merchantName) || {
-        count: 0,
-        totalSpendDollars: 0,
-      };
-      cur.count += 1;
-      cur.totalSpendDollars += paidDollars ?? 0;
-      merchantCounts.set(merchantName, cur);
+      const merchantName = getProvenanceSourceLabel(entry);
+      if (merchantName) {
+        const cur = merchantCounts.get(merchantName) || {
+          count: 0,
+          totalSpendDollars: 0,
+        };
+        cur.count += 1;
+        cur.totalSpendDollars += paidDollars ?? 0;
+        merchantCounts.set(merchantName, cur);
+      }
     }
   };
 
@@ -415,13 +426,13 @@ export function computeScopedJournalSummary(
       if (platformId !== null && !gameMatchesPlatform(g, platformId)) {
         continue;
       }
-      accumulateEntry(findGameJournalEntry(g, journalMap));
+      accumulateEntries(findGameJournalEntries(g, journalMap));
     }
   }
 
   if (includeToys) {
     for (const t of ownedToys) {
-      accumulateEntry(findToyJournalEntry(t, journalMap));
+      accumulateEntries(findToyJournalEntries(t, journalMap));
     }
   }
 

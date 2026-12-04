@@ -561,6 +561,12 @@ button.stat-pill {
 }
 
 /* Acquisition Journal & Provenance Styles */
+.journal-copy-multi {
+  padding: 0.9rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--m3-outline-variant);
+  background: var(--m3-surface-container-low);
+}
 .journal-revealed-grid {
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
 }

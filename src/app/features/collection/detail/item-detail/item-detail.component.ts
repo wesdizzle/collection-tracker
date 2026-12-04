@@ -49,6 +49,10 @@ import {
   STANDARD_MERCHANTS,
   formatJournalDate,
 } from '../../../../core/models/collection.models';
+import {
+  findGameJournalEntries,
+  findToyJournalEntries,
+} from '../../../../core/models/provenance-analytics';
 import { combineLatest, of, Observable } from 'rxjs';
 import { switchMap, catchError, startWith } from 'rxjs/operators';
 import { toSignal, toObservable } from '@angular/core/rxjs-interop';
@@ -89,6 +93,7 @@ export class ItemDetailComponent {
   public journalRefreshTrigger = signal<number>(0);
 
   public isEditingJournal = signal<boolean>(false);
+  public editingJournalEntryId = signal<number | null>(null);
   public journalSaving = signal<boolean>(false);
   public journalSaveError = signal<string | null>(null);
   public compatSearch = signal<string>('');
@@ -121,6 +126,7 @@ export class ItemDetailComponent {
     }
     this.route.paramMap.subscribe((params) => {
       this.isEditingJournal.set(false);
+      this.editingJournalEntryId.set(null);
       this.journalSaveError.set(null);
       this.compatSearch.set('');
       this.compatExpanded.set(false);
@@ -373,47 +379,53 @@ export class ItemDetailComponent {
     return `catalog-media-${itemType}-${safeId}`;
   });
 
+  public readonly activeJournalReleaseId = computed<string | null>(() => {
+    if (this.type() !== 'game') return null;
+    const g = this.game();
+    return this.routeReleaseId() || g?.id || g?.releases?.[0]?.id || null;
+  });
+
   /**
-   * Computed signal deriving the acquisition journal entry for the current game or toy
+   * Computed signal deriving all release- or toy-scoped acquisition journal entries
    * directly from CollectionService's already-loaded journal state.
    */
-  public journalEntry = computed<JournalEntry | null>(() => {
+  public journalEntries = computed<JournalEntry[]>(() => {
     this.journalRefreshTrigger();
     if (!this.collectionService.canShowPersonalState()) {
-      return null;
+      return [];
     }
     const itemType = this.type();
     if (itemType !== 'game' && itemType !== 'toy') {
-      return null;
+      return [];
     }
     const map = this.collectionService.journalEntriesMap();
     const idFromRoute = this.routeId();
     if (itemType === 'game') {
+      const targetReleaseId = this.activeJournalReleaseId();
+      if (!targetReleaseId) return [];
       const g = this.game();
-      const candidates = [
-        g?.game_id,
-        g?.id,
-        g?.stable_id !== undefined ? String(g.stable_id) : null,
-        idFromRoute,
-      ];
-      for (const candidate of candidates) {
-        if (candidate) {
-          const match = map.get(`game:${candidate}`);
-          if (match) return match;
-        }
-      }
-      return null;
+      const sameRelease = g && g.id === targetReleaseId;
+      return findGameJournalEntries(
+        {
+          id: targetReleaseId,
+          rom_name: sameRelease ? g.rom_name : null,
+          mediaItems: sameRelease ? g.mediaItems : undefined,
+          releases: sameRelease ? g.releases : undefined,
+        },
+        map,
+      );
     }
-    const t = this.toy();
-    const candidates = [t?.id, idFromRoute];
-    for (const candidate of candidates) {
-      if (candidate) {
-        const match = map.get(`toy:${candidate}`);
-        if (match) return match;
-      }
-    }
-    return null;
+    const toyId = this.toy()?.id || idFromRoute;
+    if (!toyId) return [];
+    return findToyJournalEntries({ id: toyId }, map);
   });
+
+  /**
+   * Primary acquisition journal entry for single-entry summary widgets (e.g. market price gain/loss).
+   */
+  public journalEntry = computed<JournalEntry | null>(
+    () => this.journalEntries()[0] ?? null,
+  );
 
   formatAcquisitionDate(
     dateStr?: string | null,
@@ -429,8 +441,9 @@ export class ItemDetailComponent {
     return /^\d{4}(-\d{2})?$/.test(d);
   }
 
-  openJournalEditor(): void {
-    const entry = this.journalEntry();
+  openJournalEditor(entryToEdit: JournalEntry | null = null): void {
+    const entry = entryToEdit;
+    this.editingJournalEntryId.set(entry ? entry.id : null);
     this.journalSaveError.set(null);
 
     if (entry) {
@@ -500,6 +513,7 @@ export class ItemDetailComponent {
 
   cancelJournalEdit(): void {
     this.isEditingJournal.set(false);
+    this.editingJournalEntryId.set(null);
     this.journalSaveError.set(null);
   }
 
@@ -510,10 +524,13 @@ export class ItemDetailComponent {
       return;
     }
 
-    const canonicalItemId =
-      itemType === 'game'
-        ? this.game()?.game_id || currentItem.id
-        : currentItem.id;
+    const editingId = this.editingJournalEntryId();
+    const releaseId =
+      itemType === 'game' ? this.activeJournalReleaseId() : null;
+    const toyId =
+      itemType === 'toy' ? String(this.toy()?.id || currentItem.id) : null;
+    if (itemType === 'game' && !releaseId) return;
+    if (itemType === 'toy' && !toyId) return;
 
     let purchaseDate: string | null = String(
       this.journalForm.purchaseDate || '',
@@ -550,8 +567,10 @@ export class ItemDetailComponent {
 
     this.collectionService
       .saveJournalEntry({
-        item_type: itemType,
-        item_id: String(canonicalItemId),
+        ...(editingId !== null ? { id: editingId } : {}),
+        ...(itemType === 'game'
+          ? { release_id: releaseId }
+          : { toy_id: toyId }),
         purchase_date: purchaseDate,
         is_approximate_date: isApprox ? 1 : 0,
         price_paid: pricePaid,
@@ -564,6 +583,7 @@ export class ItemDetailComponent {
         next: () => {
           this.journalSaving.set(false);
           this.isEditingJournal.set(false);
+          this.editingJournalEntryId.set(null);
           this.journalRefreshTrigger.update((v) => v + 1);
         },
         error: (err) => {
@@ -577,32 +597,26 @@ export class ItemDetailComponent {
 
   onDeleteJournalEntry(): void {
     const itemType = this.type();
-    const currentItem = this.item();
-    if ((itemType !== 'game' && itemType !== 'toy') || !currentItem) {
+    const entryId = this.editingJournalEntryId();
+    if ((itemType !== 'game' && itemType !== 'toy') || entryId === null) {
       return;
     }
-
-    const canonicalItemId =
-      itemType === 'game'
-        ? this.game()?.game_id || currentItem.id
-        : currentItem.id;
 
     this.journalSaving.set(true);
     this.journalSaveError.set(null);
 
-    this.collectionService
-      .deleteJournalEntry(itemType, String(canonicalItemId))
-      .subscribe({
-        next: () => {
-          this.journalSaving.set(false);
-          this.isEditingJournal.set(false);
-          this.journalRefreshTrigger.update((v) => v + 1);
-        },
-        error: () => {
-          this.journalSaving.set(false);
-          this.journalSaveError.set('Failed to delete provenance record.');
-        },
-      });
+    this.collectionService.deleteJournalEntry({ id: entryId }).subscribe({
+      next: () => {
+        this.journalSaving.set(false);
+        this.isEditingJournal.set(false);
+        this.editingJournalEntryId.set(null);
+        this.journalRefreshTrigger.update((v) => v + 1);
+      },
+      error: () => {
+        this.journalSaving.set(false);
+        this.journalSaveError.set('Failed to delete provenance record.');
+      },
+    });
   }
 
   /**

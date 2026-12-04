@@ -16,7 +16,7 @@ import {
 } from '../../../../core/models/collection.models';
 import {
   CompactProvenanceBadge,
-  findToyJournalEntry,
+  findToyJournalEntries,
   formatCompactProvenanceBadge,
 } from '../../../../core/models/provenance-analytics';
 import { CollectionService } from '../../../../core/services/collection.service';
@@ -77,8 +77,8 @@ export class ToyCardComponent {
       if (!this.collectionService?.canShowPersonalState?.()) return null;
       const map = this.collectionService.journalEntriesMap?.();
       if (!map || map.size === 0) return null;
-      const entry = findToyJournalEntry(this.toy(), map);
-      return formatCompactProvenanceBadge(entry);
+      const entries = findToyJournalEntries(this.toy(), map);
+      return formatCompactProvenanceBadge(entries);
     },
   );
 

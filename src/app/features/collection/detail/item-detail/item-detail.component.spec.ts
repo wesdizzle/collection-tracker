@@ -761,20 +761,23 @@ describe('ItemDetailComponent', () => {
     const getJournalSpy = vi.spyOn(collectionService, 'getJournalEntry');
     const seededMap = new Map([
       [
-        'game:wii-sports-nintendo-wii',
-        {
-          id: 42,
-          item_type: 'game' as const,
-          item_id: 'wii-sports-nintendo-wii',
-          purchase_date: '2009-06',
-          is_approximate_date: 1,
-          price_paid: 0,
-          merchant: 'Best Buy',
-          gifted_by: null,
-          receipt_url: 'https://mail.google.com/mail/u/0/#all/16867f8a6f04196d',
-          notes:
-            'Free pack-in with Nintendo Wii console, purchased around June 2009 as part of a Best Buy promotion bundling it with an HP Pavilion dv6-1245dx laptop',
-        },
+        'release:wii-sports-nintendo-wii',
+        [
+          {
+            id: 42,
+            release_id: 'wii-sports-nintendo-wii',
+            toy_id: null,
+            purchase_date: '2009-06',
+            is_approximate_date: 1,
+            price_paid: 0,
+            merchant: 'Best Buy',
+            gifted_by: null,
+            receipt_url:
+              'https://mail.google.com/mail/u/0/#all/16867f8a6f04196d',
+            notes:
+              'Free pack-in with Nintendo Wii console, purchased around June 2009 as part of a Best Buy promotion bundling it with an HP Pavilion dv6-1245dx laptop',
+          },
+        ],
       ],
     ]);
     (
@@ -831,6 +834,40 @@ describe('ItemDetailComponent', () => {
       '[data-testid="journal-notes-display"]',
     );
     expect(notesCallout?.textContent).toContain('HP Pavilion dv6-1245dx');
+
+    // Multiple copies render stacked cards with Edit buttons
+    const multiCopyMap = new Map([
+      [
+        'release:wii-sports-nintendo-wii',
+        [
+          seededMap.get('release:wii-sports-nintendo-wii')![0],
+          {
+            id: 43,
+            release_id: 'wii-sports-nintendo-wii',
+            toy_id: null,
+            purchase_date: '2024-01-15',
+            is_approximate_date: 0,
+            price_paid: 25,
+            merchant: 'Local Game Shop',
+            gifted_by: null,
+            receipt_url: null,
+            notes: 'CIB spare copy',
+          },
+        ],
+      ],
+    ]);
+    (
+      collectionService as unknown as {
+        _journalEntriesMap: { set: (val: typeof multiCopyMap) => void };
+      }
+    )._journalEntriesMap.set(multiCopyMap);
+    fixture.detectChanges();
+    expect(
+      compiled.querySelectorAll('[data-testid="journal-revealed-state"]')
+        .length,
+    ).toBe(2);
+    expect(compiled.textContent).toContain('Copy #1');
+    expect(compiled.textContent).toContain('Copy #2');
 
     // Unauthenticated: Journal section is completely omitted
     collectionService.setAdminForTesting(false);

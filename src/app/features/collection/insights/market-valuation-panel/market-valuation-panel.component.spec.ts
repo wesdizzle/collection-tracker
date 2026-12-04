@@ -26,7 +26,7 @@ describe('MarketValuationPanelComponent', () => {
   const nowMs = Date.parse(nowIso);
   const marketPriceNowMs = signal<number>(nowMs);
   const marketPricesMap = signal<Map<string, EphemeralMarketPrice>>(new Map());
-  const journalEntriesMap = signal<Map<string, JournalEntry>>(new Map());
+  const journalEntriesMap = signal<Map<string, JournalEntry[]>>(new Map());
   const scanProgress = signal<MarketPriceScanProgress>({
     active: false,
     scopeLabel: '',
@@ -202,16 +202,16 @@ describe('MarketValuationPanelComponent', () => {
     journalEntriesMap.set(
       new Map([
         [
-          'game:g-cib',
-          { id: 1, item_type: 'game', item_id: 'g-cib', price_paid: 20 },
+          'release:rel-cib',
+          [{ id: 1, release_id: 'rel-cib', toy_id: null, price_paid: 20 }],
         ],
         [
-          'game:g-boxed',
-          { id: 2, item_type: 'game', item_id: 'g-boxed', price_paid: 10 },
+          'release:rel-boxed',
+          [{ id: 2, release_id: 'rel-boxed', toy_id: null, price_paid: 10 }],
         ],
         [
-          'game:g-expired',
-          { id: 3, item_type: 'game', item_id: 'g-expired', price_paid: 999 },
+          'release:rel-expired',
+          [{ id: 3, release_id: 'rel-expired', toy_id: null, price_paid: 999 }],
         ],
       ]),
     );

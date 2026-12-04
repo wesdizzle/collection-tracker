@@ -550,8 +550,9 @@ export function getSeriesCrossLanguageAliases(
 
 export interface JournalEntry {
   id: number;
-  item_type: 'game' | 'toy';
-  item_id: string;
+  user_id?: number;
+  release_id: string | null;
+  toy_id: string | null;
   purchase_date?: string | null;
   is_approximate_date?: number | boolean | null;
   price_paid?: number | null;

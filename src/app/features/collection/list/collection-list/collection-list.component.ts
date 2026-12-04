@@ -63,10 +63,10 @@ import {
 } from '../../../../core/models/collection.models';
 import { groupCatalogMediaIntoReleases } from '../../../../core/models/release-grouping';
 import {
-  findGameJournalEntry,
-  findToyJournalEntry,
-  getJournalPricePaidNumber,
+  findGameJournalEntries,
+  findToyJournalEntries,
   getProvenanceSourceLabel,
+  getTotalJournalPricePaidNumber,
   hasActiveProvenanceFilter,
   isProvenanceSort,
   matchesProvenanceFilters,
@@ -499,11 +499,11 @@ export class CollectionListComponent
     let matchedDeltaCents = 0;
 
     for (const item of rawItems) {
-      const jEntry =
+      const jEntries =
         tab === 'games'
-          ? findGameJournalEntry(item as Game, journalMap)
-          : findToyJournalEntry(item as Toy, journalMap);
-      const paidDollars = getJournalPricePaidNumber(jEntry);
+          ? findGameJournalEntries(item as Game, journalMap)
+          : findToyJournalEntries(item as Toy, journalMap);
+      const paidDollars = getTotalJournalPricePaidNumber(jEntries);
       if (paidDollars !== null) {
         paidCount++;
         totalSpendDollars += paidDollars;
@@ -999,8 +999,8 @@ export class CollectionListComponent
       }
 
       if (applyProvFilter && journalMap) {
-        const jEntry = findGameJournalEntry(g, journalMap);
-        if (!matchesProvenanceFilters(jEntry, f, normalizeFn)) {
+        const jEntries = findGameJournalEntries(g, journalMap);
+        if (!matchesProvenanceFilters(jEntries, f, normalizeFn)) {
           return false;
         }
       }
@@ -1029,9 +1029,26 @@ export class CollectionListComponent
       (isAcquiredSort || isPricePaidSort);
 
     const decoratedGames = filteredGamesList.map((g) => {
-      const jEntry = needJournalForSort
-        ? findGameJournalEntry(g, journalMap!)
-        : null;
+      const jEntries = needJournalForSort
+        ? findGameJournalEntries(g, journalMap!)
+        : [];
+      let acquiredSortKey: string | null = null;
+      if (isAcquiredSort && jEntries.length > 0) {
+        const sortKeys = jEntries
+          .map(
+            (e) =>
+              parseJournalDate(e.purchase_date, e.is_approximate_date)
+                ?.sortKey ?? null,
+          )
+          .filter((k): k is string => Boolean(k))
+          .sort();
+        if (sortKeys.length > 0) {
+          acquiredSortKey =
+            activeSortBy === 'acquired_asc'
+              ? sortKeys[0]
+              : sortKeys[sortKeys.length - 1];
+        }
+      }
       return {
         item: g,
         retailPrice: g.retail_price ?? null,
@@ -1040,13 +1057,10 @@ export class CollectionListComponent
           ? (this.collectionService.getEstimatedValue?.(g, 'game').cents ??
             null)
           : null,
-        acquiredSortKey: isAcquiredSort
-          ? (parseJournalDate(
-              jEntry?.purchase_date,
-              jEntry?.is_approximate_date,
-            )?.sortKey ?? null)
+        acquiredSortKey,
+        pricePaid: isPricePaidSort
+          ? getTotalJournalPricePaidNumber(jEntries)
           : null,
-        pricePaid: isPricePaidSort ? getJournalPricePaidNumber(jEntry) : null,
         platformLaunchDate: g.platform_launch_date || '9999-99-99',
         normBrand: this.normalizeForSort(g.brand || ''),
         normSeries: this.normalizeForSort(g.canonical_series || g.title),
@@ -1545,8 +1559,8 @@ export class CollectionListComponent
       }
 
       if (applyProvFilter && journalMap) {
-        const jEntry = findToyJournalEntry(toy, journalMap);
-        if (!matchesProvenanceFilters(jEntry, f, normalizeFn)) {
+        const jEntries = findToyJournalEntries(toy, journalMap);
+        if (!matchesProvenanceFilters(jEntries, f, normalizeFn)) {
           return false;
         }
       }
@@ -1571,9 +1585,26 @@ export class CollectionListComponent
       (isAcquiredSort || isPricePaidSort);
 
     const decoratedToys = filteredToysList.map((toy) => {
-      const jEntry = needJournalForSort
-        ? findToyJournalEntry(toy, journalMap!)
-        : null;
+      const jEntries = needJournalForSort
+        ? findToyJournalEntries(toy, journalMap!)
+        : [];
+      let acquiredSortKey: string | null = null;
+      if (isAcquiredSort && jEntries.length > 0) {
+        const sortKeys = jEntries
+          .map(
+            (e) =>
+              parseJournalDate(e.purchase_date, e.is_approximate_date)
+                ?.sortKey ?? null,
+          )
+          .filter((k): k is string => Boolean(k))
+          .sort();
+        if (sortKeys.length > 0) {
+          acquiredSortKey =
+            activeSortBy === 'acquired_asc'
+              ? sortKeys[0]
+              : sortKeys[sortKeys.length - 1];
+        }
+      }
       return {
         item: toy,
         retailPrice: toy.retail_price ?? null,
@@ -1582,13 +1613,10 @@ export class CollectionListComponent
           ? (this.collectionService.getEstimatedValue?.(toy, 'toy').cents ??
             null)
           : null,
-        acquiredSortKey: isAcquiredSort
-          ? (parseJournalDate(
-              jEntry?.purchase_date,
-              jEntry?.is_approximate_date,
-            )?.sortKey ?? null)
+        acquiredSortKey,
+        pricePaid: isPricePaidSort
+          ? getTotalJournalPricePaidNumber(jEntries)
           : null,
-        pricePaid: isPricePaidSort ? getJournalPricePaidNumber(jEntry) : null,
         normLine: this.normalizeForSort(toy.line),
         seriesIndex: toy.series_index ?? 9999,
         normSeries: this.normalizeForSort(toy.series_name || ''),
@@ -2042,31 +2070,35 @@ export class CollectionListComponent
 
   public uniqueProvenanceSources = computed<string[]>(() => {
     if (!this.showProvenanceFilters()) return [];
-    const targetType = this.currentTab() === 'games' ? 'game' : 'toy';
+    const isGames = this.currentTab() === 'games';
     const map = this.collectionService.journalEntriesMap?.();
     if (!map || map.size === 0) return [];
     const sources = new Set<string>();
-    for (const entry of map.values()) {
-      if (entry.item_type !== targetType) continue;
-      const lbl = getProvenanceSourceLabel(entry);
-      if (lbl) sources.add(lbl);
+    for (const entries of map.values()) {
+      for (const entry of entries) {
+        if (isGames ? !entry.release_id : !entry.toy_id) continue;
+        const lbl = getProvenanceSourceLabel(entry);
+        if (lbl) sources.add(lbl);
+      }
     }
     return this.sortUniqueStrings(sources);
   });
 
   public uniqueAcquiredYears = computed<number[]>(() => {
     if (!this.showProvenanceFilters()) return [];
-    const targetType = this.currentTab() === 'games' ? 'game' : 'toy';
+    const isGames = this.currentTab() === 'games';
     const map = this.collectionService.journalEntriesMap?.();
     if (!map || map.size === 0) return [];
     const years = new Set<number>();
-    for (const entry of map.values()) {
-      if (entry.item_type !== targetType) continue;
-      const parsed = parseJournalDate(
-        entry.purchase_date,
-        entry.is_approximate_date,
-      );
-      if (parsed) years.add(parsed.year);
+    for (const entries of map.values()) {
+      for (const entry of entries) {
+        if (isGames ? !entry.release_id : !entry.toy_id) continue;
+        const parsed = parseJournalDate(
+          entry.purchase_date,
+          entry.is_approximate_date,
+        );
+        if (parsed) years.add(parsed.year);
+      }
     }
     return Array.from(years).sort((a, b) => b - a);
   });

@@ -67,6 +67,11 @@ import {
   computeItemEstimatedValueCents,
   isMarketPriceFresh,
 } from '../models/collection.models';
+import {
+  buildJournalEntriesMap,
+  getJournalMapKey,
+  sortJournalEntriesDescending,
+} from '../models/provenance-analytics';
 
 interface CollectionOfflineSnapshot {
   games: Game[];
@@ -144,7 +149,7 @@ export class CollectionService implements OnDestroy {
 
   public readonly journalRevealed = computed(() => this.canShowPersonalState());
 
-  private _journalEntriesMap = signal<Map<string, JournalEntry>>(new Map());
+  private _journalEntriesMap = signal<Map<string, JournalEntry[]>>(new Map());
   public readonly journalEntriesMap = this._journalEntriesMap.asReadonly();
 
   private _journalLoaded = signal<boolean>(false);
@@ -1005,10 +1010,7 @@ export class CollectionService implements OnDestroy {
       this._journalEntriesMap().size === 0 &&
       stored.state.journalEntries?.length
     ) {
-      const nextMap = new Map<string, JournalEntry>();
-      for (const entry of stored.state.journalEntries) {
-        nextMap.set(`${entry.item_type}:${entry.item_id}`, entry);
-      }
+      const nextMap = buildJournalEntriesMap(stored.state.journalEntries);
       this._journalEntriesMap.set(nextMap);
       this._journalLoaded.set(true);
       hydratedAny = true;
@@ -1054,7 +1056,7 @@ export class CollectionService implements OnDestroy {
         currentPlatforms.length > 0
           ? currentPlatforms
           : (existing?.state?.platforms ?? []),
-      journalEntries: Array.from(this._journalEntriesMap().values()),
+      journalEntries: Array.from(this._journalEntriesMap().values()).flat(),
       catalogVersion: preserveExistingFullCatalog
         ? (existing?.state?.catalogVersion ?? null)
         : (this._currentCatalogVersion ??
@@ -2633,37 +2635,46 @@ export class CollectionService implements OnDestroy {
   }
 
   /**
-   * Fetches the acquisition journal entry for a single item (admin-only).
+   * Fetches acquisition journal entries for a single release or toy.
    */
   public getJournalEntry(
-    itemType: 'game' | 'toy',
-    itemId: string,
-  ): Observable<{ authorized: boolean; entry: JournalEntry | null }> {
+    targetType: 'release' | 'toy',
+    targetId: string,
+  ): Observable<{
+    authorized: boolean;
+    entry: JournalEntry | null;
+    entries?: JournalEntry[];
+  }> {
+    const queryParam =
+      targetType === 'release'
+        ? `release_id=${encodeURIComponent(targetId)}`
+        : `toy_id=${encodeURIComponent(targetId)}`;
     return this.http
       .get<{
         authorized: boolean;
         entry: JournalEntry | null;
-      }>(
-        `/api/journal?item_type=${encodeURIComponent(itemType)}&item_id=${encodeURIComponent(itemId)}`,
-      )
+        entries?: JournalEntry[];
+      }>(`/api/journal?${queryParam}`)
       .pipe(
         tap((res) => {
-          if (res.authorized && res.entry) {
+          if (res.authorized) {
+            const list = res.entries ?? (res.entry ? [res.entry] : []);
             const nextMap = new Map(this._journalEntriesMap());
-            nextMap.set(
-              `${res.entry.item_type}:${res.entry.item_id}`,
-              res.entry,
-            );
-            nextMap.set(`${itemType}:${itemId}`, res.entry);
+            const mapKey = `${targetType}:${targetId}`;
+            if (list.length > 0) {
+              nextMap.set(mapKey, [...list].sort(sortJournalEntriesDescending));
+            } else {
+              nextMap.delete(mapKey);
+            }
             this._journalEntriesMap.set(nextMap);
           }
         }),
-        catchError(() => of({ authorized: false, entry: null })),
+        catchError(() => of({ authorized: false, entry: null, entries: [] })),
       );
   }
 
   /**
-   * Fetches all acquisition journal entries for the Collection Insights cost-basis view (admin-only).
+   * Fetches all acquisition journal entries for the Collection Insights cost-basis view.
    */
   public loadAllJournalEntries(): Observable<JournalEntry[]> {
     return this.http
@@ -2677,10 +2688,7 @@ export class CollectionService implements OnDestroy {
           this.inspectDegradedHeaders(resp.headers);
           const res = resp.body;
           if (res?.authorized) {
-            const nextMap = new Map<string, JournalEntry>();
-            for (const entry of res.entries || []) {
-              nextMap.set(`${entry.item_type}:${entry.item_id}`, entry);
-            }
+            const nextMap = buildJournalEntriesMap(res.entries || []);
             this._journalEntriesMap.set(nextMap);
             this._journalLoaded.set(true);
             if (
@@ -2697,18 +2705,19 @@ export class CollectionService implements OnDestroy {
           this._dataDegradedMode.set(
             this._dataDegradedMode() === 'backup' ? 'backup' : 'offline',
           );
-          return of(Array.from(this._journalEntriesMap().values()));
+          return of(Array.from(this._journalEntriesMap().values()).flat());
         }),
       );
   }
 
   /**
-   * Saves or updates an acquisition journal entry for the current user.
+   * Saves a new acquisition journal entry or updates an existing copy by id.
    */
   public saveJournalEntry(
     payload: Partial<JournalEntry> & {
-      item_type: 'game' | 'toy';
-      item_id: string;
+      id?: number;
+      release_id?: string | null;
+      toy_id?: string | null;
     },
   ): Observable<{ success: boolean; entry: JournalEntry | null }> {
     const blocked = this.checkDegradedReadOnly();
@@ -2730,12 +2739,15 @@ export class CollectionService implements OnDestroy {
       .pipe(
         tap((res) => {
           if (res.success && res.entry) {
+            const key = getJournalMapKey(res.entry);
+            if (!key) return;
             const nextMap = new Map(this._journalEntriesMap());
+            const existing = nextMap.get(key) || [];
+            const filtered = existing.filter((e) => e.id !== res.entry!.id);
             nextMap.set(
-              `${res.entry.item_type}:${res.entry.item_id}`,
-              res.entry,
+              key,
+              [res.entry, ...filtered].sort(sortJournalEntriesDescending),
             );
-            nextMap.set(`${payload.item_type}:${payload.item_id}`, res.entry);
             this._journalEntriesMap.set(nextMap);
           }
         }),
@@ -2743,11 +2755,11 @@ export class CollectionService implements OnDestroy {
   }
 
   /**
-   * Deletes an acquisition journal entry for the current user.
+   * Deletes a single journal entry by id, or all entries for a release/toy.
    */
   public deleteJournalEntry(
-    itemType: 'game' | 'toy',
-    itemId: string,
+    params:
+      { id: number } | { targetType: 'release' | 'toy'; targetId: string },
   ): Observable<{ success: boolean }> {
     const blocked = this.checkDegradedReadOnly();
     if (blocked) return blocked;
@@ -2760,21 +2772,34 @@ export class CollectionService implements OnDestroy {
         () => new Error('Unauthorized: Authentication required'),
       );
     }
-    return this.http
-      .delete<{
-        success: boolean;
-      }>(
-        `/api/journal?item_type=${encodeURIComponent(itemType)}&item_id=${encodeURIComponent(itemId)}`,
-      )
-      .pipe(
-        tap((res) => {
-          if (res.success) {
-            const nextMap = new Map(this._journalEntriesMap());
-            nextMap.delete(`${itemType}:${itemId}`);
-            this._journalEntriesMap.set(nextMap);
+    const query =
+      'id' in params
+        ? `id=${encodeURIComponent(String(params.id))}`
+        : params.targetType === 'release'
+          ? `release_id=${encodeURIComponent(params.targetId)}`
+          : `toy_id=${encodeURIComponent(params.targetId)}`;
+    return this.http.delete<{ success: boolean }>(`/api/journal?${query}`).pipe(
+      tap((res) => {
+        if (!res.success) return;
+        const nextMap = new Map(this._journalEntriesMap());
+        if ('id' in params) {
+          for (const [key, list] of nextMap.entries()) {
+            const filtered = list.filter((e) => e.id !== params.id);
+            if (filtered.length !== list.length) {
+              if (filtered.length > 0) {
+                nextMap.set(key, filtered);
+              } else {
+                nextMap.delete(key);
+              }
+              break;
+            }
           }
-        }),
-      );
+        } else {
+          nextMap.delete(`${params.targetType}:${params.targetId}`);
+        }
+        this._journalEntriesMap.set(nextMap);
+      }),
+    );
   }
 
   /**

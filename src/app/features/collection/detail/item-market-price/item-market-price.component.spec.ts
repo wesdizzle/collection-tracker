@@ -160,8 +160,8 @@ describe('ItemMarketPriceComponent', () => {
     pricesMap.set(new Map([['game:chrono-trigger-snes', freshPrice]]));
     const journal: JournalEntry = {
       id: 7,
-      item_type: 'game',
-      item_id: 'chrono-trigger-snes',
+      release_id: 'chrono-trigger-snes',
+      toy_id: null,
       price_paid: 30,
     };
     fixture.componentRef.setInput('journalEntry', journal);

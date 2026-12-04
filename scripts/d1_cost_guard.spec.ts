@@ -359,6 +359,34 @@ describe('d1_cost_guard', () => {
       option2aDbPath,
     );
     expect(option2aInv.passed).toBe(true);
+
+    // 9. Validates release/toy scoped journal_entries orphan & deletion guards
+    const relJournalBase = createTempPath('rel_journal_base', '.db');
+    const relDb = new Database(relJournalBase);
+    relDb.exec(fs.readFileSync(SCHEMA_SQL_PATH, 'utf8'));
+    relDb.exec(`
+      INSERT INTO users (id, username) VALUES (1, 'alice');
+      INSERT INTO games (stable_id, id, title, platform_id) VALUES (50, '50', 'Test Game', 26);
+      INSERT INTO game_releases (id, game_id, region) VALUES ('50-1', 50, 'USA');
+      INSERT INTO journal_entries (id, user_id, release_id, toy_id, merchant) VALUES (200, 1, '50-1', NULL, 'eBay');
+    `);
+    relDb.close();
+
+    fs.writeFileSync(
+      sqlPath,
+      `DELETE FROM journal_entries WHERE id = 200;`,
+      'utf8',
+    );
+    const blockedRelDel = auditSqlDataInvariants(sqlPath, relJournalBase);
+    expect(blockedRelDel.passed).toBe(false);
+    expect(
+      blockedRelDel.errors.some((e) => e.includes('Deleted 1 journal_entries')),
+    ).toBe(true);
+
+    const allowedRelDel = auditSqlDataInvariants(sqlPath, relJournalBase, {
+      allowReleaseStateRemoval: ['50-1'],
+    });
+    expect(allowedRelDel.passed).toBe(true);
   });
 
   it('executes remote-mode SQL in byte-bounded batches, syncs baselineDb per batch, and cleans up temp batch files without touching data/', () => {

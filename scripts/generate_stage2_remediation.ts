@@ -886,21 +886,23 @@ function applyOd1TheMessengerFix(db: Database.Database): {
   }
 
   const j1757 = db
-    .prepare(`SELECT id, item_id FROM journal_entries WHERE id = 1757`)
-    .get() as { id: number; item_id: string } | undefined;
+    .prepare(`SELECT id, release_id FROM journal_entries WHERE id = 1757`)
+    .get() as { id: number; release_id: string | null } | undefined;
   const j1758 = db
-    .prepare(`SELECT id, item_id FROM journal_entries WHERE id = 1758`)
-    .get() as { id: number; item_id: string } | undefined;
+    .prepare(`SELECT id, release_id FROM journal_entries WHERE id = 1758`)
+    .get() as { id: number; release_id: string | null } | undefined;
 
-  if (j1757 && j1758 && j1758.item_id === '1667' && j1757.item_id === '1668') {
+  if (
+    j1757 &&
+    j1758 &&
+    j1758.release_id === '1667-1' &&
+    j1757.release_id === '1668-1'
+  ) {
     db.prepare(
-      `UPDATE journal_entries SET item_id = '__swap_1758__' WHERE id = 1758`,
+      `UPDATE journal_entries SET release_id = '1667-1' WHERE id = 1757`,
     ).run();
     db.prepare(
-      `UPDATE journal_entries SET item_id = '1667' WHERE id = 1757`,
-    ).run();
-    db.prepare(
-      `UPDATE journal_entries SET item_id = '1668' WHERE item_id = '__swap_1758__'`,
+      `UPDATE journal_entries SET release_id = '1668-1' WHERE id = 1758`,
     ).run();
     swappedJournals = true;
   }
@@ -1681,8 +1683,8 @@ function applyApprovedDeletionsAndOrphanCleanup(db: Database.Database): {
          AND NOT EXISTS (SELECT 1 FROM user_games ug WHERE ug.game_id = games.stable_id)
          AND NOT EXISTS (
            SELECT 1 FROM journal_entries je
-           WHERE je.item_type = 'game'
-             AND (je.item_id = CAST(games.stable_id AS TEXT) OR (games.id IS NOT NULL AND je.item_id = games.id))
+           JOIN game_releases gr ON gr.id = je.release_id
+           WHERE gr.game_id = games.stable_id
          )
          AND NOT EXISTS (SELECT 1 FROM toy_game_compatibility tgc WHERE tgc.game_stable_id = games.stable_id)
          AND NOT EXISTS (SELECT 1 FROM games child WHERE child.bundle_parent_id = games.stable_id)`,
@@ -2026,8 +2028,8 @@ function buildPkDiffSql(
     'key ASC',
   );
 
-  // 1. journal_entries (handle UNIQUE(user_id, item_type, item_id) swap collisions cleanly)
-  lines.push('-- 1. Journal entry updates (swap-safe)');
+  // 1. journal_entries
+  lines.push('-- 1. Journal entry updates');
   const jeChanged: Array<{
     id: number;
     base: Record<string, unknown>;
@@ -2041,32 +2043,6 @@ function buildPkDiffSql(
         base: baseRow,
         stg: stgRow,
       });
-    }
-  }
-  const activeJeUniqueOwners = new Map<string, number>();
-  for (const [k, r] of jeBase.map.entries()) {
-    activeJeUniqueOwners.set(
-      `${r['user_id']}::${r['item_type']}::${r['item_id']}`,
-      Number(k),
-    );
-  }
-  const jeNeedsTempSwap = new Set<number>();
-  for (const item of jeChanged) {
-    const oldKey = `${item.base['user_id']}::${item.base['item_type']}::${item.base['item_id']}`;
-    const targetKey = `${item.stg['user_id']}::${item.stg['item_type']}::${item.stg['item_id']}`;
-    if (oldKey !== targetKey && activeJeUniqueOwners.has(targetKey)) {
-      const holderId = activeJeUniqueOwners.get(targetKey)!;
-      if (holderId !== item.id) {
-        jeNeedsTempSwap.add(item.id);
-        jeNeedsTempSwap.add(holderId);
-      }
-    }
-  }
-  for (const item of jeChanged) {
-    if (jeNeedsTempSwap.has(item.id)) {
-      lines.push(
-        `UPDATE journal_entries SET item_id = ${escapeSql(`__swap_${item.id}__`)} WHERE id = ${item.id};`,
-      );
     }
   }
   for (const item of jeChanged) {

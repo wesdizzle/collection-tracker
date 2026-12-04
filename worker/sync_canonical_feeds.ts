@@ -894,42 +894,35 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
       userIds = [];
     }
 
-    const hasGameJournalEntry = async (itemIds: string[]): Promise<boolean> => {
-      if (userIds.length === 0 || itemIds.length === 0) return false;
+    const hasReleaseJournalEntry = async (
+      releaseId: string,
+    ): Promise<boolean> => {
+      if (userIds.length === 0 || !releaseId) return false;
       try {
-        for (const uid of userIds) {
-          for (const itemId of itemIds) {
-            const jRow = await env.DB.prepare(
-              `SELECT 1 AS ok FROM journal_entries
-               WHERE user_id = ? AND item_type = 'game' AND item_id = ?
-               LIMIT 1`,
-            )
-              .bind(uid, itemId)
-              .first<{ ok: number }>();
-            if (jRow) return true;
-          }
-        }
+        const jRow = await env.DB.prepare(
+          `SELECT 1 AS ok FROM journal_entries
+           WHERE release_id = ?
+           LIMIT 1`,
+        )
+          .bind(releaseId)
+          .first<{ ok: number }>();
+        return Boolean(jRow);
       } catch {
         // Minimal test schemas may omit journal_entries
       }
       return false;
     };
 
-    const checkedGameJournal = new Map<number, boolean>();
-    const gameSlugById = new Map<number, string | null>();
-
     for (const canonId of cancelledCanonicalIds) {
       const relRows = await env.DB.prepare(
-        `SELECT r.id, r.game_id, g.id AS game_slug
+        `SELECT r.id, r.game_id
          FROM game_releases r
-         LEFT JOIN games g ON g.stable_id = r.game_id
          WHERE r.canonical_release_id = ?`,
       )
         .bind(canonId)
-        .all<{ id: string; game_id: number; game_slug: string | null }>();
+        .all<{ id: string; game_id: number }>();
 
       for (const rel of relRows.results || []) {
-        gameSlugById.set(rel.game_id, rel.game_slug ?? null);
         let hasUserHeld: boolean;
         try {
           const heldRow = await env.DB.prepare(
@@ -945,16 +938,9 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
           hasUserHeld = false;
         }
 
-        const relJournal = await hasGameJournalEntry([rel.id]);
-        let gameJournal = checkedGameJournal.get(rel.game_id);
-        if (gameJournal === undefined) {
-          const itemIds = [String(rel.game_id)];
-          if (rel.game_slug) itemIds.push(rel.game_slug);
-          gameJournal = await hasGameJournalEntry(itemIds);
-          checkedGameJournal.set(rel.game_id, gameJournal);
-        }
+        const relJournal = await hasReleaseJournalEntry(rel.id);
 
-        if (hasUserHeld || relJournal || gameJournal) {
+        if (hasUserHeld || relJournal) {
           unlinkRelStmts.push(
             env.DB.prepare(
               `UPDATE game_releases
@@ -1011,14 +997,6 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
         hasUserGame = false;
       }
       if (hasUserGame) continue;
-
-      let gameJournal = checkedGameJournal.get(gid);
-      if (gameJournal === undefined) {
-        const slug = gameSlugById.get(gid);
-        const itemIds = [String(gid), ...(slug ? [slug] : [])];
-        gameJournal = await hasGameJournalEntry(itemIds);
-      }
-      if (gameJournal) continue;
 
       deleteCompatStmts.push(
         env.DB.prepare(

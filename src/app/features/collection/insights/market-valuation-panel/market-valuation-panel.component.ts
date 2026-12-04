@@ -140,7 +140,7 @@ export class MarketValuationPanelComponent {
     ];
   });
 
-  private readonly journalMap = computed<Map<string, JournalEntry>>(
+  private readonly journalMap = computed<Map<string, JournalEntry[]>>(
     () => this.collectionService.journalEntriesMap?.() ?? new Map(),
   );
 

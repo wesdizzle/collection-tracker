@@ -22,8 +22,8 @@ import {
 } from '../../../../core/models/collection.models';
 import {
   CompactProvenanceBadge,
-  findGameJournalEntry,
-  findToyJournalEntry,
+  findGameJournalEntries,
+  findToyJournalEntries,
   formatCompactProvenanceBadge,
 } from '../../../../core/models/provenance-analytics';
 import { CollectionService } from '../../../../core/services/collection.service';
@@ -156,11 +156,11 @@ export class CompactTableComponent {
     if (!this.collectionService?.canShowPersonalState?.()) return null;
     const map = this.collectionService.journalEntriesMap?.();
     if (!map || map.size === 0) return null;
-    const entry =
+    const entries =
       itemType === 'game'
-        ? findGameJournalEntry(item as Game, map)
-        : findToyJournalEntry(item as Toy, map);
-    return formatCompactProvenanceBadge(entry);
+        ? findGameJournalEntries(item as Game, map)
+        : findToyJournalEntries(item as Toy, map);
+    return formatCompactProvenanceBadge(entries);
   }
 
   public isMultiDisc(game: Game): boolean {

@@ -16,12 +16,15 @@ import {
   CompanionDiscCandidateRow,
   enrichGameDetailWithCompanionsAndVouchers,
   JournalEntryRow,
-  RESOLVE_CANONICAL_GAME_ID_QUERY,
-  getResolveCanonicalGameIdParams,
-  JOURNAL_ENTRY_BY_ITEM_QUERY,
+  JOURNAL_ENTRY_BY_ID_QUERY,
+  JOURNAL_ENTRIES_BY_RELEASE_QUERY,
+  JOURNAL_ENTRIES_BY_TOY_QUERY,
   JOURNAL_ENTRIES_ALL_QUERY,
-  UPSERT_JOURNAL_ENTRY_QUERY,
-  DELETE_JOURNAL_ENTRY_QUERY,
+  INSERT_JOURNAL_ENTRY_QUERY,
+  UPDATE_JOURNAL_ENTRY_BY_ID_QUERY,
+  DELETE_JOURNAL_ENTRY_BY_ID_QUERY,
+  DELETE_JOURNAL_ENTRIES_BY_RELEASE_QUERY,
+  DELETE_JOURNAL_ENTRIES_BY_TOY_QUERY,
   normalizeJournalDatePayload,
   normalizeMerchantName,
   normalizeReceiptUrl,
@@ -132,7 +135,7 @@ import {
   buildToysListFromSnapshot,
   executeGamesListQuery,
   executeToysListWithR2Catalog,
-  findJournalEntryFromSnapshot,
+  findJournalEntriesFromSnapshot,
   getBroadCatalogSeedStatus,
   invalidateToysCatalogChunk,
   loadGamesSnapshotForFallback,
@@ -3519,6 +3522,15 @@ Disallow: /
                  AND (ownership_status != 0 OR has_case != 0 OR has_manual != 0 OR (? = 1 AND has_media != 0))`,
             ).bind(alsoClearMedia, currentUserId, fromId, alsoClearMedia),
           );
+          if (transfer.toReleaseIds[0]) {
+            statements.push(
+              env.DB.prepare(
+                `UPDATE journal_entries
+                 SET release_id = ?, updated_at = CURRENT_TIMESTAMP
+                 WHERE user_id = ? AND release_id = ?`,
+              ).bind(transfer.toReleaseIds[0], currentUserId, fromId),
+            );
+          }
         }
 
         for (const toId of transfer.toReleaseIds) {
@@ -3743,48 +3755,90 @@ Disallow: /
       return Response.json({ success: true, ...result });
     }
 
-    // Endpoint: GET /api/journal?item_type=game|toy&item_id=:id
+    // Endpoint: GET /api/journal?release_id=:id | ?toy_id=:id | ?id=:entryId
     else if (request.method === 'GET' && path === '/api/journal') {
       const privateHeaders = {
         'Cache-Control': 'private, no-cache, no-store, must-revalidate',
       };
       if (!sessionUser) {
         return Response.json(
-          { authorized: false, entry: null },
+          { authorized: false, entry: null, entries: [] },
           { headers: privateHeaders },
         );
       }
 
-      const itemType = url.searchParams.get('item_type') || 'game';
-      const itemId = (url.searchParams.get('item_id') || '').trim();
-      if ((itemType !== 'game' && itemType !== 'toy') || !itemId) {
+      const entryIdParam = (url.searchParams.get('id') || '').trim();
+      const releaseId =
+        (url.searchParams.get('release_id') || '').trim() || null;
+      const toyId = (url.searchParams.get('toy_id') || '').trim() || null;
+
+      if (entryIdParam) {
+        const entryId = Number(entryIdParam);
+        if (!Number.isInteger(entryId) || entryId <= 0) {
+          return Response.json(
+            { error: 'id must be a positive integer.' },
+            { status: 400, headers: privateHeaders },
+          );
+        }
+        try {
+          const entry = (await env.DB.prepare(JOURNAL_ENTRY_BY_ID_QUERY)
+            .bind(entryId, sessionUser.id)
+            .first()) as JournalEntryRow | null;
+          return Response.json(
+            {
+              authorized: true,
+              entry: entry || null,
+              entries: entry ? [entry] : [],
+            },
+            { headers: privateHeaders },
+          );
+        } catch {
+          const snapshot = await loadMetaSnapshotForFallback(env.BACKUP_BUCKET);
+          if (!snapshot) return buildD1QuotaExceededResponse();
+          const all = buildJournalEntriesFromSnapshot(snapshot, sessionUser.id);
+          const entry = all.find((e) => Number(e['id']) === entryId) || null;
+          return Response.json(
+            {
+              authorized: true,
+              entry,
+              entries: entry ? [entry] : [],
+              degraded: true,
+            },
+            {
+              headers: buildR2DegradedHeaders(
+                snapshot.timestamp,
+                privateHeaders,
+              ),
+            },
+          );
+        }
+      }
+
+      if (Boolean(releaseId) === Boolean(toyId)) {
         return Response.json(
-          { error: 'Valid item_type (game|toy) and item_id are required.' },
+          {
+            error:
+              'Provide either release_id or toy_id (exclusively), or entry id.',
+          },
           { status: 400, headers: privateHeaders },
         );
       }
 
       try {
-        let canonicalId = itemId;
-        let legacyId: string | null = null;
-        if (itemType === 'game') {
-          const resolved = (await env.DB.prepare(
-            RESOLVE_CANONICAL_GAME_ID_QUERY,
-          )
-            .bind(...getResolveCanonicalGameIdParams(itemId))
-            .first()) as { game_id?: string; legacy_id?: string | null } | null;
-          if (resolved?.game_id) {
-            canonicalId = resolved.game_id;
-            legacyId = resolved.legacy_id ?? null;
-          }
-        }
-
-        const entry = (await env.DB.prepare(JOURNAL_ENTRY_BY_ITEM_QUERY)
-          .bind(sessionUser.id, itemType, canonicalId, legacyId || itemId)
-          .first()) as JournalEntryRow | null;
-
+        const { results } = releaseId
+          ? await env.DB.prepare(JOURNAL_ENTRIES_BY_RELEASE_QUERY)
+              .bind(sessionUser.id, releaseId)
+              .all()
+          : await env.DB.prepare(JOURNAL_ENTRIES_BY_TOY_QUERY)
+              .bind(sessionUser.id, toyId)
+              .all();
+        const entries = (results || []) as unknown as JournalEntryRow[];
         return Response.json(
-          { authorized: true, entry: entry || null },
+          {
+            authorized: true,
+            entry: entries[0] || null,
+            entries,
+          },
           { headers: privateHeaders },
         );
       } catch {
@@ -3792,14 +3846,19 @@ Disallow: /
         if (!snapshot) {
           return buildD1QuotaExceededResponse();
         }
-        const entry = findJournalEntryFromSnapshot(
+        const entries = findJournalEntriesFromSnapshot(
           snapshot,
           sessionUser.id,
-          itemType,
-          itemId,
+          releaseId,
+          toyId,
         );
         return Response.json(
-          { authorized: true, entry, degraded: true },
+          {
+            authorized: true,
+            entry: entries[0] || null,
+            entries,
+            degraded: true,
+          },
           {
             headers: buildR2DegradedHeaders(snapshot.timestamp, privateHeaders),
           },
@@ -3883,8 +3942,11 @@ Disallow: /
       }
     }
 
-    // Endpoint: POST /api/journal
-    else if (request.method === 'POST' && path === '/api/journal') {
+    // Endpoint: POST / PATCH /api/journal
+    else if (
+      (request.method === 'POST' || request.method === 'PATCH') &&
+      path === '/api/journal'
+    ) {
       if (!sessionUser) {
         return Response.json(
           { error: 'Unauthorized: Authentication required.' },
@@ -3893,8 +3955,9 @@ Disallow: /
       }
 
       const body = (await request.json().catch(() => null)) as {
-        item_type?: string;
-        item_id?: string;
+        id?: number | string | null;
+        release_id?: string | null;
+        toy_id?: string | null;
         purchase_date?: string | null;
         is_approximate_date?: number | boolean | null;
         price_paid?: number | string | null;
@@ -3911,24 +3974,75 @@ Disallow: /
         );
       }
 
-      const itemType = (body?.item_type || '').trim();
-      const rawItemId = (body?.item_id || '').trim();
-      if ((itemType !== 'game' && itemType !== 'toy') || !rawItemId) {
+      const hasExplicitId =
+        body.id !== undefined &&
+        body.id !== null &&
+        String(body.id).trim() !== '';
+      const entryId = hasExplicitId ? Number(body.id) : null;
+      if (
+        hasExplicitId &&
+        (!Number.isInteger(entryId) || (entryId as number) <= 0)
+      ) {
         return Response.json(
-          { error: 'Valid item_type (game|toy) and item_id are required.' },
+          { error: 'id must be a positive integer.' },
           { status: 400 },
         );
       }
 
-      let canonicalId = rawItemId;
-      let legacyId: string | null = null;
-      if (itemType === 'game') {
-        const resolved = (await env.DB.prepare(RESOLVE_CANONICAL_GAME_ID_QUERY)
-          .bind(...getResolveCanonicalGameIdParams(rawItemId))
-          .first()) as { game_id?: string; legacy_id?: string | null } | null;
-        if (resolved?.game_id) {
-          canonicalId = resolved.game_id;
-          legacyId = resolved.legacy_id ?? null;
+      let existingRow: JournalEntryRow | null = null;
+      if (entryId !== null) {
+        existingRow = (await env.DB.prepare(JOURNAL_ENTRY_BY_ID_QUERY)
+          .bind(entryId, sessionUser.id)
+          .first()) as JournalEntryRow | null;
+        if (!existingRow) {
+          return Response.json(
+            { error: 'Journal entry not found.' },
+            { status: 404 },
+          );
+        }
+      }
+
+      const releaseId =
+        body.release_id !== undefined
+          ? (body.release_id || '').trim() || null
+          : (existingRow?.release_id ?? null);
+      const toyId =
+        body.toy_id !== undefined
+          ? (body.toy_id || '').trim() || null
+          : (existingRow?.toy_id ?? null);
+
+      if (Boolean(releaseId) === Boolean(toyId)) {
+        return Response.json(
+          {
+            error: 'Exactly one of release_id or toy_id must be provided.',
+          },
+          { status: 400 },
+        );
+      }
+
+      if (releaseId) {
+        const relRow = await env.DB.prepare(
+          'SELECT id FROM game_releases WHERE id = ? LIMIT 1',
+        )
+          .bind(releaseId)
+          .first<{ id: string }>();
+        if (!relRow) {
+          return Response.json(
+            { error: 'Referenced game release does not exist.' },
+            { status: 404 },
+          );
+        }
+      } else if (toyId) {
+        const toyRow = await env.DB.prepare(
+          'SELECT id FROM toys WHERE id = ? LIMIT 1',
+        )
+          .bind(toyId)
+          .first<{ id: string }>();
+        if (!toyRow) {
+          return Response.json(
+            { error: 'Referenced toy does not exist.' },
+            { status: 404 },
+          );
         }
       }
 
@@ -3960,35 +4074,58 @@ Disallow: /
       const receiptUrl = normalizeReceiptUrl(body.receipt_url);
       const notes = body.notes ? String(body.notes).trim() || null : null;
 
-      await env.DB.prepare(UPSERT_JOURNAL_ENTRY_QUERY)
-        .bind(
-          sessionUser.id,
-          itemType,
-          canonicalId,
-          purchaseDate,
-          isApproximateDate,
-          pricePaid,
-          merchant,
-          giftedBy,
-          receiptUrl,
-          notes,
-        )
-        .run();
-
-      if (canonicalId !== rawItemId) {
-        await env.DB.prepare(DELETE_JOURNAL_ENTRY_QUERY)
-          .bind(sessionUser.id, itemType, rawItemId)
+      let savedEntry: JournalEntryRow | null = null;
+      if (entryId !== null) {
+        await env.DB.prepare(UPDATE_JOURNAL_ENTRY_BY_ID_QUERY)
+          .bind(
+            releaseId,
+            toyId,
+            purchaseDate,
+            isApproximateDate,
+            pricePaid,
+            merchant,
+            giftedBy,
+            receiptUrl,
+            notes,
+            entryId,
+            sessionUser.id,
+          )
           .run();
-      }
-      if (legacyId && legacyId !== canonicalId && legacyId !== rawItemId) {
-        await env.DB.prepare(DELETE_JOURNAL_ENTRY_QUERY)
-          .bind(sessionUser.id, itemType, legacyId)
+        savedEntry = (await env.DB.prepare(JOURNAL_ENTRY_BY_ID_QUERY)
+          .bind(entryId, sessionUser.id)
+          .first()) as JournalEntryRow | null;
+      } else {
+        const insertRes = await env.DB.prepare(INSERT_JOURNAL_ENTRY_QUERY)
+          .bind(
+            sessionUser.id,
+            releaseId,
+            toyId,
+            purchaseDate,
+            isApproximateDate,
+            pricePaid,
+            merchant,
+            giftedBy,
+            receiptUrl,
+            notes,
+          )
           .run();
+        const newId = Number(insertRes.meta?.last_row_id ?? 0);
+        if (newId > 0) {
+          savedEntry = (await env.DB.prepare(JOURNAL_ENTRY_BY_ID_QUERY)
+            .bind(newId, sessionUser.id)
+            .first()) as JournalEntryRow | null;
+        }
+        if (!savedEntry) {
+          const fallbackQuery = releaseId
+            ? JOURNAL_ENTRIES_BY_RELEASE_QUERY
+            : JOURNAL_ENTRIES_BY_TOY_QUERY;
+          const { results } = await env.DB.prepare(fallbackQuery)
+            .bind(sessionUser.id, releaseId ?? toyId)
+            .all();
+          savedEntry =
+            ((results || [])[0] as unknown as JournalEntryRow) || null;
+        }
       }
-
-      const savedEntry = (await env.DB.prepare(JOURNAL_ENTRY_BY_ITEM_QUERY)
-        .bind(sessionUser.id, itemType, canonicalId, canonicalId)
-        .first()) as JournalEntryRow | null;
 
       if (edgeCache) {
         await edgeCache
@@ -4003,7 +4140,7 @@ Disallow: /
       return Response.json({ success: true, entry: savedEntry });
     }
 
-    // Endpoint: DELETE /api/journal?item_type=game|toy&item_id=:id
+    // Endpoint: DELETE /api/journal?id=:entryId | ?release_id=:id | ?toy_id=:id
     else if (request.method === 'DELETE' && path === '/api/journal') {
       if (!sessionUser) {
         return Response.json(
@@ -4012,39 +4149,40 @@ Disallow: /
         );
       }
 
-      const itemType = (url.searchParams.get('item_type') || 'game').trim();
-      const rawItemId = (url.searchParams.get('item_id') || '').trim();
-      if ((itemType !== 'game' && itemType !== 'toy') || !rawItemId) {
+      const idParam = (url.searchParams.get('id') || '').trim();
+      const releaseId =
+        (url.searchParams.get('release_id') || '').trim() || null;
+      const toyId = (url.searchParams.get('toy_id') || '').trim() || null;
+
+      if (idParam) {
+        const entryId = Number(idParam);
+        if (!Number.isInteger(entryId) || entryId <= 0) {
+          return Response.json(
+            { error: 'id must be a positive integer.' },
+            { status: 400 },
+          );
+        }
+        await env.DB.prepare(DELETE_JOURNAL_ENTRY_BY_ID_QUERY)
+          .bind(entryId, sessionUser.id)
+          .run();
+      } else if (Boolean(releaseId) !== Boolean(toyId)) {
+        if (releaseId) {
+          await env.DB.prepare(DELETE_JOURNAL_ENTRIES_BY_RELEASE_QUERY)
+            .bind(sessionUser.id, releaseId)
+            .run();
+        } else if (toyId) {
+          await env.DB.prepare(DELETE_JOURNAL_ENTRIES_BY_TOY_QUERY)
+            .bind(sessionUser.id, toyId)
+            .run();
+        }
+      } else {
         return Response.json(
-          { error: 'Valid item_type (game|toy) and item_id are required.' },
+          {
+            error:
+              'Valid id, release_id, or toy_id is required for DELETE /api/journal.',
+          },
           { status: 400 },
         );
-      }
-
-      let canonicalId = rawItemId;
-      let legacyId: string | null = null;
-      if (itemType === 'game') {
-        const resolved = (await env.DB.prepare(RESOLVE_CANONICAL_GAME_ID_QUERY)
-          .bind(...getResolveCanonicalGameIdParams(rawItemId))
-          .first()) as { game_id?: string; legacy_id?: string | null } | null;
-        if (resolved?.game_id) {
-          canonicalId = resolved.game_id;
-          legacyId = resolved.legacy_id ?? null;
-        }
-      }
-
-      await env.DB.prepare(DELETE_JOURNAL_ENTRY_QUERY)
-        .bind(sessionUser.id, itemType, canonicalId)
-        .run();
-      if (canonicalId !== rawItemId) {
-        await env.DB.prepare(DELETE_JOURNAL_ENTRY_QUERY)
-          .bind(sessionUser.id, itemType, rawItemId)
-          .run();
-      }
-      if (legacyId && legacyId !== canonicalId && legacyId !== rawItemId) {
-        await env.DB.prepare(DELETE_JOURNAL_ENTRY_QUERY)
-          .bind(sessionUser.id, itemType, legacyId)
-          .run();
       }
 
       if (edgeCache) {

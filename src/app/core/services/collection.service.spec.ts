@@ -11,6 +11,7 @@ import {
   EBAY_PRICE_TTL_MS,
   EphemeralMarketPrice,
   Game,
+  JournalEntry,
   formatJournalDate,
   getPriceShardIndex,
 } from '../models/collection.models';
@@ -332,12 +333,12 @@ describe('CollectionService', () => {
 
     it('fetches, saves, and deletes journal entries and updates in-memory map', () => {
       service.setAdminForTesting(true);
-      const mockEntry = {
+      const mockEntry: JournalEntry = {
         id: 1,
-        item_type: 'game' as const,
-        item_id: 'combat-atari-2600',
-        purchase_date: '2019-02-18',
-        is_approximate_date: 0,
+        release_id: 'combat-atari-2600-usa',
+        toy_id: null,
+        purchase_date: '2009-06',
+        is_approximate_date: 1,
         price_paid: 4.1,
         merchant: 'eBay',
         gifted_by: null,
@@ -345,27 +346,33 @@ describe('CollectionService', () => {
         notes: 'Purchased standalone for $4.10',
       };
 
-      service.getJournalEntry('game', 'combat-atari-2600').subscribe((res) => {
-        expect(res.authorized).toBe(true);
-        expect(res.entry).toEqual(mockEntry);
-      });
+      service
+        .getJournalEntry('release', 'combat-atari-2600-usa')
+        .subscribe((res) => {
+          expect(res.authorized).toBe(true);
+          expect(res.entry).toEqual(mockEntry);
+        });
 
       const getReq = httpMock.expectOne(
-        '/api/journal?item_type=game&item_id=combat-atari-2600',
+        '/api/journal?release_id=combat-atari-2600-usa',
       );
       expect(getReq.request.method).toBe('GET');
-      getReq.flush({ authorized: true, entry: mockEntry });
+      getReq.flush({
+        authorized: true,
+        entry: mockEntry,
+        entries: [mockEntry],
+      });
 
-      expect(service.journalEntriesMap().get('game:combat-atari-2600')).toEqual(
-        mockEntry,
-      );
+      expect(
+        service.journalEntriesMap().get('release:combat-atari-2600-usa'),
+      ).toEqual([mockEntry]);
 
       // Save updated entry
       const updatedEntry = { ...mockEntry, price_paid: 5.0 };
       service
         .saveJournalEntry({
-          item_type: 'game',
-          item_id: 'combat-atari-2600',
+          id: 1,
+          release_id: 'combat-atari-2600-usa',
           price_paid: 5.0,
         })
         .subscribe((res) => {
@@ -378,25 +385,22 @@ describe('CollectionService', () => {
       postReq.flush({ success: true, entry: updatedEntry });
 
       expect(
-        service.journalEntriesMap().get('game:combat-atari-2600')?.price_paid,
+        service.journalEntriesMap().get('release:combat-atari-2600-usa')?.[0]
+          ?.price_paid,
       ).toBe(5.0);
 
       // Delete entry
-      service
-        .deleteJournalEntry('game', 'combat-atari-2600')
-        .subscribe((res) => {
-          expect(res.success).toBe(true);
-        });
+      service.deleteJournalEntry({ id: 1 }).subscribe((res) => {
+        expect(res.success).toBe(true);
+      });
 
-      const delReq = httpMock.expectOne(
-        '/api/journal?item_type=game&item_id=combat-atari-2600',
-      );
+      const delReq = httpMock.expectOne('/api/journal?id=1');
       expect(delReq.request.method).toBe('DELETE');
       delReq.flush({ success: true });
 
-      expect(service.journalEntriesMap().has('game:combat-atari-2600')).toBe(
-        false,
-      );
+      expect(
+        service.journalEntriesMap().has('release:combat-atari-2600-usa'),
+      ).toBe(false);
     });
 
     it('rejects mutation methods when not authorized admin and prompts login', () => {
@@ -427,7 +431,7 @@ describe('CollectionService', () => {
       });
       expect(promptSpy).toHaveBeenCalledTimes(4);
 
-      service.saveJournalEntry({ item_type: 'game', item_id: 'g1' }).subscribe({
+      service.saveJournalEntry({ release_id: 'r1' }).subscribe({
         error: (err) => (errResult = err),
       });
       expect(promptSpy).toHaveBeenCalledTimes(5);
@@ -1180,8 +1184,7 @@ describe('CollectionService', () => {
       });
       service
         .saveJournalEntry({
-          item_type: 'game',
-          item_id: 'g1',
+          release_id: 'r1',
           merchant: 'Test',
         })
         .subscribe({
@@ -1424,7 +1427,7 @@ describe('CollectionService', () => {
       service.loadAllJournalEntries().subscribe();
       httpMock.expectOne('/api/journal/entries').flush({
         authorized: true,
-        entries: [{ id: 1, item_type: 'game', item_id: 'saved-1' }],
+        entries: [{ id: 1, release_id: 'saved-rel-1', toy_id: null }],
       });
       await Promise.resolve();
       // Journal load before games finish must NOT wipe out saved IndexedDB games

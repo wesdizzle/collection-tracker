@@ -137,7 +137,7 @@ export const MAX_SECONDARY_INDEXES: Record<string, number> = {
   user_game_releases: 1,
   user_toys: 1,
   user_tracking_rules: 0,
-  journal_entries: 1,
+  journal_entries: 3,
   price_query_overrides: 0,
 };
 
@@ -268,9 +268,29 @@ export function runCollectionStaticSchemaCostGuard(
       params: [1],
     },
     {
-      name: 'journal lookup by (user_id, item_type, item_id)',
-      sql: 'SELECT id, purchase_date, price_paid, notes FROM journal_entries WHERE user_id = ? AND item_type = ? AND item_id = ?',
-      params: [1, 'game', '1'],
+      name: 'journal lookup by user_id',
+      sql: "SELECT id, release_id, toy_id, purchase_date, price_paid, notes FROM journal_entries WHERE user_id = ? ORDER BY COALESCE(purchase_date, '') DESC, id DESC",
+      params: [1],
+    },
+    {
+      name: 'journal lookup by (user_id, release_id)',
+      sql: 'SELECT id, purchase_date, price_paid, notes FROM journal_entries WHERE user_id = ? AND release_id = ?',
+      params: [1, 'rel-1'],
+    },
+    {
+      name: 'journal lookup by (user_id, toy_id)',
+      sql: 'SELECT id, purchase_date, price_paid, notes FROM journal_entries WHERE user_id = ? AND toy_id = ?',
+      params: [1, 'toy-1'],
+    },
+    {
+      name: 'journal delete by id and user_id',
+      sql: 'DELETE FROM journal_entries WHERE id = ? AND user_id = ?',
+      params: [1, 1],
+    },
+    {
+      name: 'verify-ownership apply: transfer journal release_id',
+      sql: 'UPDATE journal_entries SET release_id = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND release_id = ?',
+      params: ['rel-2', 1, 'rel-1'],
     },
     {
       name: 'price query override lookup by PK',
@@ -712,7 +732,19 @@ export function auditSqlDataInvariants(
     const checkJournals =
       tableNames.has('journal_entries') &&
       tableNames.has('games') &&
+      tableNames.has('game_releases') &&
       tableNames.has('toys');
+
+    const hasNewJournalColumns = (): boolean => {
+      const cols = new Set(
+        (
+          db.prepare(`PRAGMA table_info(journal_entries)`).all() as Array<{
+            name: string;
+          }>
+        ).map((c) => c.name),
+      );
+      return cols.has('release_id') && cols.has('toy_id');
+    };
 
     const getOwnedKeys = (): Set<string> =>
       new Set(
@@ -742,8 +774,24 @@ export function auditSqlDataInvariants(
         ).map((r) => r.k),
       );
 
-    const getOrphanJournalIds = (): Set<number> =>
-      new Set(
+    const getOrphanJournalIds = (): Set<number> => {
+      if (hasNewJournalColumns()) {
+        return new Set(
+          (
+            db
+              .prepare(
+                `SELECT id
+                 FROM journal_entries
+                 WHERE (release_id IS NULL AND toy_id IS NULL)
+                    OR (release_id IS NOT NULL AND toy_id IS NOT NULL)
+                    OR (release_id IS NOT NULL AND release_id NOT IN (SELECT id FROM game_releases))
+                    OR (toy_id IS NOT NULL AND toy_id NOT IN (SELECT id FROM toys))`,
+              )
+              .all() as Array<{ id: number }>
+          ).map((r) => r.id),
+        );
+      }
+      return new Set(
         (
           db
             .prepare(
@@ -763,6 +811,7 @@ export function auditSqlDataInvariants(
             .all() as Array<{ id: number }>
         ).map((r) => r.id),
       );
+    };
 
     const getSeekingOrderedRows = (): Array<{
       key: string;
@@ -809,12 +858,30 @@ export function auditSqlDataInvariants(
       id: number;
       itemType: string;
       itemId: string;
-    }> =>
-      (
+      releaseId?: string | null;
+    }> => {
+      if (hasNewJournalColumns()) {
+        return (
+          db
+            .prepare(`SELECT id, release_id, toy_id FROM journal_entries`)
+            .all() as Array<{
+            id: number;
+            release_id: string | null;
+            toy_id: string | null;
+          }>
+        ).map((r) => ({
+          id: r.id,
+          itemType: r.release_id ? 'game' : 'toy',
+          itemId: r.release_id ?? r.toy_id ?? '',
+          releaseId: r.release_id,
+        }));
+      }
+      return (
         db
           .prepare(`SELECT id, item_type, item_id FROM journal_entries`)
           .all() as Array<{ id: number; item_type: string; item_id: string }>
       ).map((r) => ({ id: r.id, itemType: r.item_type, itemId: r.item_id }));
+    };
 
     const getReleaseIdsByGameKey = (): Map<string, Set<string>> => {
       const map = new Map<string, Set<string>>();
@@ -928,6 +995,9 @@ export function auditSqlDataInvariants(
       const journalIdsAfter = new Set(getJournalRows().map((r) => r.id));
       const deletedJournals = journalsBefore.filter((j) => {
         if (journalIdsAfter.has(j.id)) return false;
+        if (j.releaseId) {
+          return !allowedReleaseRemovalSet.has(j.releaseId);
+        }
         if (j.itemType !== 'game') return true;
         const gameReleases = releaseIdsByGameBefore.get(j.itemId);
         if (!gameReleases || gameReleases.size === 0) return true;

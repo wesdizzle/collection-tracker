@@ -2168,8 +2168,8 @@ export function isOfficialIGDBGame(game: {
 export interface JournalEntryRow {
   id: number;
   user_id?: number;
-  item_type: 'game' | 'toy';
-  item_id: string;
+  release_id: string | null;
+  toy_id: string | null;
   purchase_date: string | null;
   is_approximate_date: number;
   price_paid: number | null;
@@ -2199,49 +2199,73 @@ export function getResolveCanonicalGameIdParams(
   return [numericId, trimmed, trimmed];
 }
 
-export const JOURNAL_ENTRY_BY_ITEM_QUERY = `
-  SELECT id, user_id, item_type, item_id, purchase_date, is_approximate_date, price_paid,
+export const JOURNAL_ENTRY_BY_ID_QUERY = `
+  SELECT id, user_id, release_id, toy_id, purchase_date, is_approximate_date, price_paid,
          merchant, gifted_by, receipt_url, notes, created_at, updated_at
   FROM journal_entries
-  WHERE user_id = ? AND item_type = ? AND item_id IN (?, ?)
-  ORDER BY id DESC
+  WHERE id = ? AND user_id = ?
   LIMIT 1
 `;
 
+export const JOURNAL_ENTRIES_BY_RELEASE_QUERY = `
+  SELECT id, user_id, release_id, toy_id, purchase_date, is_approximate_date, price_paid,
+         merchant, gifted_by, receipt_url, notes, created_at, updated_at
+  FROM journal_entries
+  WHERE user_id = ? AND release_id = ?
+  ORDER BY COALESCE(purchase_date, '') DESC, id DESC
+`;
+
+export const JOURNAL_ENTRIES_BY_TOY_QUERY = `
+  SELECT id, user_id, release_id, toy_id, purchase_date, is_approximate_date, price_paid,
+         merchant, gifted_by, receipt_url, notes, created_at, updated_at
+  FROM journal_entries
+  WHERE user_id = ? AND toy_id = ?
+  ORDER BY COALESCE(purchase_date, '') DESC, id DESC
+`;
+
 export const JOURNAL_ENTRIES_ALL_QUERY = `
-  SELECT id, user_id, item_type, item_id, purchase_date, is_approximate_date, price_paid,
+  SELECT id, user_id, release_id, toy_id, purchase_date, is_approximate_date, price_paid,
          merchant, gifted_by, receipt_url, notes, created_at, updated_at
   FROM journal_entries
   WHERE user_id = ?
   ORDER BY COALESCE(purchase_date, '') DESC, id DESC
 `;
 
-export const UPSERT_JOURNAL_ENTRY_QUERY = `
+export const INSERT_JOURNAL_ENTRY_QUERY = `
   INSERT INTO journal_entries (
-    user_id, item_type, item_id, purchase_date, is_approximate_date, price_paid,
+    user_id, release_id, toy_id, purchase_date, is_approximate_date, price_paid,
     merchant, gifted_by, receipt_url, notes, created_at, updated_at
   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-  ON CONFLICT(user_id, item_type, item_id) DO UPDATE SET
-    purchase_date = excluded.purchase_date,
-    is_approximate_date = excluded.is_approximate_date,
-    price_paid = excluded.price_paid,
-    merchant = excluded.merchant,
-    gifted_by = excluded.gifted_by,
-    receipt_url = excluded.receipt_url,
-    notes = excluded.notes,
-    updated_at = CURRENT_TIMESTAMP
-  WHERE journal_entries.purchase_date IS NOT excluded.purchase_date
-     OR journal_entries.is_approximate_date IS NOT excluded.is_approximate_date
-     OR journal_entries.price_paid IS NOT excluded.price_paid
-     OR journal_entries.merchant IS NOT excluded.merchant
-     OR journal_entries.gifted_by IS NOT excluded.gifted_by
-     OR journal_entries.receipt_url IS NOT excluded.receipt_url
-     OR journal_entries.notes IS NOT excluded.notes
 `;
 
-export const DELETE_JOURNAL_ENTRY_QUERY = `
+export const UPDATE_JOURNAL_ENTRY_BY_ID_QUERY = `
+  UPDATE journal_entries
+  SET release_id = ?,
+      toy_id = ?,
+      purchase_date = ?,
+      is_approximate_date = ?,
+      price_paid = ?,
+      merchant = ?,
+      gifted_by = ?,
+      receipt_url = ?,
+      notes = ?,
+      updated_at = CURRENT_TIMESTAMP
+  WHERE id = ? AND user_id = ?
+`;
+
+export const DELETE_JOURNAL_ENTRY_BY_ID_QUERY = `
   DELETE FROM journal_entries
-  WHERE user_id = ? AND item_type = ? AND item_id = ?
+  WHERE id = ? AND user_id = ?
+`;
+
+export const DELETE_JOURNAL_ENTRIES_BY_RELEASE_QUERY = `
+  DELETE FROM journal_entries
+  WHERE user_id = ? AND release_id = ?
+`;
+
+export const DELETE_JOURNAL_ENTRIES_BY_TOY_QUERY = `
+  DELETE FROM journal_entries
+  WHERE user_id = ? AND toy_id = ?
 `;
 
 /**

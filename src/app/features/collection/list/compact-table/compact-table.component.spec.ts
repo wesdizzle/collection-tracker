@@ -251,8 +251,8 @@ describe('CompactTableComponent', () => {
         entries: [
           {
             id: 11,
-            item_type: 'game',
-            item_id: 'zelda-botw',
+            release_id: 'zelda-botw',
+            toy_id: null,
             purchase_date: '2017-03-03',
             is_approximate_date: 0,
             price_paid: 59.99,
@@ -385,8 +385,8 @@ describe('CompactTableComponent', () => {
         entries: [
           {
             id: 12,
-            item_type: 'toy',
-            item_id: 'link-archer-amiibo',
+            release_id: null,
+            toy_id: 'link-archer-amiibo',
             purchase_date: '2020-11',
             is_approximate_date: 1,
             price_paid: 15.99,
