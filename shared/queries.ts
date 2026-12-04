@@ -487,17 +487,8 @@ export const BUNDLED_GAMES_BY_PARENT_QUERY =
   buildBundledGamesByParentQuery(null);
 
 export const PLATFORMS_LIST_QUERY = `
-    SELECT p.* FROM platforms p 
-    WHERE (
-        EXISTS (
-            SELECT 1 FROM games g 
-            WHERE g.platform_id = p.id
-        )
-        OR EXISTS (
-            SELECT 1 FROM canonical_releases cr WHERE cr.platform_id = p.id
-        )
-    )
-    AND p.id NOT IN (0, 51, 52, 53)
+    SELECT p.* FROM platforms p
+    WHERE p.id NOT IN (0, 51, 52, 53)
     ORDER BY p.launch_date IS NULL ASC, p.launch_date ASC, p.id ASC
 `;
 

@@ -58,6 +58,7 @@ import {
 } from '../shared/nscollectors';
 import {
   type Env,
+  invalidateEdgeApiCache,
   invalidateSeriesScanCache,
   resolveWorkerPlanTier,
   WORKER_DAT_RETRO_CURSOR_KEY,
@@ -2297,9 +2298,10 @@ export async function syncWorkerDats(
   ) {
     await markCanonicalReleasesDirty(env);
   }
-  if (linkedReleases > 0 || linkedCanonicalMutated) {
+  if (addedCanonical > 0 || linkedReleases > 0 || linkedCanonicalMutated) {
     await markCatalogChunksDirty(env);
     await markDbDirty(env);
+    await invalidateEdgeApiCache(undefined, { invalidateCatalog: true });
   }
 
   const nowIso = new Date().toISOString();

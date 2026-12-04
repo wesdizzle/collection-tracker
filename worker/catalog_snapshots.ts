@@ -900,25 +900,12 @@ export function buildPlatformsFromSnapshot(
   snapshot: R2BackupSnapshot<SnapshotTables>,
 ): Array<Record<string, unknown>> {
   const platforms = snapshot.tables?.['platforms'] || [];
-  const games = snapshot.tables?.['games'] || [];
-  const directPlatformIds = new Set<number>();
-  for (const g of games) {
-    if (g['platform_id'] !== undefined && g['platform_id'] !== null) {
-      directPlatformIds.add(
-        normalizeLegacyPlatformId(Number(g['platform_id'])),
-      );
-    }
-  }
 
   return platforms
     .filter((p) => {
       const id = Number(p['id']);
       if (id === 0) return false;
-      if (normalizeLegacyPlatformId(id) !== id) {
-        return false;
-      }
-      if (games.length === 0) return true;
-      return directPlatformIds.has(id);
+      return normalizeLegacyPlatformId(id) === id;
     })
     .sort((a, b) => {
       const aLaunch = (a['launch_date'] as string | null) ?? null;

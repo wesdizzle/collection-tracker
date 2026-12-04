@@ -56,6 +56,7 @@ import { classifyStorefrontProduct } from '../shared/storefront_classifier';
 import {
   type Env,
   getCanonicalTailerConfig,
+  invalidateEdgeApiCache,
   invalidateSeriesScanCache,
   resolveWorkerPlanTier,
 } from './runtime_env';
@@ -4963,9 +4964,11 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
     invalidateSeriesScanCache();
     await markDbDirty(env);
     await markCatalogChunksDirty(env);
+    await invalidateEdgeApiCache(undefined, { invalidateCatalog: true });
   } else if (anyReleasesChanged) {
     await markDbDirty(env);
     await markCatalogChunksDirty(env);
+    await invalidateEdgeApiCache(undefined, { invalidateCatalog: true });
   }
 
   const todayStr = new Date().toISOString().slice(0, 10);

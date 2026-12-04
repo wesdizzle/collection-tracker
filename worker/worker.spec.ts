@@ -333,13 +333,21 @@ describe('Worker API Logic', () => {
     expect(data[0].series_name).toBe('Smash');
   });
 
-  it('GET /api/platforms returns platforms', async () => {
+  it('GET /api/platforms returns all active platforms including 0-game platforms while excluding retired IDs', async () => {
+    db.exec(`
+      INSERT OR IGNORE INTO platforms (id, name, display_name, brand)
+      VALUES
+        (51, 'PlayStation VR', 'PSVR', 'PlayStation'),
+        (56, 'WonderSwan', 'WonderSwan', 'Bandai');
+    `);
     const req = new Request('http://localhost/api/platforms');
     const res = await worker.fetch(req, mockEnv);
 
     expect(res.status).toBe(200);
     const data = (await res.json()) as { id: number; brand: string }[];
     expect(data.some((p) => p.id === 1 && p.brand === '3DO')).toBe(true);
+    expect(data.some((p) => p.id === 56 && p.brand === 'Bandai')).toBe(true);
+    expect(data.some((p) => p.id === 51)).toBe(false);
   });
 
   it('Delegates non-API routes to static assets', async () => {

@@ -143,7 +143,12 @@ export async function invalidateEdgeApiCache(
       Boolean(options?.userId) && !options?.invalidateCatalog;
 
     if (!isPersonalOnly) {
-      const paths = ['/api/games', '/api/toys', '/api/platforms'];
+      const paths = [
+        '/api/games',
+        '/api/toys',
+        '/api/platforms',
+        '/api/platforms?__v=2',
+      ];
       for (const p of paths) {
         await edgeCache.delete(new Request(`${origin}${p}`));
         try {

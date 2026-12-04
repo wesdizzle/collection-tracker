@@ -766,4 +766,82 @@ describe('ProfileModalComponent', () => {
     expect(refreshSpy).toHaveBeenCalledTimes(1);
     expect(component.hasPendingPlatformChanges()).toBe(false);
   });
+
+  it('hides ignored platform rules from Active Rules while resolving non-ignored platform names and rendering platform selector', () => {
+    vi.spyOn(collectionService, 'platforms').mockReturnValue([
+      {
+        id: 26,
+        name: 'Nintendo Switch',
+        display_name: 'Switch',
+        brand: 'Nintendo',
+        launch_date: '2017-03-03',
+        image_url: '',
+      },
+      {
+        id: 56,
+        name: 'WonderSwan',
+        display_name: 'WonderSwan',
+        brand: 'Bandai',
+        launch_date: '1999-03-04',
+        image_url: '',
+      },
+    ]);
+    vi.spyOn(collectionService, 'getProfile').mockReturnValue(
+      of({ ...mockUser, ignoredPlatformIds: [56] }),
+    );
+    vi.spyOn(collectionService, 'getTrackingRules').mockReturnValue(
+      of([
+        {
+          user_id: 1,
+          rule_type: 'platform',
+          match_value: '56',
+          target_value: '56',
+          auto_status: OwnershipStatus.Seeking,
+          is_ignored: 1,
+        },
+        {
+          user_id: 1,
+          rule_type: 'platform',
+          match_value: '26',
+          target_value: '26',
+          auto_status: OwnershipStatus.Seeking,
+          is_ignored: 0,
+        },
+        {
+          user_id: 1,
+          rule_type: 'series',
+          match_value: 'Metroid',
+          target_value: 'Metroid',
+          auto_status: OwnershipStatus.Seeking,
+          is_ignored: 0,
+        },
+      ]),
+    );
+
+    modalService.open();
+    modalService.setView('tracking');
+    fixture.detectChanges();
+
+    expect(component.visibleTrackingRules().map((r) => r.match_value)).toEqual([
+      '26',
+      'Metroid',
+    ]);
+    const ruleChips = Array.from(
+      fixture.nativeElement.querySelectorAll('.rule-chip .rule-target'),
+    ).map((el) => (el as HTMLElement).textContent?.trim());
+    expect(ruleChips).toEqual(['Switch', 'Metroid']);
+
+    // Selecting 'platform' renders the platform dropdown instead of free-text input
+    component.onNewRuleTypeChange('platform');
+    fixture.detectChanges();
+    const platSelect = fixture.nativeElement.querySelector(
+      '[data-testid="new-rule-platform-select"]',
+    ) as HTMLSelectElement | null;
+    expect(platSelect).toBeTruthy();
+    expect(
+      fixture.nativeElement.querySelector(
+        '[data-testid="new-rule-target-input"]',
+      ),
+    ).toBeNull();
+  });
 });

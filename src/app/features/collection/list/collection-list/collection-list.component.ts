@@ -580,14 +580,20 @@ export class CollectionListComponent
    */
   public platformGroups = computed<PlatformGroup[]>(() => {
     const data = this.collectionService.platforms();
+    const allGames = this.collectionService.games();
     const ignoredPlatIds = this.collectionService.ignoredPlatformIdSet?.();
     const activeFilterPlatId = this.filters().platform_id;
+    const populatedPlatformIds = new Set<number>();
     const keepPlatformIds = new Set<number>();
-    if (ignoredPlatIds && ignoredPlatIds.size > 0) {
+    if (allGames.length > 0) {
       if (activeFilterPlatId) {
-        keepPlatformIds.add(activeFilterPlatId);
+        populatedPlatformIds.add(activeFilterPlatId);
       }
-      for (const g of this.collectionService.games()) {
+      for (const g of allGames) {
+        populatedPlatformIds.add(g.platform_id);
+        if (g.parent_platform_id != null) {
+          populatedPlatformIds.add(g.parent_platform_id);
+        }
         if (
           g.ownership_status === OwnershipStatus.Owned ||
           g.ownership_status === OwnershipStatus.Ordered ||
@@ -600,9 +606,15 @@ export class CollectionListComponent
         }
       }
     }
+    if (activeFilterPlatId && ignoredPlatIds?.has(activeFilterPlatId)) {
+      keepPlatformIds.add(activeFilterPlatId);
+    }
     const grouped = new Map<string, Platform[]>();
 
     [...data].forEach((p) => {
+      if (allGames.length > 0 && !populatedPlatformIds.has(p.id)) {
+        return;
+      }
       if (ignoredPlatIds?.has(p.id) && !keepPlatformIds.has(p.id)) {
         return;
       }

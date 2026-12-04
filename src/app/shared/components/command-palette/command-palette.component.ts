@@ -520,14 +520,16 @@ export class CommandPaletteComponent implements AfterViewInit {
         }
       }
     }
-    const visiblePlatforms =
-      ignoredPlatIds && ignoredPlatIds.size > 0
-        ? platforms.filter(
-            (p) =>
-              !ignoredPlatIds.has(p.id) ||
-              (importantCountsByPlatform.get(p.id) || 0) > 0,
-          )
-        : platforms;
+    const visiblePlatforms = platforms.filter((p) => {
+      if (
+        ignoredPlatIds &&
+        ignoredPlatIds.size > 0 &&
+        ignoredPlatIds.has(p.id)
+      ) {
+        return (importantCountsByPlatform.get(p.id) || 0) > 0;
+      }
+      return true;
+    });
 
     if (!rawQuery) {
       const recentItems: CommandPaletteItem[] = this.paletteService

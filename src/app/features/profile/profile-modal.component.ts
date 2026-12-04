@@ -567,19 +567,42 @@ import {
             <div class="tracking-card">
               <div class="tracking-label">Add Tracking or Ignore Rule</div>
               <div class="tracking-add-row">
-                <select [(ngModel)]="newRuleType" class="text-input">
+                <select
+                  [(ngModel)]="newRuleType"
+                  (ngModelChange)="onNewRuleTypeChange($event)"
+                  class="text-input"
+                  data-testid="new-rule-type-select"
+                >
                   <option value="series">Game Series</option>
-                  <option value="platform">Platform ID</option>
+                  <option value="platform">Platform</option>
                   <option value="toy_line">Toy Line (e.g. amiibo)</option>
                   <option value="toy_series">Toy Series</option>
                 </select>
-                <input
-                  type="text"
-                  [(ngModel)]="newRuleTarget"
-                  placeholder="Series name, Platform ID, or Toy Line..."
-                  class="text-input"
-                  data-testid="new-rule-target-input"
-                />
+                @if (
+                  newRuleType === 'platform' && sortedPlatforms().length > 0
+                ) {
+                  <select
+                    [(ngModel)]="newRuleTarget"
+                    class="text-input"
+                    aria-label="Select platform"
+                    data-testid="new-rule-platform-select"
+                  >
+                    <option value="">Select platform...</option>
+                    @for (plat of sortedPlatforms(); track plat.id) {
+                      <option [value]="'' + plat.id">
+                        {{ plat.display_name || plat.name }}
+                      </option>
+                    }
+                  </select>
+                } @else {
+                  <input
+                    type="text"
+                    [(ngModel)]="newRuleTarget"
+                    placeholder="Series name, Platform ID, or Toy Line..."
+                    class="text-input"
+                    data-testid="new-rule-target-input"
+                  />
+                }
                 <select
                   [(ngModel)]="newRuleRegionScope"
                   class="text-input"
@@ -606,16 +629,16 @@ import {
 
             <div class="tracking-card">
               <div class="tracking-label">
-                Active Rules ({{ trackingRules().length }})
+                Active Rules ({{ visibleTrackingRules().length }})
               </div>
-              @if (trackingRules().length === 0) {
+              @if (visibleTrackingRules().length === 0) {
                 <div class="tracking-desc">
                   No tracking rules configured yet.
                 </div>
               } @else {
                 <div class="rules-list">
                   @for (
-                    rule of trackingRules();
+                    rule of visibleTrackingRules();
                     track rule.rule_type +
                       ':' +
                       (rule.target_value || rule.match_value)
@@ -623,7 +646,7 @@ import {
                     <div class="rule-chip">
                       <span class="rule-type-badge">{{ rule.rule_type }}</span>
                       <span class="rule-target">{{
-                        rule.target_value || rule.match_value
+                        formatRuleTarget(rule)
                       }}</span>
                       @if (rule.region_scope === 'any' && !rule.is_ignored) {
                         <span class="rule-scope-badge">Global</span>
@@ -940,6 +963,28 @@ export class ProfileModalComponent implements OnInit {
     () => this.collectionService.platforms?.() ?? [],
   );
 
+  public readonly sortedPlatforms = computed<Platform[]>(() =>
+    [...this.allPlatforms()].sort((a, b) =>
+      (a.display_name || a.name).localeCompare(b.display_name || b.name),
+    ),
+  );
+
+  private readonly platformDisplayNameById = computed<Map<number, string>>(
+    () => {
+      const map = new Map<number, string>();
+      for (const p of this.allPlatforms()) {
+        map.set(p.id, p.display_name || p.name);
+      }
+      return map;
+    },
+  );
+
+  public readonly visibleTrackingRules = computed<UserTrackingRule[]>(() =>
+    this.trackingRules().filter(
+      (r) => !(r.rule_type === 'platform' && Boolean(r.is_ignored)),
+    ),
+  );
+
   public readonly platformChecklistGroups = computed<
     Array<{ brand: string; platforms: Platform[] }>
   >(() => {
@@ -982,11 +1027,40 @@ export class ProfileModalComponent implements OnInit {
     }
     return false;
   });
-  public newRuleType: 'series' | 'platform' | 'toy_line' | 'toy_series' =
-    'series';
-  public newRuleTarget = '';
-  public newRuleRegionScope: 'home' | 'any' = 'home';
-  public newRuleIgnored = false;
+  private _newRuleType = signal<
+    'series' | 'platform' | 'toy_line' | 'toy_series'
+  >('series');
+  private _newRuleTarget = signal('');
+  private _newRuleRegionScope = signal<'home' | 'any'>('home');
+  private _newRuleIgnored = signal(false);
+
+  get newRuleType(): 'series' | 'platform' | 'toy_line' | 'toy_series' {
+    return this._newRuleType();
+  }
+  set newRuleType(value: 'series' | 'platform' | 'toy_line' | 'toy_series') {
+    this._newRuleType.set(value);
+  }
+
+  get newRuleTarget(): string {
+    return this._newRuleTarget();
+  }
+  set newRuleTarget(value: string) {
+    this._newRuleTarget.set(value);
+  }
+
+  get newRuleRegionScope(): 'home' | 'any' {
+    return this._newRuleRegionScope();
+  }
+  set newRuleRegionScope(value: 'home' | 'any') {
+    this._newRuleRegionScope.set(value);
+  }
+
+  get newRuleIgnored(): boolean {
+    return this._newRuleIgnored();
+  }
+  set newRuleIgnored(value: boolean) {
+    this._newRuleIgnored.set(value);
+  }
   public accountHubUrl = computed(
     () =>
       this.collectionService.accountHubUrl() ||
@@ -1348,6 +1422,24 @@ export class ProfileModalComponent implements OnInit {
           this.isSavingPlatforms.set(false);
         },
       });
+  }
+
+  public onNewRuleTypeChange(
+    ruleType: 'series' | 'platform' | 'toy_line' | 'toy_series',
+  ): void {
+    this.newRuleType = ruleType;
+    this.newRuleTarget = '';
+  }
+
+  public formatRuleTarget(rule: UserTrackingRule): string {
+    const raw = rule.target_value || rule.match_value || '';
+    if (rule.rule_type === 'platform') {
+      const pid = Number(raw);
+      if (Number.isInteger(pid) && pid > 0) {
+        return this.platformDisplayNameById().get(pid) ?? raw;
+      }
+    }
+    return raw;
   }
 
   public addRule(): void {

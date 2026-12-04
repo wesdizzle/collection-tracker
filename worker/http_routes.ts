@@ -413,6 +413,8 @@ Disallow: /
       url.searchParams.get('include_unowned') === '1'
     ) {
       normalizedCacheUrl.searchParams.set('include_unowned', '1');
+    } else if (path === '/api/platforms') {
+      normalizedCacheUrl.searchParams.set('__v', '2');
     }
     const cacheKey = new Request(normalizedCacheUrl.toString());
     if ((isPublicCacheable || isUserEdgeCacheable) && !isNoCache && edgeCache) {
@@ -1179,6 +1181,8 @@ Disallow: /
           runPs5DbNow?: boolean;
           runSerialStationNow?: boolean;
           runWorkerDatsNow?: boolean;
+          workerDatsMode?: 'active' | 'retro' | 'all';
+          workerDatsSlugs?: string[];
           recomputeCoverageNow?: boolean;
         } | null;
 
@@ -1194,7 +1198,9 @@ Disallow: /
         let coverageResult: unknown = undefined;
         if (body?.runBatchNow) {
           batchResult = await syncWorkerBroadCatalogPopulation(env);
-          await invalidateEdgeApiCache(request.url);
+          await invalidateEdgeApiCache(request.url, {
+            invalidateCatalog: true,
+          });
         }
         if (body?.runRollingRefreshNow) {
           rollingResult = await syncWorkerIgdbSeriesAndCanonical(env);
@@ -1210,7 +1216,9 @@ Disallow: /
         }
         if (body?.runNsCollectorsNow) {
           nsCollectorsResult = await syncWorkerNsCollectors(env);
-          await invalidateEdgeApiCache(request.url);
+          await invalidateEdgeApiCache(request.url, {
+            invalidateCatalog: true,
+          });
         }
         if (body?.runRetailPreOrdersNow) {
           retailPreOrdersResult = await syncWorkerRetailPreOrders(env);
@@ -1218,20 +1226,37 @@ Disallow: /
         }
         if (body?.runPs5DbNow) {
           ps5DbResult = await syncWorkerPs5Db(env);
-          await invalidateEdgeApiCache(request.url);
+          await invalidateEdgeApiCache(request.url, {
+            invalidateCatalog: true,
+          });
         }
         if (body?.runSerialStationNow) {
           serialStationResult = await syncWorkerSerialStation(env, {
             force: true,
           });
-          await invalidateEdgeApiCache(request.url);
+          await invalidateEdgeApiCache(request.url, {
+            invalidateCatalog: true,
+          });
         }
         if (body?.runWorkerDatsNow) {
+          const validMode =
+            body.workerDatsMode === 'retro' || body.workerDatsMode === 'all'
+              ? body.workerDatsMode
+              : 'active';
+          const targetSlugs = Array.isArray(body.workerDatsSlugs)
+            ? body.workerDatsSlugs.filter(
+                (s): s is string =>
+                  typeof s === 'string' && s.trim().length > 0,
+              )
+            : undefined;
           workerDatsResult = await syncWorkerDats(env, {
             force: true,
-            mode: 'active',
+            mode: validMode,
+            ...(targetSlugs && targetSlugs.length > 0 ? { targetSlugs } : {}),
           });
-          await invalidateEdgeApiCache(request.url);
+          await invalidateEdgeApiCache(request.url, {
+            invalidateCatalog: true,
+          });
         }
         if (body?.recomputeCoverageNow) {
           coverageResult = await recomputeCatalogCoverageStats(env);
