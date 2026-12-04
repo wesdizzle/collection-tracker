@@ -491,7 +491,14 @@ export function isOpticalPlatform(
     p.includes('pc engine cd') ||
     p.includes('pc-engine cd') ||
     p.includes('neo geo cd') ||
-    p.includes('laseractive')
+    p.includes('laseractive') ||
+    p.includes('cd32') ||
+    p.includes('pc-fx') ||
+    p.includes('pcfx') ||
+    p.includes('cdtv') ||
+    p.includes('playdia') ||
+    p.includes('pippin') ||
+    p.includes('nuon')
   );
 }
 

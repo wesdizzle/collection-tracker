@@ -36,6 +36,31 @@ export interface DatFileContent {
 const UNOFFICIAL_RELEASE_RE =
   /\((unl|pirate|unlicensed|aftermarket|homebrew)\b/i;
 
+// Safe regex boundary: scopes computer-tape/BASIC exclusion strictly to the combined
+// No-Intro "Sega - SG-1000 - SC-3000" DAT so SG-1000 tracks pure console cartridges only.
+const SG1000_COMBO_DAT_RE = /sega\s*-\s*sg-?1000\s*-\s*sc-?3000/i;
+// Safe regex boundary: matches standardized No-Intro parenthetical system/utility tags.
+const SG1000_EXCLUDED_TAG_RE = /\((?:sc-?3000|sf-?7000|program)\)/i;
+// Safe regex boundary: matches SC-3000 cassette (.sc) and SF-7000 floppy (.sf) extensions.
+const SG1000_EXCLUDED_EXT_RE = /\.(?:sc|sf)$/i;
+
+function isExcludedSg1000Entry(
+  platformName: string,
+  entryName: string,
+  romName?: string,
+): boolean {
+  if (!SG1000_COMBO_DAT_RE.test(platformName)) return false;
+  if (SG1000_EXCLUDED_TAG_RE.test(entryName)) return true;
+  if (
+    romName &&
+    (SG1000_EXCLUDED_TAG_RE.test(romName) ||
+      SG1000_EXCLUDED_EXT_RE.test(romName.trim()))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function decodeXmlEntities(raw: string): string {
   if (!raw || !raw.includes('&')) return raw;
   // Safe regex boundary: standard XML named and numeric character entity decoder (`&amp;`, `&#NNN;`, `&#xHHH;`).
@@ -205,7 +230,11 @@ function parseXmlDatStreaming(
     ) {
       continue;
     }
-    if (gameName.includes('[BIOS]') || UNOFFICIAL_RELEASE_RE.test(gameName)) {
+    if (
+      gameName.includes('[BIOS]') ||
+      UNOFFICIAL_RELEASE_RE.test(gameName) ||
+      isExcludedSg1000Entry(platformName, gameName)
+    ) {
       continue;
     }
 
@@ -220,6 +249,7 @@ function parseXmlDatStreaming(
       const romName = rawRom['name'];
       if (!romName) continue;
       if (UNOFFICIAL_RELEASE_RE.test(romName)) continue;
+      if (isExcludedSg1000Entry(platformName, gameName, romName)) continue;
       if (romName.toLowerCase().endsWith('.v64')) continue;
 
       roms.push({
@@ -282,7 +312,11 @@ function parseClrMameProDat(fileContent: string): DatFileContent {
     if (!nameMatch) continue;
 
     const gameName = nameMatch[1].trim();
-    if (gameName.includes('[BIOS]') || UNOFFICIAL_RELEASE_RE.test(gameName)) {
+    if (
+      gameName.includes('[BIOS]') ||
+      UNOFFICIAL_RELEASE_RE.test(gameName) ||
+      isExcludedSg1000Entry(platformName, gameName)
+    ) {
       continue;
     }
 
@@ -306,6 +340,7 @@ function parseClrMameProDat(fileContent: string): DatFileContent {
     for (const match of romMatches) {
       const romName = match[1].trim();
       if (UNOFFICIAL_RELEASE_RE.test(romName)) continue;
+      if (isExcludedSg1000Entry(platformName, gameName, romName)) continue;
       if (romName.toLowerCase().endsWith('.v64')) continue;
 
       roms.push({

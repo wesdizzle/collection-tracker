@@ -26,6 +26,8 @@ export const HARDWARE_REVISION_SIBLING_MAP: Record<number, number> = {
   25: 23,
   14: 18,
   18: 14,
+  56: 57,
+  57: 56,
 };
 
 /** Returns the paired hardware-revision sibling platform ID, if any. */
@@ -45,6 +47,8 @@ export const IGDB_PLATFORM_TO_TRACKER_PLATFORM: Record<number, number> = {
   165: 34, // PlayStation VR -> PlayStation 4
   167: 35, // PlayStation 5
   390: 35, // PlayStation VR2 -> PlayStation 5
+  123: 57, // WonderSwan Color
+  124: 57, // SwanCrystal -> WonderSwan Color
 };
 
 /** Companion IGDB platform IDs queried together for a unified tracker platform. */
@@ -60,6 +64,7 @@ export const TRACKER_PLATFORM_TO_IGDB_QUERY_IDS: Record<
   25: [137, 37], // New Nintendo 3DS + Nintendo 3DS
   34: [48, 165], // PS4 + PSVR
   35: [167, 390], // PS5 + PSVR2
+  57: [123, 124], // WonderSwan Color + SwanCrystal
 };
 
 /** Alias IGDB platform IDs (`[aliasId, primaryIgdbId]`) merged onto a shared local platform. */
@@ -70,6 +75,7 @@ export const IGDB_PLATFORM_ALIAS_PAIRS: ReadonlyArray<
   [58, 19], // Super Famicom -> SNES
   [165, 48], // PlayStation VR -> PS4
   [390, 167], // PlayStation VR2 -> PS5
+  [124, 123], // SwanCrystal -> WonderSwan Color
 ];
 
 /**
@@ -114,6 +120,10 @@ export function getIgdbCompanionPlatformIds(igdbPlatformId: number): number[] {
       return [167, 390];
     case 390:
       return [390, 167];
+    case 123:
+      return [123, 124];
+    case 124:
+      return [124, 123];
     default:
       return [igdbPlatformId];
   }

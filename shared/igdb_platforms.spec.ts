@@ -28,10 +28,13 @@ describe('igdb_platforms compatibility layer', () => {
       25: 23,
       14: 18,
       18: 14,
+      56: 57,
+      57: 56,
     });
     expect(getHardwareRevisionSiblingPlatformId(23)).toBe(25);
     expect(getHardwareRevisionSiblingPlatformId(25)).toBe(23);
     expect(getHardwareRevisionSiblingPlatformId(14)).toBe(18);
+    expect(getHardwareRevisionSiblingPlatformId(56)).toBe(57);
     expect(getHardwareRevisionSiblingPlatformId(26)).toBeNull();
   });
 
@@ -55,6 +58,7 @@ describe('igdb_platforms compatibility layer', () => {
     expect(getIgdbQueryPlatformIds(13)).toEqual([18, 99]);
     expect(getIgdbQueryPlatformIds(53)).toEqual([18, 99]);
     expect(getIgdbQueryPlatformIds(15)).toEqual([19, 58]);
+    expect(getIgdbQueryPlatformIds(57)).toEqual([123, 124]);
     expect(getIgdbQueryPlatformIds(26, 130)).toEqual([130]);
     expect(getIgdbQueryPlatformIds(26)).toEqual([]);
   });
@@ -73,23 +77,28 @@ describe('igdb_platforms compatibility layer', () => {
     expect(mapIgdbPlatformIdToTrackerPlatformId(130, 26)).toBe(26);
     expect(mapIgdbPlatformIdToTrackerPlatformId(130, 51)).toBe(34);
     expect(mapIgdbPlatformIdToTrackerPlatformId(130, 53)).toBe(13);
+    expect(mapIgdbPlatformIdToTrackerPlatformId(124)).toBe(57);
     expect(mapIgdbPlatformIdToTrackerPlatformId(999)).toBeNull();
 
     expect(getIgdbCompanionPlatformIds(48)).toEqual([48, 165]);
     expect(getIgdbCompanionPlatformIds(165)).toEqual([165, 48]);
     expect(getIgdbCompanionPlatformIds(167)).toEqual([167, 390]);
     expect(getIgdbCompanionPlatformIds(390)).toEqual([390, 167]);
+    expect(getIgdbCompanionPlatformIds(123)).toEqual([123, 124]);
+    expect(getIgdbCompanionPlatformIds(124)).toEqual([124, 123]);
 
     const byIgdbId = new Map<number, { id: number; name: string }>([
       [18, { id: 13, name: 'NES' }],
       [19, { id: 15, name: 'SNES' }],
       [48, { id: 34, name: 'PS4' }],
       [167, { id: 35, name: 'PS5' }],
+      [123, { id: 57, name: 'WonderSwan Color' }],
     ]);
     registerIgdbAliasPlatforms(byIgdbId);
     expect(byIgdbId.get(99)?.id).toBe(13);
     expect(byIgdbId.get(58)?.id).toBe(15);
     expect(byIgdbId.get(165)?.id).toBe(34);
     expect(byIgdbId.get(390)?.id).toBe(35);
+    expect(byIgdbId.get(124)?.id).toBe(57);
   });
 });

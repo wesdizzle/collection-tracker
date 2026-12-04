@@ -220,11 +220,15 @@ describe('Isomorphic Ownership Verifier & SKU Reconciler', () => {
       expect(parts.ext).toBe('.xiso.iso');
     });
 
-    it('should NOT ignore .xiso.iso or .psv files', () => {
+    it('should NOT ignore .xiso.iso, .psv, .min, .sg, .vec, or .sv files', () => {
       expect(isIgnoredFile('Halo.xiso.iso')).toBe(false);
       expect(GAME_EXTENSIONS.has('.xiso.iso')).toBe(true);
       expect(isIgnoredFile('Persona 4 Golden (USA).psv')).toBe(false);
       expect(GAME_EXTENSIONS.has('.psv')).toBe(true);
+      expect(GAME_EXTENSIONS.has('.min')).toBe(true);
+      expect(GAME_EXTENSIONS.has('.sg')).toBe(true);
+      expect(GAME_EXTENSIONS.has('.vec')).toBe(true);
+      expect(GAME_EXTENSIONS.has('.sv')).toBe(true);
     });
 
     it('should ignore sidecars, save states, desktop files, and macOS junk', () => {

@@ -273,6 +273,10 @@ export const GAME_EXTENSIONS = new Set([
   '.rom',
   '.sgx',
   '.st',
+  '.min',
+  '.sg',
+  '.vec',
+  '.sv',
 ]);
 
 // Safe regex boundary: matches standard console serial/title-id formats (`SLUS-20001`, `PCSE00120`, `CUSA-11970`).

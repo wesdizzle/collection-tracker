@@ -172,6 +172,20 @@ describe('Retail Deals & Stock Client (VGP, PNP Games)', () => {
       expect(
         resolveRetailPlatformId('Xbox Series X', 'Dead Space Remake'),
       ).toBe(50);
+      expect(
+        resolveRetailPlatformId('Evercade', 'Tomb Raider Collection'),
+      ).toBe(59);
+      expect(
+        resolveRetailPlatformId(undefined, 'Sydney Hunter - Evercade'),
+      ).toBe(59);
+      expect(
+        resolveRetailPlatformId('WonderSwan', 'Judgement Silversword'),
+      ).toBe(56);
+      expect(
+        resolveRetailPlatformId('WonderSwan Color', 'Final Fantasy II'),
+      ).toBe(57);
+      expect(resolveRetailPlatformId('Amiga CD32', 'Zool')).toBe(60);
+      expect(resolveRetailPlatformId('Casio Loopy', 'Anime Land')).toBe(76);
     });
   });
 

@@ -96,6 +96,20 @@ describe('Collection Models Platform and Media Detection', () => {
       expect(isOpticalPlatform('Neo Geo AES')).toBe(false);
       expect(isOpticalPlatform('TurboGrafx-16')).toBe(false);
 
+      // New Optical vs Cartridge Platforms
+      expect(isOpticalPlatform('Amiga CD32')).toBe(true);
+      expect(isOpticalPlatform('PC-FX')).toBe(true);
+      expect(isOpticalPlatform('Commodore CDTV')).toBe(true);
+      expect(isOpticalPlatform('Bandai Playdia')).toBe(true);
+      expect(isOpticalPlatform('Apple Bandai Pippin')).toBe(true);
+      expect(isOpticalPlatform('VM Labs Nuon')).toBe(true);
+      expect(isOpticalPlatform('WonderSwan Color')).toBe(false);
+      expect(isOpticalPlatform('Pokémon mini')).toBe(false);
+      expect(isOpticalPlatform('Evercade')).toBe(false);
+      expect(isOpticalPlatform('SG-1000')).toBe(false);
+      expect(isOpticalPlatform('Vectrex')).toBe(false);
+      expect(isOpticalPlatform('Casio Loopy')).toBe(false);
+
       // Null, undefined, empty
       expect(isOpticalPlatform(null)).toBe(false);
       expect(isOpticalPlatform(undefined)).toBe(false);
