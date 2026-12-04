@@ -358,4 +358,16 @@ describe('AdminCenterComponent', () => {
       },
     );
   });
+
+  it('renders indented bulleted lists inside pipeline tier subpanels', () => {
+    const el = fixture.nativeElement as HTMLElement;
+    const subpanelLists = Array.from(
+      el.querySelectorAll('.pipeline-subpanel ul'),
+    ) as HTMLUListElement[];
+    expect(subpanelLists.length).toBe(2);
+    for (const ul of subpanelLists) {
+      expect(ul.classList.contains('pl-md')).toBe(true);
+      expect(ul.querySelectorAll('li').length).toBeGreaterThanOrEqual(4);
+    }
+  });
 });
