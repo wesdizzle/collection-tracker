@@ -1715,7 +1715,7 @@ describe('Worker API Logic', () => {
       }
     });
 
-    it('syncWorkerLaunchDayNotifications scopes alerts per user list/series/region with configurable scope and dedups via sync_state', async () => {
+    it('syncWorkerLaunchDayNotifications formats title-first alerts, deduplicates multi-disc games, coalesces multi-game days, and defaults to tracked_and_series', async () => {
       db.prepare(
         `
         INSERT OR IGNORE INTO platforms (id, name, display_name)
@@ -1729,24 +1729,30 @@ describe('Worker API Logic', () => {
         VALUES
           (888, 'metroid-prime-4', 'Metroid Prime 4: Beyond', 26, 'Metroid'),
           (889, 'expelled-paradise', 'Expelled from Paradise: The Stellar Angel', 26, 'Expelled from Paradise'),
-          (890, 'mario-kart-next', 'Mario Kart Next', 26, 'Mario Kart')
+          (890, 'mario-kart-next', 'Mario Kart Next', 26, 'Mario Kart'),
+          (891, 'fire-emblem-duo', 'Fire Emblem: Two Realms', 26, 'Fire Emblem')
       `,
       ).run();
 
       db.prepare(
         `
-        INSERT INTO game_releases (id, game_id, region, release_date)
+        INSERT INTO game_releases (id, game_id, region, variants, release_date)
         VALUES
-          ('mp4-rel', 888, 'USA', DATE('now')),
-          ('efp-rel-asia', 889, 'Asia', DATE('now')),
-          ('mk-rel-jp', 890, 'Japan', DATE('now')),
-          ('mk-rel-us', 890, 'USA', DATE('now'))
+          ('mp4-rel', 888, 'USA', NULL, DATE('now')),
+          ('efp-rel-asia', 889, 'Asia', NULL, DATE('now')),
+          ('mk-rel-jp', 890, 'Japan', NULL, DATE('now')),
+          ('mk-rel-us', 890, 'USA', NULL, DATE('now')),
+          ('fe-disc-1', 891, 'USA', NULL, DATE('now')),
+          ('fe-disc-2', 891, 'USA', NULL, DATE('now'))
       `,
       ).run();
 
       db.prepare(
         `INSERT INTO user_game_releases (user_id, release_id, ownership_status)
-         VALUES (1, 'mp4-rel', 2)`,
+         VALUES
+           (1, 'mp4-rel', 4),
+           (1, 'fe-disc-1', 2),
+           (1, 'fe-disc-2', 2)`,
       ).run();
 
       db.prepare(
@@ -1756,7 +1762,7 @@ describe('Worker API Logic', () => {
 
       db.prepare(
         `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, preferences_json, user_agent, created_at, updated_at)
-         VALUES ('sub-launch', 1, 'https://push.example.com/launch', 'p256', 'auth', '{"enabled": true, "notify_game_releases": true, "launch_day_scope": "tracked_only"}', 'agent', datetime('now'), datetime('now'))`,
+         VALUES ('sub-launch', 1, 'https://push.example.com/launch', 'p256', 'auth', '{"enabled": true, "notify_game_releases": true, "launch_day_scope": "priority_and_ordered"}', 'agent', datetime('now'), datetime('now'))`,
       ).run();
 
       const webPushSpy = vi
@@ -1764,29 +1770,45 @@ describe('Worker API Logic', () => {
         .mockResolvedValue({ success: true, status: 201, shouldDelete: false });
 
       try {
-        // Default tracked_only notifies ONLY Seeking/Ordered release ('mp4-rel'), skipping untracked game & untracked watched series
+        // 1. priority_and_ordered notifies ONLY Priority Seeking ('mp4-rel') with title-first header + game title in body
         const first = await syncWorkerLaunchDayNotifications(mockEnv);
         expect(first.dispatchedCount).toBe(1);
         expect(webPushSpy).toHaveBeenCalledTimes(1);
-        expect(webPushSpy.mock.calls[0][1].body).toContain('Seeking (USA)');
+        expect(webPushSpy.mock.calls[0][1].title).toBe(
+          'Metroid Prime 4: Beyond launches today!',
+        );
+        expect(webPushSpy.mock.calls[0][1].body).toContain(
+          'Metroid Prime 4: Beyond (Nintendo Switch • USA) releases today — Priority Seeking!',
+        );
 
-        // Second run on the same launch day must be deduplicated cleanly
+        // 2. Second run on the same launch day must be deduplicated cleanly
         webPushSpy.mockClear();
         const second = await syncWorkerLaunchDayNotifications(mockEnv);
         expect(second.dispatchedCount).toBe(0);
         expect(webPushSpy).not.toHaveBeenCalled();
 
-        // Enable tracked_and_series -> notifies USA watched-series launch ONLY (skips Japan release for home_region=USA and skips untracked Expelled from Paradise)
+        // 3. Omitting launch_day_scope uses default ('tracked_and_series'):
+        //    - Fire Emblem's two discs deduplicate into ONE entry (not 2 notifications/lines)
+        //    - Mario Kart Next matches home USA only (skips Japan release)
+        //    - Expelled from Paradise (untracked) is excluded
+        //    - Coalesced into 1 multi-game notification
         db.prepare(
-          `UPDATE push_subscriptions SET preferences_json = '{"enabled": true, "notify_game_releases": true, "launch_day_scope": "tracked_and_series"}' WHERE id = 'sub-launch'`,
+          `UPDATE push_subscriptions SET preferences_json = '{"enabled": true, "notify_game_releases": true}' WHERE id = 'sub-launch'`,
         ).run();
         webPushSpy.mockClear();
         const third = await syncWorkerLaunchDayNotifications(mockEnv);
         expect(third.dispatchedCount).toBe(1);
         expect(webPushSpy).toHaveBeenCalledTimes(1);
-        expect(webPushSpy.mock.calls[0][1].title).toContain('Mario Kart Next');
-        expect(webPushSpy.mock.calls[0][1].body).toContain(
-          'Tracked Series: Mario Kart (USA)',
+        expect(webPushSpy.mock.calls[0][1].title).toBe(
+          'Fire Emblem: Two Realms & 1 more launch today!',
+        );
+        const bodyLines = webPushSpy.mock.calls[0][1].body.split('\n');
+        expect(bodyLines).toHaveLength(2);
+        expect(bodyLines[0]).toContain(
+          'Fire Emblem: Two Realms (Nintendo Switch • USA) — Seeking',
+        );
+        expect(bodyLines[1]).toContain(
+          'Mario Kart Next (Nintendo Switch • USA) — Tracked Series: Mario Kart',
         );
       } finally {
         webPushSpy.mockRestore();

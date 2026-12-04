@@ -10,7 +10,10 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { NotificationService } from '../../../../core/services/notification.service';
-import { DealNotificationPreferences } from '../../../../core/models/collection.models';
+import {
+  DealNotificationPreferences,
+  LaunchDayScope,
+} from '../../../../core/models/collection.models';
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
 
 interface PlatformOption {
@@ -335,34 +338,43 @@ const COMMON_PLATFORMS: PlatformOption[] = [
                       type="button"
                       class="segmented-btn"
                       [class.active]="
-                        (localPrefs.launch_day_scope ?? 'tracked_only') ===
-                        'tracked_only'
-                      "
-                      (click)="setLaunchDayScope('tracked_only')"
-                    >
-                      Seeking / Ordered Only
-                    </button>
-                    <button
-                      type="button"
-                      class="segmented-btn"
-                      [class.active]="
-                        localPrefs.launch_day_scope === 'tracked_and_series'
+                        effectiveLaunchDayScope() === 'tracked_and_series'
                       "
                       (click)="setLaunchDayScope('tracked_and_series')"
                     >
                       Tracked + Watched Series
                     </button>
+                    <button
+                      type="button"
+                      class="segmented-btn"
+                      [class.active]="
+                        effectiveLaunchDayScope() === 'tracked_only'
+                      "
+                      (click)="setLaunchDayScope('tracked_only')"
+                    >
+                      Tracked Only
+                    </button>
+                    <button
+                      type="button"
+                      class="segmented-btn"
+                      [class.active]="
+                        effectiveLaunchDayScope() === 'priority_and_ordered'
+                      "
+                      (click)="setLaunchDayScope('priority_and_ordered')"
+                    >
+                      Priority &amp; Ordered
+                    </button>
                   </div>
                   <p class="text-2xs text-muted mt-2xs">
-                    @if (
-                      (localPrefs.launch_day_scope ?? 'tracked_only') ===
-                      'tracked_only'
-                    ) {
-                      Only notify for releases explicitly marked Seeking,
-                      Priority Seeking, or Ordered.
+                    @if (effectiveLaunchDayScope() === 'priority_and_ordered') {
+                      Only notify for Priority Seeking and Pre-Ordered releases.
+                    } @else if (effectiveLaunchDayScope() === 'tracked_only') {
+                      Notify for releases explicitly marked Seeking, Priority
+                      Seeking, or Pre-Ordered.
                     } @else {
-                      Notify for Seeking/Ordered releases plus launches matching
-                      your Watched Series rules in your region.
+                      Default: Notify for Seeking, Priority Seeking, and
+                      Pre-Ordered releases, plus unowned launches matching your
+                      Watched Series rules in your region.
                     }
                   </p>
                 </div>
@@ -1492,7 +1504,15 @@ export class NotificationSettingsModalComponent {
     }));
   }
 
-  public setLaunchDayScope(scope: 'tracked_only' | 'tracked_and_series'): void {
+  public effectiveLaunchDayScope(): LaunchDayScope {
+    const raw = this.localPrefs.launch_day_scope;
+    if (raw === 'priority_and_ordered' || raw === 'tracked_only') {
+      return raw;
+    }
+    return 'tracked_and_series';
+  }
+
+  public setLaunchDayScope(scope: LaunchDayScope): void {
     this._localPrefs.update((p) => ({
       ...p,
       launch_day_scope: scope,

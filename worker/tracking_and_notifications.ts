@@ -36,7 +36,10 @@ import {
   WebPushNotificationPayload,
 } from './web_push';
 import { BoutiquePreOrder } from '../shared/physical_feeds';
-import { DealNotificationPreferences } from '../src/app/core/models/collection.models';
+import {
+  DealNotificationPreferences,
+  LaunchDayScope,
+} from '../src/app/core/models/collection.models';
 import { type Env, normalizeAutoSeekRegionScope } from './runtime_env';
 import {
   invalidateToysCatalogChunk,
@@ -1825,10 +1828,16 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
 
     const candidateDedupKeys: string[] = [];
     for (const userId of subscribedUserIds) {
+      const seenGames = new Set<string>();
       for (const rel of allLaunchingToday) {
         candidateDedupKeys.push(
           `launch_notified:${userId}:${rel.release_id}:${rel.release_date}`,
         );
+        const gameKey = `launch_notified:${userId}:game:${rel.stable_id}:${rel.release_date}`;
+        if (!seenGames.has(gameKey)) {
+          seenGames.add(gameKey);
+          candidateDedupKeys.push(gameKey);
+        }
       }
     }
     const alreadyNotifiedSet = new Set<string>();
@@ -1851,14 +1860,17 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
 
     const succeededDedupKeys = new Set<string>();
 
+    const normalizeLaunchScope = (raw: unknown): LaunchDayScope => {
+      if (raw === 'priority_and_ordered' || raw === 'tracked_only') {
+        return raw;
+      }
+      return 'tracked_and_series';
+    };
+
     for (const sub of subscriptions) {
       const subUserId = Number(sub.user_id || 1);
       const subHomeRegion = sub.home_region || 'USA';
-      let prefs: Partial<
-        DealNotificationPreferences & {
-          launch_day_scope?: 'tracked_only' | 'tracked_and_series';
-        }
-      > = {};
+      let prefs: Partial<DealNotificationPreferences> = {};
       try {
         if (sub.preferences_json) {
           prefs = JSON.parse(sub.preferences_json);
@@ -1875,29 +1887,68 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
         prefs.platformIds && prefs.platformIds.length > 0
           ? new Set(prefs.platformIds)
           : null;
-      const launchScope = prefs.launch_day_scope ?? 'tracked_only';
+      const launchScope = normalizeLaunchScope(prefs.launch_day_scope);
       const userSeriesRules = seriesRulesByUser.get(subUserId);
       const userOwnedGames = ownedGamesByUser.get(subUserId);
 
+      // Deduplicate per (user, game stable_id) so multi-disc / multi-variant launches never spam duplicate banners
+      interface LaunchCandidate {
+        stableId: number;
+        releaseId: string;
+        releaseDate: string;
+        title: string;
+        platformName: string;
+        releaseRegion: string | null;
+        reason: string;
+        priorityRank: number;
+        matchesHomeRegion: boolean;
+      }
+      const bestByGame = new Map<number, LaunchCandidate>();
+      const notifiedGamesToday = new Set<number>();
+      const releaseIdsByGame = new Map<number, string[]>();
+
       for (const rel of allLaunchingToday) {
-        if (userPlatforms && !userPlatforms.has(rel.platform_id)) {
+        const gameList = releaseIdsByGame.get(rel.stable_id) ?? [];
+        gameList.push(rel.release_id);
+        releaseIdsByGame.set(rel.stable_id, gameList);
+
+        const relDedupKey = `launch_notified:${subUserId}:${rel.release_id}:${rel.release_date}`;
+        const gameDedupKey = `launch_notified:${subUserId}:game:${rel.stable_id}:${rel.release_date}`;
+        if (
+          alreadyNotifiedSet.has(relDedupKey) ||
+          alreadyNotifiedSet.has(gameDedupKey)
+        ) {
+          notifiedGamesToday.add(rel.stable_id);
           continue;
         }
+      }
 
-        const dedupKey = `launch_notified:${subUserId}:${rel.release_id}:${rel.release_date}`;
-        if (alreadyNotifiedSet.has(dedupKey)) {
+      for (const rel of allLaunchingToday) {
+        if (notifiedGamesToday.has(rel.stable_id)) {
+          continue;
+        }
+        if (userPlatforms && !userPlatforms.has(rel.platform_id)) {
           continue;
         }
 
         const relStatus =
           statusByUserRelease.get(`${subUserId}:${rel.release_id}`) ?? 0;
         let reason: string | null = null;
-        if (relStatus === 2) {
-          reason = 'Seeking';
-        } else if (relStatus === 3) {
+        let priorityRank = 0;
+
+        if (relStatus === 3) {
           reason = 'Ordered';
+          priorityRank = 4;
         } else if (relStatus === 4) {
           reason = 'Priority Seeking';
+          priorityRank = 3;
+        } else if (
+          relStatus === 2 &&
+          launchScope !== 'priority_and_ordered' &&
+          !userOwnedGames?.has(rel.stable_id)
+        ) {
+          reason = 'Seeking';
+          priorityRank = 2;
         } else if (
           launchScope === 'tracked_and_series' &&
           rel.canonical_series &&
@@ -1912,6 +1963,7 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
               regionsOverlap(rel.release_region, subHomeRegion))
           ) {
             reason = `Tracked Series: ${rel.canonical_series}`;
+            priorityRank = 1;
           }
         }
 
@@ -1919,42 +1971,100 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
           continue;
         }
 
-        const regionTag = rel.release_region ? ` (${rel.release_region})` : '';
-        const title = `🎉 Game Launch Day: ${rel.title}`;
-        const body = `${reason}${regionTag} — releases today on ${rel.platform_name}!`;
+        const matchesHome = regionsOverlap(rel.release_region, subHomeRegion);
+        const existing = bestByGame.get(rel.stable_id);
+        if (
+          !existing ||
+          priorityRank > existing.priorityRank ||
+          (priorityRank === existing.priorityRank &&
+            matchesHome &&
+            !existing.matchesHomeRegion)
+        ) {
+          bestByGame.set(rel.stable_id, {
+            stableId: rel.stable_id,
+            releaseId: rel.release_id,
+            releaseDate: rel.release_date,
+            title: rel.title,
+            platformName: rel.platform_name,
+            releaseRegion: rel.release_region,
+            reason,
+            priorityRank,
+            matchesHomeRegion: matchesHome,
+          });
+        }
+      }
 
-        const payload: WebPushNotificationPayload = {
-          title,
-          body,
+      const matchedGames = Array.from(bestByGame.values()).sort((a, b) =>
+        a.title.localeCompare(b.title),
+      );
+      if (matchedGames.length === 0) {
+        continue;
+      }
+
+      const payloadsToSend: WebPushNotificationPayload[] = [];
+      if (matchedGames.length === 1) {
+        const item = matchedGames[0];
+        const regionTag = item.releaseRegion ? ` • ${item.releaseRegion}` : '';
+        payloadsToSend.push({
+          title: `${item.title} launches today!`,
+          body: `${item.title} (${item.platformName}${regionTag}) releases today — ${item.reason}!`,
           icon: '/icons/icon-192.png',
           badge: '/icons/badge-96.png',
           data: {
-            url: `/game/${rel.stable_id}`,
+            url: `/game/${item.stableId}`,
           },
-        };
+        });
+      } else {
+        const lines = matchedGames.map((item) => {
+          const regionTag = item.releaseRegion
+            ? ` • ${item.releaseRegion}`
+            : '';
+          return `• ${item.title} (${item.platformName}${regionTag}) — ${item.reason}`;
+        });
+        const chunks = buildMultiLineNotificationBodies(lines);
+        const multiTitle =
+          matchedGames.length === 2
+            ? `${matchedGames[0].title} & 1 more launch today!`
+            : `🎉 ${matchedGames.length} Games Launch Today`;
+        chunks.forEach((body, idx) => {
+          const suffix =
+            chunks.length > 1 ? ` (${idx + 1}/${chunks.length})` : '';
+          payloadsToSend.push({
+            title: `${multiTitle}${suffix}`,
+            body,
+            icon: '/icons/icon-192.png',
+            badge: '/icons/badge-96.png',
+            data: {
+              url: '/collection/games',
+            },
+          });
+        });
+      }
 
-        const result = await sendWebPushNotification(
-          { endpoint: sub.endpoint, p256dh: sub.p256dh, auth: sub.auth },
-          payload,
-          {
-            publicKey: env.VAPID_PUBLIC_KEY,
-            privateKey: env.VAPID_PRIVATE_KEY,
-            subject: resolveVapidSubject(undefined, undefined, env.ADMIN_EMAIL),
-            fetchFn: fetch,
-          },
-        );
-
-        if (result.success) {
-          dispatchedCount++;
-          succeededDedupKeys.add(dedupKey);
-        } else if (result.shouldDelete) {
-          await env.DB.prepare(
-            'DELETE FROM push_subscriptions WHERE endpoint = ?',
-          )
-            .bind(sub.endpoint)
-            .run();
-          purgedCount++;
+      const sendRes = await sendWebPushPayloadsToSubscriber(
+        env,
+        sub.endpoint,
+        sub.p256dh,
+        sub.auth,
+        payloadsToSend,
+      );
+      dispatchedCount += sendRes.dispatchedCount;
+      if (sendRes.dispatchedCount > 0) {
+        for (const item of matchedGames) {
+          succeededDedupKeys.add(
+            `launch_notified:${subUserId}:game:${item.stableId}:${item.releaseDate}`,
+          );
+          for (const rid of releaseIdsByGame.get(item.stableId) || [
+            item.releaseId,
+          ]) {
+            succeededDedupKeys.add(
+              `launch_notified:${subUserId}:${rid}:${item.releaseDate}`,
+            );
+          }
         }
+      }
+      if (sendRes.purged) {
+        purgedCount++;
       }
     }
 

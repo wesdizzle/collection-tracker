@@ -100,21 +100,23 @@ describe('NotificationSettingsModalComponent', () => {
   });
 
   it('should configure launch day notification scope and persist on save', async () => {
-    expect(component.localPrefs.launch_day_scope ?? 'tracked_only').toBe(
-      'tracked_only',
-    );
+    expect(component.effectiveLaunchDayScope()).toBe('tracked_and_series');
     const scopeGroup = fixture.nativeElement.querySelector(
       '[data-testid="launch-day-scope-group"]',
     );
     expect(scopeGroup).toBeTruthy();
+    expect(scopeGroup.textContent).toContain('Tracked + Watched Series');
+    expect(scopeGroup.textContent).toContain('Tracked Only');
+    expect(scopeGroup.textContent).toContain('Priority & Ordered');
+    expect(scopeGroup.textContent).toContain('Default:');
 
-    component.setLaunchDayScope('tracked_and_series');
+    component.setLaunchDayScope('priority_and_ordered');
     fixture.detectChanges();
-    expect(component.localPrefs.launch_day_scope).toBe('tracked_and_series');
+    expect(component.localPrefs.launch_day_scope).toBe('priority_and_ordered');
 
     await component.onSavePreferences();
     expect(mockNotificationService.updatePreferences).toHaveBeenCalledWith(
-      expect.objectContaining({ launch_day_scope: 'tracked_and_series' }),
+      expect.objectContaining({ launch_day_scope: 'priority_and_ordered' }),
     );
   });
 
