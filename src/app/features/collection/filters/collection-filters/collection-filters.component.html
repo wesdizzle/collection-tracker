@@ -310,3 +310,19 @@
     </button>
   </div>
 </kit-filter-bar>
+
+@if (activeIdsCount() > 0) {
+  <div class="notification-ids-strip">
+    <button
+      type="button"
+      id="filter-clear-ids"
+      class="notification-ids-chip state-layer"
+      (click)="clearIdsFilter()"
+      title="Clear notification items filter"
+    >
+      <app-icon name="bell" [size]="14" />
+      <span>Notification Items ({{ activeIdsCount() }})</span>
+      <app-icon name="close" [size]="14" />
+    </button>
+  </div>
+}

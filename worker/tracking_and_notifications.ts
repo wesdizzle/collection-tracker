@@ -753,42 +753,61 @@ export async function dispatchWatchedSeriesNotifications(
       }
 
       const payloadsToSend: WebPushNotificationPayload[] = [];
-      if (userItems.length > 1) {
-        const lines = userItems.map(
-          (item) =>
-            `• ${item.title}${item.platformName ? ` (${item.platformName})` : ''}${item.series ? ` — ${item.series}` : ''}`,
-        );
-        const chunks = buildMultiLineNotificationBodies(lines);
-        const top = userItems[0];
-        const targetUrl =
-          top.itemType === 'toy' ? '/collection/toys' : '/collection/games';
-        chunks.forEach((body, idx) => {
-          const suffix =
-            chunks.length > 1 ? ` (${idx + 1}/${chunks.length})` : '';
+      const gameItems = userItems.filter((item) => item.itemType === 'game');
+      const toyItems = userItems.filter((item) => item.itemType === 'toy');
+      const itemGroups: Array<{
+        kind: 'game' | 'toy';
+        subset: WatchedSeriesAlertItem[];
+      }> = [];
+      if (gameItems.length > 0) {
+        itemGroups.push({ kind: 'game', subset: gameItems });
+      }
+      if (toyItems.length > 0) {
+        itemGroups.push({ kind: 'toy', subset: toyItems });
+      }
+
+      for (const { kind, subset } of itemGroups) {
+        if (subset.length > 1) {
+          const lines = subset.map(
+            (item) =>
+              `• ${item.title}${item.platformName ? ` (${item.platformName})` : ''}${item.series ? ` — ${item.series}` : ''}`,
+          );
+          const chunks = buildMultiLineNotificationBodies(lines);
+          const batchIds = Array.from(
+            new Set(subset.map((item) => String(item.itemId))),
+          );
+          const targetUrl =
+            kind === 'toy'
+              ? `/collection/toys?reset=1&ownership=all&ids=${batchIds.map(encodeURIComponent).join(',')}`
+              : `/collection/games?reset=1&ownership=all&ids=${batchIds.map(encodeURIComponent).join(',')}`;
+          chunks.forEach((body, idx) => {
+            const suffix =
+              chunks.length > 1 ? ` (${idx + 1}/${chunks.length})` : '';
+            payloadsToSend.push({
+              title: `✨ ${subset.length} New Watched Series Additions${suffix}`,
+              body,
+              icon: '/icons/icon-192.png',
+              badge: '/icons/badge-96.png',
+              data: {
+                url: targetUrl,
+              },
+            });
+          });
+        } else {
+          const item = subset[0];
           payloadsToSend.push({
-            title: `✨ ${userItems.length} New Watched Series Additions${suffix}`,
-            body,
+            title: `✨ New in ${item.series || 'Watched Series'}: ${item.title}`,
+            body: `Added to your Seeking list${item.platformName ? ` (${item.platformName})` : ''}.`,
             icon: '/icons/icon-192.png',
             badge: '/icons/badge-96.png',
             data: {
-              url: targetUrl,
+              url:
+                item.itemType === 'toy'
+                  ? `/toy/${item.itemId}`
+                  : `/game/${item.itemId}`,
             },
           });
-        });
-      } else {
-        const item = userItems[0];
-        payloadsToSend.push({
-          title: `✨ New in ${item.series || 'Watched Series'}: ${item.title}`,
-          body: `Added to your Seeking list${item.platformName ? ` (${item.platformName})` : ''}.`,
-          icon: '/icons/icon-192.png',
-          badge: '/icons/badge-96.png',
-          data: {
-            url:
-              item.itemType === 'toy'
-                ? `/collection/toy/${item.itemId}`
-                : `/game/${item.itemId}`,
-          },
-        });
+        }
       }
 
       const sendRes = await sendWebPushPayloadsToSubscriber(
@@ -1381,6 +1400,8 @@ export async function dispatchDealPushNotifications(
             `• ${m.title} — $${m.deal.salePrice.toFixed(2)} (-${m.discountPct}%, ${m.deal.store})`,
         );
         const chunks = buildMultiLineNotificationBodies(lines);
+        const dealIds = Array.from(new Set(matchedGames.map((m) => m.slug)));
+        const batchUrl = `/collection/games?reset=1&ownership=all&ids=${dealIds.map(encodeURIComponent).join(',')}`;
         chunks.forEach((body, idx) => {
           const suffix =
             chunks.length > 1 ? ` (${idx + 1}/${chunks.length})` : '';
@@ -1390,7 +1411,7 @@ export async function dispatchDealPushNotifications(
             icon: '/icons/icon-192.png',
             badge: '/icons/badge-96.png',
             data: {
-              url: '/collection/games',
+              url: batchUrl,
             },
           });
         });
@@ -1603,6 +1624,18 @@ export async function dispatchPhysicalAnnouncementNotifications(
           return `• ${item.game.title}${edition} (${item.preOrder.store})`;
         });
         const chunks = buildMultiLineNotificationBodies(lines);
+        const batchStableIds = Array.from(
+          new Set(
+            matchedForSub
+              .map((m) => m.game.stable_id)
+              .filter((id): id is number => id != null && id > 0)
+              .map(String),
+          ),
+        );
+        const batchUrl =
+          batchStableIds.length > 0
+            ? `/collection/games?reset=1&ownership=all&ids=${batchStableIds.join(',')}`
+            : '/collection/games?reset=1&ownership=all';
         chunks.forEach((body, idx) => {
           const suffix =
             chunks.length > 1 ? ` (${idx + 1}/${chunks.length})` : '';
@@ -1612,7 +1645,7 @@ export async function dispatchPhysicalAnnouncementNotifications(
             icon: '/icons/icon-192.png',
             badge: '/icons/badge-96.png',
             data: {
-              url: '/collection/games',
+              url: batchUrl,
             },
           });
         });
@@ -1621,9 +1654,10 @@ export async function dispatchPhysicalAnnouncementNotifications(
         const titleEdition = top.preOrder.edition
           ? ` (${top.preOrder.edition})`
           : '';
-        const url = top.isUncataloged
-          ? `/collection/games?search=${encodeURIComponent(top.preOrder.cleanTitle)}`
-          : `/game/${top.game.stable_id ?? top.game.id}`;
+        const url =
+          top.isUncataloged || !top.game.stable_id
+            ? `/collection/games?reset=1&ownership=all&search=${encodeURIComponent(top.preOrder.cleanTitle)}`
+            : `/game/${top.game.stable_id}`;
         payloadsToSend.push({
           title: `📦 Physical Edition Announced: ${top.game.title}${titleEdition}`,
           body: `Pre-order now available at ${top.preOrder.store}!`,
@@ -2011,7 +2045,7 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
           icon: '/icons/icon-192.png',
           badge: '/icons/badge-96.png',
           data: {
-            url: `/game/${item.stableId}`,
+            url: `/game/${item.stableId}?release=${encodeURIComponent(item.releaseId)}`,
           },
         });
       } else {
@@ -2022,6 +2056,8 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
           return `• ${item.title} (${item.platformName}${regionTag}) — ${item.reason}`;
         });
         const chunks = buildMultiLineNotificationBodies(lines);
+        const launchIds = matchedGames.map((item) => String(item.stableId));
+        const batchUrl = `/collection/games?reset=1&ownership=all&ids=${launchIds.join(',')}`;
         const multiTitle =
           matchedGames.length === 2
             ? `${matchedGames[0].title} & 1 more launch today!`
@@ -2035,7 +2071,7 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
             icon: '/icons/icon-192.png',
             badge: '/icons/badge-96.png',
             data: {
-              url: '/collection/games',
+              url: batchUrl,
             },
           });
         });

@@ -6,8 +6,8 @@
         <span class="col-art" title="Artwork">Art</span>
         <span class="col-title" title="Title">Title</span>
         @if (
-          filters()?.sortBy &&
-          filters()?.sortBy !== 'default' &&
+          ((filters()?.sortBy && filters()?.sortBy !== 'default') ||
+            (filters()?.ids?.length ?? 0) > 0) &&
           !filters()?.platform_id
         ) {
           <span class="col-platform" title="Platform">Platform</span>
@@ -162,8 +162,8 @@
             </div>
 
             @if (
-              filters()?.sortBy &&
-              filters()?.sortBy !== 'default' &&
+              ((filters()?.sortBy && filters()?.sortBy !== 'default') ||
+                (filters()?.ids?.length ?? 0) > 0) &&
               !filters()?.platform_id
             ) {
               <div

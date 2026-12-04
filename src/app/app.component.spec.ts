@@ -4,6 +4,8 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { SwPush } from '@angular/service-worker';
+import { Subject } from 'rxjs';
 import { AppComponent } from './app.component';
 import { ConfirmationDialogComponent } from './shared/components/confirmation-dialog/confirmation-dialog.component';
 import { DialogService } from './core/services/dialog.service';
@@ -83,5 +85,37 @@ describe('AppComponent', () => {
     app.onConfirm();
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(dialogService.dialogState().visible).toBe(false);
+  });
+
+  it('registers SwPush notificationClicks on startup and navigates to deeplink URL', async () => {
+    const { Router } = await import('@angular/router');
+    const clicks = new Subject<{ notification: { data?: { url?: string } } }>();
+    TestBed.resetTestingModule();
+    await TestBed.configureTestingModule({
+      imports: [AppComponent],
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: SwPush,
+          useValue: {
+            isEnabled: true,
+            notificationClicks: clicks,
+            pushSubscriptionChanges: new Subject(),
+          },
+        },
+      ],
+    }).compileComponents();
+
+    const router = TestBed.inject(Router);
+    const navSpy = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+    TestBed.createComponent(AppComponent);
+
+    clicks.next({
+      notification: { data: { url: '/game/888?release=mp4-rel' } },
+    });
+    expect(navSpy).toHaveBeenCalledWith('/game/888?release=mp4-rel');
+    navSpy.mockRestore();
   });
 });

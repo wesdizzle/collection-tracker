@@ -446,4 +446,27 @@ describe('CollectionFiltersComponent', () => {
       fixture.nativeElement.querySelector('#filter-release-decade'),
     ).toBeNull();
   });
+
+  it('should display dismissible Notification Items chip when ids filter is active and clear on click', () => {
+    fixture.componentRef.setInput('filters', {
+      ownership: 'all',
+      ids: ['101', '205', '309'],
+    });
+    fixture.detectChanges();
+
+    expect(component.activeFilterCount()).toBe(1);
+    const chip = fixture.nativeElement.querySelector(
+      '#filter-clear-ids',
+    ) as HTMLButtonElement | null;
+    expect(chip).not.toBeNull();
+    expect(chip?.textContent).toContain('Notification Items (3)');
+
+    let emitted: FilterState | undefined;
+    component.filtersChange.subscribe((f) => {
+      emitted = f;
+    });
+
+    chip!.click();
+    expect(emitted?.ids).toEqual([]);
+  });
 });

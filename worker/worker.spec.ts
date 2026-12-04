@@ -1780,6 +1780,9 @@ describe('Worker API Logic', () => {
         expect(webPushSpy.mock.calls[0][1].body).toContain(
           'Metroid Prime 4: Beyond (Nintendo Switch • USA) releases today — Priority Seeking!',
         );
+        expect(webPushSpy.mock.calls[0][1].data?.url).toBe(
+          '/game/888?release=mp4-rel',
+        );
 
         // 2. Second run on the same launch day must be deduplicated cleanly
         webPushSpy.mockClear();
@@ -1801,6 +1804,9 @@ describe('Worker API Logic', () => {
         expect(webPushSpy).toHaveBeenCalledTimes(1);
         expect(webPushSpy.mock.calls[0][1].title).toBe(
           'Fire Emblem: Two Realms & 1 more launch today!',
+        );
+        expect(webPushSpy.mock.calls[0][1].data?.url).toBe(
+          '/collection/games?reset=1&ownership=all&ids=891,890',
         );
         const bodyLines = webPushSpy.mock.calls[0][1].body.split('\n');
         expect(bodyLines).toHaveLength(2);
@@ -4193,6 +4199,9 @@ describe('Worker API Logic', () => {
             ),
           ).toBe(true);
           expect(webPushSpy.mock.calls[0][1].title).toContain('(1/');
+          expect(String(webPushSpy.mock.calls[0][1].data?.url)).toMatch(
+            /^\/collection\/games\?reset=1&ownership=all&ids=/,
+          );
         } finally {
           webPushSpy.mockRestore();
         }

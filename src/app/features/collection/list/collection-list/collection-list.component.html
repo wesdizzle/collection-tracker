@@ -154,7 +154,9 @@
                   "
                   [showPlatform]="
                     !!(
-                      effectiveSortBy() !== 'default' && !filters().platform_id
+                      (effectiveSortBy() !== 'default' ||
+                        (filters().ids?.length ?? 0) > 0) &&
+                      !filters().platform_id
                     )
                   "
                   (toggleStatus)="

@@ -225,6 +225,7 @@ export class CollectionFiltersComponent implements OnDestroy {
     if (f.series) count++;
     if (f.tag) count++;
     if (f.retail_available) count++;
+    if (f.ids && f.ids.length > 0) count++;
     if (
       f.ownership === 3 ||
       f.ownership === 0 ||
@@ -296,6 +297,7 @@ export class CollectionFiltersComponent implements OnDestroy {
       sortBy: 'default',
       deals_only: false,
       retail_available: false,
+      ids: [],
       budget_label: 'all',
       condition: 'all',
       release_decade: 'all',
@@ -480,6 +482,10 @@ export class CollectionFiltersComponent implements OnDestroy {
     { value: 'undated', label: 'Undated' },
   ]);
 
+  readonly activeIdsCount = computed<number>(() => {
+    return this.filters().ids?.length ?? 0;
+  });
+
   readonly activeAcquiredPeriodLabel = computed<string | null>(() => {
     const f = this.filters();
     const from = (f.acquired_from || '').trim();
@@ -638,6 +644,13 @@ export class CollectionFiltersComponent implements OnDestroy {
       ...this.filters(),
       acquired_from: '',
       acquired_to: '',
+    });
+  }
+
+  clearIdsFilter(): void {
+    this.filtersChange.emit({
+      ...this.filters(),
+      ids: [],
     });
   }
 

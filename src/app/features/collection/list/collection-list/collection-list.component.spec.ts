@@ -3648,4 +3648,121 @@ describe('CollectionListComponent', () => {
       el.querySelector('[data-testid="filtered-financial-summary"]'),
     ).toBeNull();
   });
+
+  it('parses ?ids= notification deeplinks into a flat title-sorted view with platform badges and dismissible filter', async () => {
+    const httpMock = TestBed.inject(HttpTestingController);
+    const initPromise = component.ngOnInit();
+
+    httpMock.expectOne('/api/games').flush([
+      {
+        stable_id: 30,
+        id: 'zeta-snes',
+        game_id: 'zeta-snes',
+        title: 'Zeta Quest',
+        canonical_series: 'Alpha Series',
+        platform: 'Super Nintendo Entertainment System',
+        display_name: 'SNES',
+        platform_id: 15,
+        platform_launch_date: '1990-11-21',
+        brand: 'Nintendo',
+        region: 'USA',
+        ownership_status: 2,
+      },
+      {
+        stable_id: 10,
+        id: 'beta-ps2',
+        game_id: 'beta-ps2',
+        title: 'Beta Chronicles',
+        canonical_series: 'Zebra Series',
+        platform: 'PlayStation 2',
+        display_name: 'PS2',
+        platform_id: 30,
+        platform_launch_date: '2000-03-04',
+        brand: 'Sony',
+        region: 'USA',
+        ownership_status: 0,
+      },
+      {
+        stable_id: 20,
+        id: 'alpha-switch',
+        game_id: 'alpha-switch',
+        title: 'Alpha Odyssey',
+        canonical_series: 'Mid Series',
+        platform: 'Nintendo Switch',
+        display_name: 'Switch',
+        platform_id: 26,
+        platform_launch_date: '2017-03-03',
+        brand: 'Nintendo',
+        region: 'USA',
+        ownership_status: 1,
+      },
+      {
+        stable_id: 99,
+        id: 'unmatched-game',
+        game_id: 'unmatched-game',
+        title: 'Excluded Title',
+        platform: 'Nintendo Switch',
+        display_name: 'Switch',
+        platform_id: 26,
+        platform_launch_date: '2017-03-03',
+        brand: 'Nintendo',
+        ownership_status: 1,
+      },
+    ]);
+    httpMock.expectOne('/api/toys').flush([]);
+    httpMock.expectOne('/api/platforms').flush([]);
+    await initPromise;
+
+    (
+      component as unknown as {
+        applyQueryParams: (qp: Record<string, unknown>) => void;
+      }
+    ).applyQueryParams({
+      reset: '1',
+      ownership: 'all',
+      ids: '30,10,20',
+    });
+    fixture.detectChanges();
+
+    // Flat ungrouped alphabetical by title (Alpha -> Beta -> Zeta, NOT grouped by console or series)
+    expect(component.groupedGames().length).toBe(1);
+    expect(component.groupedGames()[0].platformName).toBe('Notification Items');
+    expect(component.groupedGames()[0].isFlatSort).toBe(true);
+    expect(component.filteredGames().map((g) => g.title)).toEqual([
+      'Alpha Odyssey',
+      'Beta Chronicles',
+      'Zeta Quest',
+    ]);
+
+    const el = fixture.nativeElement as HTMLElement;
+    const clearChip = el.querySelector(
+      '#filter-clear-ids',
+    ) as HTMLButtonElement | null;
+    expect(clearChip).not.toBeNull();
+    expect(clearChip?.textContent).toContain('Notification Items (3)');
+
+    // GameCard receives [showPlatform]="true" in grid view and CompactTable renders col-platform in compact view
+    component.viewMode.set('grid');
+    fixture.detectChanges();
+    const cardText = el.querySelector('.grid')?.textContent || '';
+    expect(cardText).toContain('Switch');
+    expect(cardText).toContain('PS2');
+    expect(cardText).toContain('SNES');
+
+    component.viewMode.set('compact');
+    fixture.detectChanges();
+    const compactCols = Array.from(
+      el.querySelectorAll('app-compact-table .col-platform'),
+    ).map((n) => n.textContent?.trim());
+    expect(compactCols).toContain('Platform');
+    expect(compactCols).toContain('Switch');
+    expect(compactCols).toContain('PS2');
+    expect(compactCols).toContain('SNES');
+
+    // Dismissing chip clears ids filter and restores console grouping
+    clearChip!.click();
+    fixture.detectChanges();
+    expect(component.filters().ids).toEqual([]);
+    expect(component.groupedGames().length).toBe(3);
+  });
 });

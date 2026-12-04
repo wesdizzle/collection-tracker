@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { TestBed } from '@angular/core/testing';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { provideRouter } from '@angular/router';
 import { appConfig } from './app.config';
 import { SwUpdate } from '@angular/service-worker';
 import { of } from 'rxjs';
@@ -42,7 +45,12 @@ describe('SwUpdate Service', () => {
     };
 
     TestBed.configureTestingModule({
-      providers: [{ provide: SwUpdate, useValue: mockSwUpdate }],
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: SwUpdate, useValue: mockSwUpdate },
+      ],
     });
 
     const { AppComponent } = await import('./app.component');
@@ -58,6 +66,9 @@ describe('SwUpdate Service', () => {
     localStorage.removeItem('kit-pwa-install-v1');
     TestBed.configureTestingModule({
       providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
         {
           provide: SwUpdate,
           useValue: { isEnabled: false, versionUpdates: of() },

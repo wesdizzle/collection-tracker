@@ -155,6 +155,7 @@ export class CollectionListComponent
       sortBy: 'default',
       deals_only: false,
       retail_available: false,
+      ids: [],
       budget_label: 'all',
       condition: 'all',
       release_decade: 'all',
@@ -278,6 +279,19 @@ export class CollectionListComponent
     if (qp['search'] || qp['name'] || qp['q']) {
       qpFilters.name = String(qp['search'] || qp['name'] || qp['q']);
       if (qpFilters.ownership === undefined && qp['ownership'] === undefined) {
+        qpFilters.ownership = 'all';
+      }
+    }
+    if (qp['ids'] !== undefined) {
+      const rawIds = Array.isArray(qp['ids'])
+        ? qp['ids'].join(',')
+        : String(qp['ids']);
+      const parsedIds = rawIds
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean);
+      qpFilters.ids = parsedIds;
+      if (parsedIds.length > 0 && qpFilters.ownership === undefined) {
         qpFilters.ownership = 'all';
       }
     }
@@ -735,6 +749,7 @@ export class CollectionListComponent
       canProvenance && journalMap && hasActiveProvenanceFilter(f),
     );
     const activeSortBy = this.effectiveSortBy();
+    const idsSet = f.ids && f.ids.length > 0 ? new Set(f.ids) : null;
 
     // Hoist filter string normalizations outside the iteration loop for optimal O(N) performance
     const activeNameFilter = f.name || f.seriesOrName;
@@ -751,6 +766,15 @@ export class CollectionListComponent
       // Option A: Hide bundled child discs/games from top-level collection list
       if (g.bundle_parent_id) {
         return false;
+      }
+
+      if (idsSet) {
+        const matchesId =
+          idsSet.has(String(g.stable_id)) ||
+          (g.game_id ? idsSet.has(String(g.game_id)) : false) ||
+          idsSet.has(String(g.id)) ||
+          Boolean(g.mediaItems?.some((m) => idsSet.has(String(m.id))));
+        if (!matchesId) return false;
       }
 
       // Basic Ownership Filter
@@ -999,6 +1023,7 @@ export class CollectionListComponent
       activeSortBy === 'acquired_desc' || activeSortBy === 'acquired_asc';
     const isPricePaidSort =
       activeSortBy === 'price_paid_desc' || activeSortBy === 'price_paid_asc';
+    const isIdsFlatSort = Boolean(idsSet && idsSet.size > 0);
     const needJournalForSort =
       Boolean(canProvenance && journalMap) &&
       (isAcquiredSort || isPricePaidSort);
@@ -1025,6 +1050,7 @@ export class CollectionListComponent
         platformLaunchDate: g.platform_launch_date || '9999-99-99',
         normBrand: this.normalizeForSort(g.brand || ''),
         normSeries: this.normalizeForSort(g.canonical_series || g.title),
+        normTitle: this.normalizeForSort(g.title || ''),
         releaseDate: g.release_date || '9999-99-99',
         sortIndex: g.sort_index ?? 9999,
         variantPriority: this.getVariantPriority(g.variants),
@@ -1110,6 +1136,7 @@ export class CollectionListComponent
       }
 
       const isBypassPlatformGroupSort =
+        isIdsFlatSort ||
         activeSortBy === 'retail_asc' ||
         activeSortBy === 'discount_desc' ||
         activeSortBy === 'market_value_desc' ||
@@ -1118,6 +1145,12 @@ export class CollectionListComponent
         activeSortBy === 'release_asc' ||
         isAcquiredSort ||
         isPricePaidSort;
+
+      if (isIdsFlatSort && activeSortBy === 'default') {
+        if (a.normTitle !== b.normTitle) {
+          return cmpStr(a.normTitle, b.normTitle);
+        }
+      }
 
       if (!isBypassPlatformGroupSort) {
         // 1. Platform Launch Date (ASC)
@@ -1266,9 +1299,21 @@ export class CollectionListComponent
       sortBy === 'release_asc' ||
       sortBy === 'acquired_desc' ||
       sortBy === 'acquired_asc';
+    const isIdsFlatView = Boolean(f.ids && f.ids.length > 0);
     const isFlatSort = isPriceSort || isDateSort;
 
-    if (isFlatSort) {
+    if (isFlatSort || isIdsFlatView) {
+      if (isIdsFlatView && !isFlatSort) {
+        return [
+          {
+            platformName: 'Notification Items',
+            platformLogo: null,
+            games: displayed,
+            totalCount: allFiltered.length,
+            isFlatSort: true,
+          },
+        ];
+      }
       const sortLabel =
         sortBy === 'retail_asc'
           ? 'Ranked by Lowest Retail Price'
@@ -1404,6 +1449,7 @@ export class CollectionListComponent
       canProvenance && journalMap && hasActiveProvenanceFilter(f),
     );
     const activeSortBy = this.effectiveSortBy();
+    const idsSet = f.ids && f.ids.length > 0 ? new Set(f.ids) : null;
 
     const activeNameFilter = f.name || f.seriesOrName;
     const normalizedNameFilter = activeNameFilter
@@ -1415,6 +1461,12 @@ export class CollectionListComponent
     const normalizeFn = (s: string) => this.normalizeString(s);
 
     const filteredToysList = allToys.filter((toy) => {
+      if (idsSet) {
+        const matchesId =
+          idsSet.has(String(toy.id)) ||
+          (toy.stable_id != null && idsSet.has(String(toy.stable_id)));
+        if (!matchesId) return false;
+      }
       // Ownership Filter
       const status = toy.ownership_status ?? 0;
       if (f.ownership === 'seeking_or_unowned') {
@@ -1624,6 +1676,7 @@ export class CollectionListComponent
       }
 
       const isBypassLineGroupSort =
+        Boolean(idsSet && idsSet.size > 0) ||
         activeSortBy === 'retail_asc' ||
         activeSortBy === 'discount_desc' ||
         activeSortBy === 'market_value_desc' ||
@@ -1632,6 +1685,11 @@ export class CollectionListComponent
         activeSortBy === 'release_asc' ||
         isAcquiredSort ||
         isPricePaidSort;
+
+      if (idsSet && idsSet.size > 0 && activeSortBy === 'default') {
+        const titleCmp = a.normName.localeCompare(b.normName);
+        if (titleCmp !== 0) return titleCmp;
+      }
 
       if (!isBypassLineGroupSort) {
         // 1. Line (ASC)
@@ -1697,6 +1755,7 @@ export class CollectionListComponent
     const f = this.filters();
     const sortBy = this.effectiveSortBy();
 
+    const isIdsFlatView = Boolean(f.ids && f.ids.length > 0);
     const isFlatSort =
       sortBy === 'retail_asc' ||
       sortBy === 'discount_desc' ||
@@ -1709,7 +1768,22 @@ export class CollectionListComponent
       sortBy === 'price_paid_desc' ||
       sortBy === 'price_paid_asc';
 
-    if (isFlatSort) {
+    if (isFlatSort || isIdsFlatView) {
+      if (isIdsFlatView && !isFlatSort) {
+        return [
+          {
+            lineName: 'Notification Items',
+            seriesGroups: [
+              {
+                seriesName: 'Sorted alphabetically by title',
+                toys: displayed,
+                totalCount: allFiltered.length,
+              },
+            ],
+            totalCount: allFiltered.length,
+          },
+        ];
+      }
       const sortLabel =
         sortBy === 'retail_asc'
           ? 'Ranked by Lowest Retail Price'
@@ -2201,6 +2275,7 @@ export class CollectionListComponent
     const needsUnowned =
       filters.ownership === 0 ||
       filters.ownership === 'all' ||
+      Boolean(filters.ids?.length) ||
       (filters.ownership === 'seeking_or_unowned' && !filters.deals_only);
     if (
       needsUnowned &&

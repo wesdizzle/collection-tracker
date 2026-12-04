@@ -15,6 +15,7 @@ import { CommandPaletteComponent } from './shared/components/command-palette/com
 import { BrandingService } from './core/services/branding.service';
 import { DialogService } from './core/services/dialog.service';
 import { CommandPaletteService } from './core/services/command-palette.service';
+import { NotificationService } from './core/services/notification.service';
 
 @Component({
   selector: 'app-root',
@@ -33,6 +34,7 @@ export class AppComponent implements OnDestroy {
   public readonly branding = inject(BrandingService);
   private readonly dialogService = inject(DialogService);
   private readonly commandPaletteService = inject(CommandPaletteService);
+  private readonly notificationService = inject(NotificationService);
   private readonly swUpdate = inject(SwUpdate, { optional: true });
   public readonly dialogState = this.dialogService.dialogState;
   public readonly paletteRequested = signal(false);

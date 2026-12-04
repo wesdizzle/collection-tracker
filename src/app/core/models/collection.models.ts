@@ -378,6 +378,7 @@ export interface FilterState {
   seriesOrName?: string;
   deals_only?: boolean;
   retail_available?: boolean;
+  ids?: string[];
   provenance_status?: ProvenanceStatusFilter;
   provenance_source?: string;
   provenanceSourceExact?: boolean;
