@@ -144,6 +144,7 @@ import {
   loadToyCompatSnapshotForFallback,
   loadToysSnapshotForFallback,
   markDbDirty,
+  performScheduledBackup,
   recomputeCatalogCoverageStats,
   resolveCatalogManifest,
   resolvePublicUserFromSnapshot,
@@ -414,12 +415,21 @@ Disallow: /
     ) {
       normalizedCacheUrl.searchParams.set('include_unowned', '1');
     } else if (path === '/api/platforms') {
-      normalizedCacheUrl.searchParams.set('__v', '2');
+      normalizedCacheUrl.searchParams.set('__v', '3');
     }
     const cacheKey = new Request(normalizedCacheUrl.toString());
     if ((isPublicCacheable || isUserEdgeCacheable) && !isNoCache && edgeCache) {
       const cached = await edgeCache.match(cacheKey);
       if (cached) {
+        if (path === '/api/platforms') {
+          return new Response(cached.body, {
+            status: cached.status,
+            headers: {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'public, max-age=0, must-revalidate',
+            },
+          });
+        }
         if (sessionUser && (path === '/api/games' || path === '/api/toys')) {
           const cachedHeaders = new Headers({
             'Content-Type': 'application/json',
@@ -451,8 +461,7 @@ Disallow: /
     };
     const platformsCacheHeaders = {
       'Content-Type': 'application/json',
-      'Cache-Control':
-        'public, max-age=300, s-maxage=86400, stale-while-revalidate=604800',
+      'Cache-Control': 'public, max-age=0, must-revalidate',
     };
 
     // Endpoint: GET /api/auth/me
@@ -1184,6 +1193,7 @@ Disallow: /
           workerDatsMode?: 'active' | 'retro' | 'all';
           workerDatsSlugs?: string[];
           recomputeCoverageNow?: boolean;
+          runBackupNow?: boolean;
         } | null;
 
         let batchResult: unknown = undefined;
@@ -1196,6 +1206,7 @@ Disallow: /
         let serialStationResult: unknown = undefined;
         let workerDatsResult: unknown = undefined;
         let coverageResult: unknown = undefined;
+        let backupResult: unknown = undefined;
         if (body?.runBatchNow) {
           batchResult = await syncWorkerBroadCatalogPopulation(env);
           await invalidateEdgeApiCache(request.url, {
@@ -1261,6 +1272,9 @@ Disallow: /
         if (body?.recomputeCoverageNow) {
           coverageResult = await recomputeCatalogCoverageStats(env);
         }
+        if (body?.runBackupNow) {
+          backupResult = await performScheduledBackup(env, false, false);
+        }
 
         const status = await getBroadCatalogSeedStatus(env);
         return Response.json({
@@ -1276,6 +1290,7 @@ Disallow: /
           serialStationResult,
           workerDatsResult,
           coverageResult,
+          backupResult,
         });
       }
 
@@ -2396,13 +2411,23 @@ Disallow: /
       try {
         const query = PLATFORMS_LIST_QUERY;
         const { results } = await env.DB.prepare(query).all();
-        const res = new Response(JSON.stringify(results || []), {
+        const bodyJson = JSON.stringify(results || []);
+        if ((isPublicCacheable || isUserEdgeCacheable) && edgeCache) {
+          await putEdgeCacheEntry(
+            edgeCache,
+            cacheKey,
+            new Response(bodyJson, {
+              headers: {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'public, max-age=86400',
+              },
+            }),
+            isNoCache,
+          );
+        }
+        return new Response(bodyJson, {
           headers: platformsCacheHeaders,
         });
-        if ((isPublicCacheable || isUserEdgeCacheable) && edgeCache) {
-          await putEdgeCacheEntry(edgeCache, cacheKey, res, isNoCache);
-        }
-        return res;
       } catch {
         const snapshot = await loadMetaSnapshotForFallback(env.BACKUP_BUCKET);
         if (!snapshot) {

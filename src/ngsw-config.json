@@ -32,6 +32,7 @@
   "dataGroups": [
     {
       "name": "api-freshness",
+      "version": 2,
       "urls": [
         "/api/platforms",
         "/api/platforms/**",

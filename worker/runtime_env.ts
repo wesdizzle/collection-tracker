@@ -148,6 +148,7 @@ export async function invalidateEdgeApiCache(
         '/api/toys',
         '/api/platforms',
         '/api/platforms?__v=2',
+        '/api/platforms?__v=3',
       ];
       for (const p of paths) {
         await edgeCache.delete(new Request(`${origin}${p}`));

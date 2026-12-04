@@ -1855,9 +1855,13 @@ export class CollectionService implements OnDestroy {
   /**
    * Fetches the platform metadata list.
    */
-  getPlatforms(): Observable<Platform[]> {
+  getPlatforms(options?: { cacheBust?: boolean }): Observable<Platform[]> {
+    const url = options?.cacheBust ? '/api/platforms?v=2' : '/api/platforms';
     return this.http
-      .get<Platform[]>('/api/platforms', { observe: 'response' })
+      .get<Platform[]>(url, {
+        headers: { 'Cache-Control': 'no-cache' },
+        observe: 'response',
+      })
       .pipe(
         tap((resp) => this.inspectDegradedHeaders(resp.headers)),
         map((resp) => resp.body || []),
@@ -1871,6 +1875,25 @@ export class CollectionService implements OnDestroy {
           return of(this._platforms());
         }),
       );
+  }
+
+  refreshPlatforms(): Observable<Platform[]> {
+    return this.getPlatforms({ cacheBust: true }).pipe(
+      tap((platforms) => {
+        if (platforms.length > 0) {
+          this._platforms.set(platforms);
+          if (
+            !this._isPublicView() &&
+            this._currentUser()?.id &&
+            typeof window !== 'undefined' &&
+            window.navigator.onLine &&
+            this._dataDegradedMode() === null
+          ) {
+            void this.saveOfflineSnapshot(Date.now(), false);
+          }
+        }
+      }),
+    );
   }
 
   /**

@@ -2,7 +2,10 @@ import '../../../test-setup';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
-import { provideHttpClientTesting } from '@angular/common/http/testing';
+import {
+  HttpTestingController,
+  provideHttpClientTesting,
+} from '@angular/common/http/testing';
 import { Router } from '@angular/router';
 import { of, throwError } from 'rxjs';
 import { ProfileModalComponent } from './profile-modal.component';
@@ -843,5 +846,49 @@ describe('ProfileModalComponent', () => {
         '[data-testid="new-rule-target-input"]',
       ),
     ).toBeNull();
+  });
+
+  it('refreshes platforms via /api/platforms?v=2 with no-cache on modal open so Collected Platforms updates without reload', () => {
+    const httpMock = TestBed.inject(HttpTestingController);
+    vi.spyOn(collectionService, 'getProfile').mockReturnValue(
+      of({ ...mockUser, ignoredPlatformIds: [56] }),
+    );
+    vi.spyOn(collectionService, 'getTrackingRules').mockReturnValue(of([]));
+
+    modalService.open();
+    modalService.setView('tracking');
+    fixture.detectChanges();
+
+    const req = httpMock.expectOne('/api/platforms?v=2');
+    expect(req.request.method).toBe('GET');
+    expect(req.request.headers.get('Cache-Control')).toBe('no-cache');
+    req.flush([
+      {
+        id: 26,
+        name: 'Nintendo Switch',
+        display_name: 'Switch',
+        brand: 'Nintendo',
+        launch_date: '2017-03-03',
+        image_url: '',
+      },
+      {
+        id: 56,
+        name: 'WonderSwan',
+        display_name: 'WonderSwan',
+        brand: 'Bandai',
+        launch_date: '1999-03-04',
+        image_url: '',
+      },
+    ]);
+    fixture.detectChanges();
+
+    expect(component.allPlatforms().length).toBe(2);
+    expect(component.collectedPlatformsCount()).toBe(1);
+    const labelText = (
+      fixture.nativeElement.querySelector(
+        '[data-testid="collected-platforms-card"] .tracking-label',
+      ) as HTMLElement | null
+    )?.textContent?.trim();
+    expect(labelText).toBe('Collected Platforms (1/2)');
   });
 });

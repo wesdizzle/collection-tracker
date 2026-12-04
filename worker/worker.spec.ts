@@ -344,10 +344,66 @@ describe('Worker API Logic', () => {
     const res = await worker.fetch(req, mockEnv);
 
     expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe(
+      'public, max-age=0, must-revalidate',
+    );
     const data = (await res.json()) as { id: number; brand: string }[];
     expect(data.some((p) => p.id === 1 && p.brand === '3DO')).toBe(true);
     expect(data.some((p) => p.id === 56 && p.brand === 'Bandai')).toBe(true);
     expect(data.some((p) => p.id === 51)).toBe(false);
+
+    const cacheStore = new Map<string, Response>();
+    const prevCaches = (globalThis as Record<string, unknown>)['caches'];
+    (globalThis as Record<string, unknown>)['caches'] = {
+      default: {
+        match: async (r: Request | string) => {
+          const url = typeof r === 'string' ? r : r.url;
+          return cacheStore.get(url)?.clone();
+        },
+        put: async (r: Request | string, resp: Response) => {
+          const url = typeof r === 'string' ? r : r.url;
+          cacheStore.set(url, resp.clone());
+        },
+        delete: async (r: Request | string) => {
+          const url = typeof r === 'string' ? r : r.url;
+          return cacheStore.delete(url);
+        },
+      },
+    };
+    try {
+      const missRes = await worker.fetch(
+        new Request('https://collection-tracker.example.com/api/platforms'),
+        mockEnv,
+      );
+      expect(missRes.status).toBe(200);
+      expect(missRes.headers.get('Cache-Control')).toBe(
+        'public, max-age=0, must-revalidate',
+      );
+      const cachedEntry = cacheStore.get(
+        'https://collection-tracker.example.com/api/platforms?__v=3',
+      );
+      expect(cachedEntry).toBeDefined();
+      expect(cachedEntry?.headers.get('Cache-Control')).toBe(
+        'public, max-age=86400',
+      );
+
+      const prepareSpy = vi.spyOn(mockEnv.DB, 'prepare');
+      try {
+        const hitRes = await worker.fetch(
+          new Request('https://collection-tracker.example.com/api/platforms'),
+          mockEnv,
+        );
+        expect(hitRes.status).toBe(200);
+        expect(hitRes.headers.get('Cache-Control')).toBe(
+          'public, max-age=0, must-revalidate',
+        );
+        expect(prepareSpy).not.toHaveBeenCalled();
+      } finally {
+        prepareSpy.mockRestore();
+      }
+    } finally {
+      (globalThis as Record<string, unknown>)['caches'] = prevCaches;
+    }
   });
 
   it('Delegates non-API routes to static assets', async () => {
@@ -6248,6 +6304,27 @@ describe('Worker API Logic', () => {
         } finally {
           prepareSpy.mockRestore();
         }
+
+        const backupRes = await worker.fetch(
+          new Request('http://localhost/api/admin/catalog-seed', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Cookie: `${SESSION_COOKIE}=${token}`,
+            },
+            body: JSON.stringify({ runBackupNow: true }),
+          }),
+          mockEnv,
+        );
+        expect(backupRes.status).toBe(200);
+        const backupJson = (await backupRes.json()) as {
+          success: boolean;
+          backupResult?: { rowCount?: number };
+        };
+        expect(backupJson.success).toBe(true);
+        expect(backupJson.backupResult?.rowCount).toBeGreaterThan(0);
+        expect(mockBucket.storage.has('snapshots/latest.json')).toBe(true);
+        expect(mockBucket.storage.has(R2_META_LITE_KEY)).toBe(true);
       });
 
       it('syncWorkerBroadCatalogPopulation in steady-state attaches new regional releases to existing games, ignores World placeholders, and evaluates rules', async () => {

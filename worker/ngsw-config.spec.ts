@@ -13,6 +13,7 @@ interface AssetGroup {
 
 interface DataGroup {
   name: string;
+  version?: number;
   urls: string[];
   cacheConfig: {
     maxSize: number;
@@ -37,6 +38,7 @@ describe('Service Worker Configuration (ngsw-config.json)', () => {
     // 1. Verify the 'api-freshness' dataGroup exists, has a 30d maxAge, and NEVER caches user-personalized collection payloads in shared CacheStorage
     const apiGroup = config.dataGroups.find((g) => g.name === 'api-freshness');
     expect(apiGroup).toBeDefined();
+    expect(apiGroup?.version).toBe(2);
     expect(apiGroup?.cacheConfig.maxAge).toBe('30d');
     expect(apiGroup?.urls).toContain('/api/platforms');
     expect(apiGroup?.urls).not.toContain('/api/games');

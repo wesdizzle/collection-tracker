@@ -1200,6 +1200,9 @@ export class ProfileModalComponent implements OnInit {
       next: (rules) => this.trackingRules.set(rules),
       error: () => {},
     });
+    this.collectionService.refreshPlatforms?.().subscribe({
+      error: () => {},
+    });
     if (this.isAdmin()) {
       this.collectionService.getCatalogSeedStatus().subscribe({
         next: (status) => this.catalogSeedStatus.set(status),
