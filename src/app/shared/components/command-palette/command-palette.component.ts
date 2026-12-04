@@ -28,6 +28,7 @@ export interface CommandPaletteItem {
   title: string;
   subtitle?: string;
   region?: string;
+  imageUrl?: string;
   category:
     | 'Recent Searches'
     | 'Navigation'
@@ -128,6 +129,7 @@ export class CommandPaletteComponent implements AfterViewInit {
 
   public query = signal('');
   public selectedIndex = signal(0);
+  public brokenImageIds = signal<ReadonlySet<string>>(new Set());
   private wasOpen = false;
 
   public isEntering = signal(false);
@@ -170,6 +172,7 @@ export class CommandPaletteComponent implements AfterViewInit {
         this.wasOpen = true;
         this.query.set('');
         this.selectedIndex.set(0);
+        this.brokenImageIds.set(new Set());
         this.isClosing.set(false);
         if (this.collectionService.games().length === 0) {
           this.collectionService.refreshAll();
@@ -491,6 +494,7 @@ export class CommandPaletteComponent implements AfterViewInit {
           title: r.title,
           subtitle: r.subtitle,
           region: r.region,
+          imageUrl: r.imageUrl,
           category: 'Recent Searches' as const,
           icon: r.icon,
           badge: r.badge,
@@ -598,48 +602,92 @@ export class CommandPaletteComponent implements AfterViewInit {
 
     const showPersonal = this.isPersonalView();
     const canTrackMedia = this.canTrackMedia();
-    const matchingGames: CommandPaletteItem[] = games
-      .filter((g) => {
-        const aliases =
-          g.platform &&
-          Object.prototype.hasOwnProperty.call(
-            PLATFORM_NAME_TO_ALIASES,
-            g.platform,
-          )
-            ? PLATFORM_NAME_TO_ALIASES[g.platform]
-            : [];
-        const gameSearchText = [
-          g.title,
-          g.series || '',
-          g.canonical_series || '',
-          g.platform || '',
-          g.region || '',
-          ...aliases,
-        ]
-          .join(' ')
-          .toLowerCase();
-        return tokens.every((token) => gameSearchText.includes(token));
-      })
+    const getOwnershipBadge = (status?: number): string | undefined => {
+      if (!showPersonal) return undefined;
+      switch (status) {
+        case 1:
+          return 'Owned';
+        case 3:
+          return 'Ordered';
+        case 4:
+          return 'Priority';
+        case 2:
+          return 'Seeking';
+        default:
+          return undefined;
+      }
+    };
+    const ownershipRank = (status?: number): number => {
+      switch (status) {
+        case 1:
+          return 4;
+        case 3:
+          return 3;
+        case 4:
+          return 2;
+        case 2:
+          return 1;
+        default:
+          return 0;
+      }
+    };
+
+    const dedupedMatchedGames = new Map<string, (typeof games)[number]>();
+    for (const g of games) {
+      const aliases =
+        g.platform &&
+        Object.prototype.hasOwnProperty.call(
+          PLATFORM_NAME_TO_ALIASES,
+          g.platform,
+        )
+          ? PLATFORM_NAME_TO_ALIASES[g.platform]
+          : [];
+      const gameSearchText = [
+        g.title,
+        g.series || '',
+        g.canonical_series || '',
+        g.platform || '',
+        g.region || '',
+        ...aliases,
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!tokens.every((token) => gameSearchText.includes(token))) {
+        continue;
+      }
+      const entityKey =
+        g.stable_id != null ? String(g.stable_id) : String(g.game_id || g.id);
+      const prev = dedupedMatchedGames.get(entityKey);
+      if (!prev) {
+        dedupedMatchedGames.set(entityKey, g);
+      } else {
+        const nextRank = ownershipRank(g.ownership_status);
+        const prevRank = ownershipRank(prev.ownership_status);
+        if (
+          nextRank > prevRank ||
+          (nextRank === prevRank && !prev.image_url && Boolean(g.image_url))
+        ) {
+          dedupedMatchedGames.set(entityKey, g);
+        }
+      }
+    }
+
+    const matchingGames: CommandPaletteItem[] = Array.from(
+      dedupedMatchedGames.values(),
+    )
       .slice(0, 15)
       .map((g) => ({
-        id: `game-${g.id || g.stable_id}`,
+        id: `game-${g.stable_id ?? g.id}`,
         title: g.title,
         subtitle: `${g.platform || ''}${g.series ? ' • ' + g.series : ''}`,
         region: g.region || undefined,
+        imageUrl: g.image_url || undefined,
         category: 'Games',
         icon: getMediaIconName(
           g.display_name || g.platform,
           canTrackMedia ? g.has_media : false,
         ) as IconName,
-        badge: !showPersonal
-          ? undefined
-          : g.ownership_status === 1
-            ? 'Owned'
-            : g.ownership_status === 2
-              ? 'Seeking'
-              : g.ownership_status === 3
-                ? 'Ordered'
-                : undefined,
+        badge: getOwnershipBadge(g.ownership_status),
         url: `/game/${g.stable_id ?? g.id}`,
         action: () => this.navigate(`/game/${g.stable_id ?? g.id}`),
       }));
@@ -657,17 +705,10 @@ export class CommandPaletteComponent implements AfterViewInit {
         id: `toy-${t.id || t.stable_id}`,
         title: t.name,
         subtitle: `${t.line || ''}${t.series_name ? ' • ' + t.series_name : ''}`,
+        imageUrl: t.image_url || undefined,
         category: 'Toys',
         icon: 'figure-toy' as IconName,
-        badge: !showPersonal
-          ? undefined
-          : t.ownership_status === 1
-            ? 'Owned'
-            : t.ownership_status === 2
-              ? 'Seeking'
-              : t.ownership_status === 3
-                ? 'Ordered'
-                : undefined,
+        badge: getOwnershipBadge(t.ownership_status),
         url: `/toy/${t.id || t.stable_id}`,
         action: () => this.navigate(`/toy/${t.id || t.stable_id}`),
       }));
@@ -791,12 +832,22 @@ export class CommandPaletteComponent implements AfterViewInit {
       title: item.title,
       subtitle: item.subtitle,
       region: item.region,
+      imageUrl: item.imageUrl,
       category,
       icon: item.icon,
       badge: item.badge,
       url: item.url,
       queryParams: item.queryParams,
       isResetAction: item.isResetAction,
+    });
+  }
+
+  public onImageError(itemId: string): void {
+    this.brokenImageIds.update((prev) => {
+      if (prev.has(itemId)) return prev;
+      const next = new Set(prev);
+      next.add(itemId);
+      return next;
     });
   }
 

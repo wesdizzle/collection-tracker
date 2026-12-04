@@ -111,8 +111,27 @@
               (click)="onSelect(entry.item)"
               (mouseenter)="onHover(entry.flatIndex)"
             >
-              <div class="palette-item-icon">
-                <app-icon [name]="entry.item.icon" [size]="18" />
+              <div
+                class="palette-item-icon"
+                [class.has-thumb]="
+                  entry.item.imageUrl && !brokenImageIds().has(entry.item.id)
+                "
+                [class.is-toy-thumb]="entry.item.category === 'Toys'"
+              >
+                @if (
+                  entry.item.imageUrl && !brokenImageIds().has(entry.item.id)
+                ) {
+                  <img
+                    class="palette-item-thumb"
+                    [src]="entry.item.imageUrl"
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    (error)="onImageError(entry.item.id)"
+                  />
+                } @else {
+                  <app-icon [name]="entry.item.icon" [size]="18" />
+                }
               </div>
               <div class="palette-item-info">
                 <div class="palette-title-row">
@@ -154,6 +173,8 @@
                   class="palette-item-badge"
                   [class.badge-owned]="entry.item.badge === 'Owned'"
                   [class.badge-seeking]="entry.item.badge === 'Seeking'"
+                  [class.badge-priority]="entry.item.badge === 'Priority'"
+                  [class.badge-ordered]="entry.item.badge === 'Ordered'"
                 >
                   {{ entry.item.badge }}
                 </span>

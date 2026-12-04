@@ -6,6 +6,7 @@ export interface CommandPaletteRecentRecord {
   title: string;
   subtitle?: string;
   region?: string;
+  imageUrl?: string;
   category: 'Navigation' | 'Quick Filters' | 'Platforms' | 'Games' | 'Toys';
   icon: IconName;
   badge?: string;

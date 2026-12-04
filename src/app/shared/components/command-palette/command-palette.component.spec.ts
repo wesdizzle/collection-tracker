@@ -30,6 +30,7 @@ describe('CommandPaletteComponent', () => {
       platform: 'Nintendo 64',
       platform_id: 1,
       region: 'USA',
+      image_url: 'https://example.com/sm64.jpg',
       ownership_status: OwnershipStatus.Owned,
       play_status: PlayStatus.Played,
       has_media: true,
@@ -648,5 +649,120 @@ describe('CommandPaletteComponent', () => {
     expect(router.navigate).toHaveBeenCalledWith(['/u/alice/stats'], {
       queryParams: undefined,
     });
+  });
+
+  it('should render game and toy artwork thumbnails, deduplicate multi-disc games, fall back to icon on error, and persist artwork in Recent Searches', () => {
+    const previousGames = mockGamesSignal();
+    mockGamesSignal.set([
+      ...previousGames,
+      {
+        stable_id: 3,
+        id: '3-1',
+        game_id: 'ff7-ps1',
+        title: 'Final Fantasy VII',
+        series: 'Final Fantasy',
+        canonical_series: 'Final Fantasy',
+        platform: 'PlayStation',
+        platform_id: 29,
+        region: 'USA',
+        image_url: 'https://example.com/ff7.jpg',
+        ownership_status: OwnershipStatus.PrioritySeeking,
+        play_status: PlayStatus.Unplayed,
+        has_media: false,
+      },
+      {
+        stable_id: 3,
+        id: '3-2',
+        game_id: 'ff7-ps1',
+        title: 'Final Fantasy VII',
+        series: 'Final Fantasy',
+        canonical_series: 'Final Fantasy',
+        platform: 'PlayStation',
+        platform_id: 29,
+        region: 'USA',
+        image_url: 'https://example.com/ff7.jpg',
+        ownership_status: OwnershipStatus.PrioritySeeking,
+        play_status: PlayStatus.Unplayed,
+        has_media: false,
+      },
+    ]);
+
+    paletteService.clearRecentItems();
+    paletteService.open();
+    fixture.detectChanges();
+
+    component.query.set('final fantasy');
+    fixture.detectChanges();
+
+    const ffMatches = component
+      .flatResults()
+      .filter((r) => r.category === 'Games' && r.title === 'Final Fantasy VII');
+    expect(ffMatches.length).toBe(1);
+    expect(ffMatches[0].imageUrl).toBe('https://example.com/ff7.jpg');
+    expect(ffMatches[0].badge).toBe('Priority');
+
+    const imgEl = fixture.nativeElement.querySelector(
+      '#palette-opt-game-3 img.palette-item-thumb',
+    ) as HTMLImageElement | null;
+    expect(imgEl).not.toBeNull();
+    expect(imgEl?.getAttribute('src')).toBe('https://example.com/ff7.jpg');
+
+    imgEl?.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(
+      fixture.nativeElement.querySelector(
+        '#palette-opt-game-3 img.palette-item-thumb',
+      ),
+    ).toBeNull();
+
+    component.query.set('mario');
+    fixture.detectChanges();
+
+    const marioGameImg = fixture.nativeElement.querySelector(
+      '#palette-opt-game-1 img.palette-item-thumb',
+    ) as HTMLImageElement | null;
+    const marioToyImg = fixture.nativeElement.querySelector(
+      '#palette-opt-toy-mario-amiibo img.palette-item-thumb',
+    ) as HTMLImageElement | null;
+    expect(marioGameImg?.getAttribute('src')).toBe(
+      'https://example.com/sm64.jpg',
+    );
+    expect(marioToyImg?.getAttribute('src')).toBe(
+      'https://example.com/mario.png',
+    );
+
+    component.query.set('zelda');
+    fixture.detectChanges();
+    const zeldaIcon = fixture.nativeElement.querySelector(
+      '#palette-opt-game-2 app-icon',
+    );
+    const zeldaImg = fixture.nativeElement.querySelector(
+      '#palette-opt-game-2 img.palette-item-thumb',
+    );
+    expect(zeldaIcon).not.toBeNull();
+    expect(zeldaImg).toBeNull();
+
+    component.query.set('mario');
+    fixture.detectChanges();
+
+    const marioGameItem = component
+      .flatResults()
+      .find((r) => r.id === 'game-1')!;
+    component.onSelect(marioGameItem);
+    fixture.detectChanges();
+    expect(paletteService.recentItems()[0].imageUrl).toBe(
+      'https://example.com/sm64.jpg',
+    );
+
+    paletteService.open();
+    fixture.detectChanges();
+    const recentThumb = fixture.nativeElement.querySelector(
+      '#palette-opt-recent-game-1 img.palette-item-thumb',
+    ) as HTMLImageElement | null;
+    expect(recentThumb?.getAttribute('src')).toBe(
+      'https://example.com/sm64.jpg',
+    );
+
+    mockGamesSignal.set(previousGames);
   });
 });
