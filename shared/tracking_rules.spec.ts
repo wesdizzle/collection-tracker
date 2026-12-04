@@ -78,4 +78,60 @@ describe('shared/tracking_rules (D3 source verification gate)', () => {
     expect(targets[0].releaseId).toBe('62096-1');
     expect(targets[0].targetStatus).toBe(2);
   });
+
+  it('suppresses series auto-tracking on platforms ignored by the user while keeping other platforms active', () => {
+    const rulesWithIgnoredPlatform = [
+      ...seriesRule,
+      {
+        user_id: 1,
+        rule_type: 'platform' as const,
+        match_value: '26',
+        target_status: 2,
+        region_scope: 'home',
+        home_region: 'USA',
+        is_ignored: 1,
+      },
+    ];
+
+    const ignoredTargets = selectTrackingRuleTargetsForGame(
+      {
+        stableId: 62096,
+        platformId: 26,
+        canonicalSeries: 'SaGa',
+        seriesTrackable: true,
+        title: 'Romancing SaGa 3: Destinies United',
+        releases: [
+          {
+            id: '62096-1',
+            region: 'USA',
+            canonicalReleaseId: 1208102,
+          },
+        ],
+      },
+      rulesWithIgnoredPlatform,
+      'Nintendo Switch',
+    );
+    expect(ignoredTargets).toEqual([]);
+
+    const collectedTargets = selectTrackingRuleTargetsForGame(
+      {
+        stableId: 62097,
+        platformId: 11,
+        canonicalSeries: 'SaGa',
+        seriesTrackable: true,
+        title: 'Romancing SaGa: Minstrel Song',
+        releases: [
+          {
+            id: '62097-1',
+            region: 'USA',
+            canonicalReleaseId: 1208103,
+          },
+        ],
+      },
+      rulesWithIgnoredPlatform,
+      'PlayStation 2',
+    );
+    expect(collectedTargets).toHaveLength(1);
+    expect(collectedTargets[0].releaseId).toBe('62097-1');
+  });
 });

@@ -23,6 +23,8 @@ import {
   UserProfile,
   UserTrackingRule,
   CatalogSeedStatus,
+  Platform,
+  OwnershipStatus,
 } from '../../core/models/collection.models';
 
 @Component({
@@ -468,6 +470,100 @@ import {
               </div>
             </div>
 
+            <div class="tracking-card" data-testid="collected-platforms-card">
+              <div class="collected-platforms-header">
+                <div>
+                  <div class="tracking-label">
+                    Collected Platforms ({{ collectedPlatformsCount() }}/{{
+                      allPlatforms().length
+                    }})
+                  </div>
+                  <div class="tracking-desc">
+                    Unchecked platforms are hidden from collection browsing and
+                    auto-tracking alerts unless Owned, Ordered, Priority
+                    Seeking, or explicitly filtered.
+                  </div>
+                </div>
+                <div class="collected-platforms-actions">
+                  <button
+                    type="button"
+                    class="link-pill-btn"
+                    (click)="selectAllPlatforms()"
+                    data-testid="collected-platforms-select-all"
+                  >
+                    Select All
+                  </button>
+                  <button
+                    type="button"
+                    class="link-pill-btn"
+                    (click)="selectNoPlatforms()"
+                    data-testid="collected-platforms-select-none"
+                  >
+                    Select None
+                  </button>
+                </div>
+              </div>
+              @if (platformChecklistGroups().length > 0) {
+                <div class="collected-platforms-groups">
+                  @for (group of platformChecklistGroups(); track group.brand) {
+                    <div class="platform-brand-group">
+                      <div class="platform-brand-title">{{ group.brand }}</div>
+                      <div class="platform-check-grid">
+                        @for (plat of group.platforms; track plat.id) {
+                          <label
+                            class="platform-check-item"
+                            [attr.data-testid]="
+                              'collected-platform-item-' + plat.id
+                            "
+                          >
+                            <input
+                              type="checkbox"
+                              [checked]="
+                                !pendingIgnoredPlatformIds().has(plat.id)
+                              "
+                              (change)="
+                                togglePlatformCollected(
+                                  plat.id,
+                                  $any($event.target).checked
+                                )
+                              "
+                            />
+                            <span>{{ plat.display_name || plat.name }}</span>
+                          </label>
+                        }
+                      </div>
+                    </div>
+                  }
+                </div>
+              }
+              @if (hasPendingPlatformChanges()) {
+                <div class="collected-platforms-save-bar">
+                  <button
+                    type="button"
+                    class="rule-add-btn"
+                    [disabled]="isSavingPlatforms()"
+                    (click)="saveCollectedPlatforms()"
+                    data-testid="save-collected-platforms-btn"
+                  >
+                    {{
+                      isSavingPlatforms()
+                        ? 'Saving...'
+                        : 'Save Platform Preferences'
+                    }}
+                  </button>
+                  <button
+                    type="button"
+                    class="link-pill-btn"
+                    [disabled]="isSavingPlatforms()"
+                    (click)="resetPendingPlatforms()"
+                    data-testid="cancel-collected-platforms-btn"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              }
+            </div>
+
             <div class="tracking-card">
               <div class="tracking-label">Add Tracking or Ignore Rule</div>
               <div class="tracking-add-row">
@@ -746,6 +842,70 @@ import {
         line-height: 1;
         padding: 0 0.15rem;
       }
+
+      .collected-platforms-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.75rem;
+        flex-wrap: wrap;
+      }
+
+      .collected-platforms-actions {
+        display: flex;
+        gap: 0.4rem;
+        flex-shrink: 0;
+      }
+
+      .link-pill-btn {
+        background: var(--m3-surface-container-highest);
+        color: var(--m3-on-surface);
+        border: 1px solid var(--m3-outline-variant);
+        border-radius: 999px;
+        padding: 0.25rem 0.65rem;
+        font-size: 0.75rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .collected-platforms-groups {
+        display: flex;
+        flex-direction: column;
+        gap: 0.65rem;
+        max-height: 220px;
+        overflow-y: auto;
+        padding-right: 0.25rem;
+      }
+
+      .platform-brand-title {
+        font-size: 0.7rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--m3-on-surface-variant);
+        margin-bottom: 0.3rem;
+      }
+
+      .platform-check-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+        gap: 0.3rem 0.6rem;
+      }
+
+      .platform-check-item {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        font-size: 0.78rem;
+        cursor: pointer;
+      }
+
+      .collected-platforms-save-bar {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding-top: 0.35rem;
+      }
     `,
   ],
 })
@@ -772,7 +932,56 @@ export class ProfileModalComponent implements OnInit {
   );
   public trackIndividualMedia = signal<boolean>(false);
   public trackingRules = signal<UserTrackingRule[]>([]);
+  public pendingIgnoredPlatformIds = signal<Set<number>>(new Set<number>());
+  public isSavingPlatforms = signal<boolean>(false);
   public catalogSeedStatus = signal<CatalogSeedStatus | null>(null);
+
+  public readonly allPlatforms = computed<Platform[]>(
+    () => this.collectionService.platforms?.() ?? [],
+  );
+
+  public readonly platformChecklistGroups = computed<
+    Array<{ brand: string; platforms: Platform[] }>
+  >(() => {
+    const grouped = new Map<string, Platform[]>();
+    for (const p of this.allPlatforms()) {
+      const brand = p.brand || 'Other';
+      const list = grouped.get(brand) ?? [];
+      list.push(p);
+      grouped.set(brand, list);
+    }
+    return Array.from(grouped.entries())
+      .map(([brand, platforms]) => ({
+        brand,
+        platforms: [...platforms].sort((a, b) =>
+          (a.display_name || a.name).localeCompare(b.display_name || b.name),
+        ),
+      }))
+      .sort((a, b) => {
+        if (a.brand === 'Other' && b.brand !== 'Other') return 1;
+        if (b.brand === 'Other' && a.brand !== 'Other') return -1;
+        return a.brand.localeCompare(b.brand);
+      });
+  });
+
+  public readonly collectedPlatformsCount = computed<number>(() => {
+    const ignored = this.pendingIgnoredPlatformIds();
+    return this.allPlatforms().filter((p) => !ignored.has(p.id)).length;
+  });
+
+  public readonly hasPendingPlatformChanges = computed<boolean>(() => {
+    const saved = new Set(
+      this.profile()?.ignoredPlatformIds ??
+        this.collectionService.ignoredPlatformIds?.() ??
+        [],
+    );
+    const pending = this.pendingIgnoredPlatformIds();
+    if (saved.size !== pending.size) return true;
+    for (const id of pending) {
+      if (!saved.has(id)) return true;
+    }
+    return false;
+  });
   public newRuleType: 'series' | 'platform' | 'toy_line' | 'toy_series' =
     'series';
   public newRuleTarget = '';
@@ -884,6 +1093,9 @@ export class ProfileModalComponent implements OnInit {
         this.autoSeekReleaseScope.set(releaseScope);
         this.newRuleRegionScope = regionScope;
         this.trackIndividualMedia.set(Boolean(user.trackIndividualMedia));
+        this.pendingIgnoredPlatformIds.set(
+          new Set(user.ignoredPlatformIds ?? []),
+        );
       },
       error: () => {
         const current = this.collectionService.currentUser();
@@ -904,6 +1116,9 @@ export class ProfileModalComponent implements OnInit {
           this.autoSeekReleaseScope.set(releaseScope);
           this.newRuleRegionScope = regionScope;
           this.trackIndividualMedia.set(Boolean(current.trackIndividualMedia));
+          this.pendingIgnoredPlatformIds.set(
+            new Set(current.ignoredPlatformIds ?? []),
+          );
         }
       },
     });
@@ -1031,12 +1246,117 @@ export class ProfileModalComponent implements OnInit {
       });
   }
 
+  public togglePlatformCollected(platformId: number, collected: boolean): void {
+    this.pendingIgnoredPlatformIds.update((prev) => {
+      const next = new Set(prev);
+      if (collected) {
+        next.delete(platformId);
+      } else {
+        next.add(platformId);
+      }
+      return next;
+    });
+  }
+
+  public selectAllPlatforms(): void {
+    this.pendingIgnoredPlatformIds.set(new Set<number>());
+  }
+
+  public selectNoPlatforms(): void {
+    this.pendingIgnoredPlatformIds.set(
+      new Set<number>(this.allPlatforms().map((p) => p.id)),
+    );
+  }
+
+  public resetPendingPlatforms(): void {
+    this.pendingIgnoredPlatformIds.set(
+      new Set(
+        this.profile()?.ignoredPlatformIds ??
+          this.collectionService.ignoredPlatformIds?.() ??
+          [],
+      ),
+    );
+  }
+
+  public saveCollectedPlatforms(): void {
+    const pending = this.pendingIgnoredPlatformIds();
+    const saved = new Set(
+      this.profile()?.ignoredPlatformIds ??
+        this.collectionService.ignoredPlatformIds?.() ??
+        [],
+    );
+    const newlyIgnoredSet = new Set<number>(
+      Array.from(pending).filter((id) => !saved.has(id)),
+    );
+    const seekingAffectedCount =
+      newlyIgnoredSet.size > 0
+        ? (this.collectionService.games?.() ?? []).filter(
+            (g) =>
+              g.ownership_status === OwnershipStatus.Seeking &&
+              newlyIgnoredSet.has(g.platform_id),
+          ).length
+        : 0;
+
+    if (seekingAffectedCount > 0) {
+      this.collectionService.showOptions(
+        'Clear Seeking Games on Unchecked Platforms?',
+        `${seekingAffectedCount} Seeking release(s) belong to newly unchecked platforms. Clear them from Seeking, or keep them?`,
+        [
+          {
+            value: 'clear',
+            label: 'Hide platforms & clear existing Seeking items',
+          },
+          {
+            value: 'keep',
+            label: 'Hide platforms only (keep Seeking items)',
+          },
+        ],
+        (choice: string | number) => {
+          this.executeSaveCollectedPlatforms(choice === 'clear');
+        },
+      );
+      return;
+    }
+
+    this.executeSaveCollectedPlatforms(false);
+  }
+
+  private executeSaveCollectedPlatforms(clearExistingSeeking: boolean): void {
+    const ignoredIds = Array.from(this.pendingIgnoredPlatformIds()).sort(
+      (a, b) => a - b,
+    );
+    this.isSavingPlatforms.set(true);
+    this.collectionService
+      .saveIgnoredPlatforms(ignoredIds, clearExistingSeeking)
+      .subscribe({
+        next: (res) => {
+          this.isSavingPlatforms.set(false);
+          const updatedIds = res?.ignoredPlatformIds ?? ignoredIds;
+          this.profile.update((p) =>
+            p ? { ...p, ignoredPlatformIds: updatedIds } : p,
+          );
+          this.pendingIgnoredPlatformIds.set(new Set(updatedIds));
+          this.collectionService.getTrackingRules().subscribe({
+            next: (rules) => this.trackingRules.set(rules),
+            error: () => {},
+          });
+          if (clearExistingSeeking || (res?.clearedCount ?? 0) > 0) {
+            void this.collectionService.refreshAll();
+          }
+        },
+        error: () => {
+          this.isSavingPlatforms.set(false);
+        },
+      });
+  }
+
   public addRule(): void {
     const target = this.newRuleTarget.trim();
     if (!target) return;
+    const ruleType = this.newRuleType;
     this.collectionService
       .saveTrackingRule({
-        rule_type: this.newRuleType,
+        rule_type: ruleType,
         target_value: target,
         region_scope: this.newRuleRegionScope,
         is_ignored: this.newRuleIgnored,
@@ -1044,6 +1364,14 @@ export class ProfileModalComponent implements OnInit {
       })
       .subscribe({
         next: () => {
+          if (ruleType === 'platform') {
+            const updatedIds =
+              this.collectionService.ignoredPlatformIds?.() ?? [];
+            this.profile.update((p) =>
+              p ? { ...p, ignoredPlatformIds: updatedIds } : p,
+            );
+            this.pendingIgnoredPlatformIds.set(new Set(updatedIds));
+          }
           this.newRuleTarget = '';
           this.newRuleRegionScope = this.autoSeekRegionScope();
           this.newRuleIgnored = false;
@@ -1100,6 +1428,14 @@ export class ProfileModalComponent implements OnInit {
                 ),
             ),
           );
+          if (rule.rule_type === 'platform') {
+            const updatedIds =
+              this.collectionService.ignoredPlatformIds?.() ?? [];
+            this.profile.update((p) =>
+              p ? { ...p, ignoredPlatformIds: updatedIds } : p,
+            );
+            this.pendingIgnoredPlatformIds.set(new Set(updatedIds));
+          }
           if (clearExistingSeeking) {
             void this.collectionService.refreshAll();
           }

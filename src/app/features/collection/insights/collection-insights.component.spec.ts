@@ -40,6 +40,7 @@ describe('CollectionInsightsComponent', () => {
   const mockJournalEntriesMap = signal<Map<string, JournalEntry[]>>(new Map());
   const mockCanViewMarketPrices = signal<boolean>(false);
   const mockMarketPricingConfigured = signal<boolean | null>(true);
+  const mockIgnoredPlatformIdSet = signal<Set<number>>(new Set<number>());
   const nowMs = Date.UTC(2026, 10, 19, 12, 0, 0);
   const mockMarketPriceNowMs = signal<number>(nowMs);
   const mockMarketPricesMap = signal<Map<string, EphemeralMarketPrice>>(
@@ -64,6 +65,7 @@ describe('CollectionInsightsComponent', () => {
     marketPricingConfigured: mockMarketPricingConfigured.asReadonly(),
     marketPriceNowMs: mockMarketPriceNowMs.asReadonly(),
     marketPricesMap: mockMarketPricesMap.asReadonly(),
+    ignoredPlatformIdSet: mockIgnoredPlatformIdSet.asReadonly(),
     getTabRoute: (tab: string) =>
       mockIsPublicView() && mockPublicProfile()
         ? ['/u', mockPublicProfile()!.username, tab]
@@ -112,6 +114,7 @@ describe('CollectionInsightsComponent', () => {
     mockCanViewMarketPrices.set(false);
     mockMarketPricingConfigured.set(true);
     mockMarketPricesMap.set(new Map());
+    mockIgnoredPlatformIdSet.set(new Set<number>());
     queryParamSubject.next(convertToParamMap({}));
 
     await TestBed.configureTestingModule({
@@ -986,5 +989,76 @@ describe('CollectionInsightsComponent', () => {
     expect(renderedText).not.toContain('Secret eBay Seller');
     expect(renderedText).not.toContain('eBay');
     expect(renderedText).not.toContain('$');
+  });
+
+  it('hides unowned ignored platforms from platformStats while preserving ignored platforms that have owned games', () => {
+    mockPlatforms.set([
+      {
+        id: 26,
+        name: 'Nintendo Switch',
+        display_name: 'Switch',
+        brand: 'Nintendo',
+        launch_date: '2017-03-03',
+        image_url: '',
+      },
+      {
+        id: 35,
+        name: 'PlayStation 5',
+        display_name: 'PS5',
+        brand: 'Sony',
+        launch_date: '2020-11-12',
+        image_url: '',
+      },
+      {
+        id: 55,
+        name: 'Evercade',
+        display_name: 'Evercade',
+        brand: 'Other',
+        launch_date: '2020-05-22',
+        image_url: '',
+      },
+    ]);
+    mockGames.set([
+      {
+        stable_id: 1,
+        id: 'sw-1',
+        title: 'Switch Game',
+        series: '',
+        canonical_series: '',
+        platform: 'Nintendo Switch',
+        platform_id: 26,
+        ownership_status: 1,
+        play_status: 0,
+        has_media: false,
+      },
+      {
+        stable_id: 2,
+        id: 'ps5-1',
+        title: 'PS5 Owned Game',
+        series: '',
+        canonical_series: '',
+        platform: 'PlayStation 5',
+        platform_id: 35,
+        ownership_status: 1,
+        play_status: 0,
+        has_media: false,
+      },
+      {
+        stable_id: 3,
+        id: 'ever-1',
+        title: 'Evercade Unowned Game',
+        series: '',
+        canonical_series: '',
+        platform: 'Evercade',
+        platform_id: 55,
+        ownership_status: 0,
+        play_status: 0,
+        has_media: false,
+      },
+    ]);
+    mockIgnoredPlatformIdSet.set(new Set([35, 55]));
+    fixture.detectChanges();
+
+    expect(component.platformStats().map((p) => p.id)).toEqual([35, 26]);
   });
 });

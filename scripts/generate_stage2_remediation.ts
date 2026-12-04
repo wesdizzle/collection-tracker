@@ -1705,12 +1705,12 @@ function applyApprovedDeletionsAndOrphanCleanup(db: Database.Database): {
 function applySharedTrackingRulesAndDirtyFlags(db: Database.Database): number {
   const rules = db
     .prepare(
-      `SELECT r.user_id, r.rule_type, r.match_value, r.target_status, r.region_scope,
+      `SELECT r.user_id, r.rule_type, r.match_value, r.target_status, r.region_scope, r.is_ignored,
               COALESCE(u.home_region, 'USA') AS home_region,
               COALESCE(u.auto_seek_release_scope, 'one_per_game') AS auto_seek_release_scope
        FROM users u
        JOIN user_tracking_rules r ON r.user_id = u.id
-       WHERE u.id > 0 AND r.is_ignored = 0 AND r.rule_type IN ('series', 'platform')`,
+       WHERE u.id > 0 AND r.rule_type IN ('series', 'platform')`,
     )
     .all() as TrackingRuleDefinition[];
 

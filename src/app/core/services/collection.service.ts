@@ -146,6 +146,8 @@ export class CollectionService implements OnDestroy {
   public readonly trackIndividualMedia = this.authSession.trackIndividualMedia;
   public readonly canTrackIndividualMedia =
     this.authSession.canTrackIndividualMedia;
+  public readonly ignoredPlatformIds = this.authSession.ignoredPlatformIds;
+  public readonly ignoredPlatformIdSet = this.authSession.ignoredPlatformIdSet;
 
   public readonly journalRevealed = computed(() => this.canShowPersonalState());
 
@@ -558,9 +560,66 @@ export class CollectionService implements OnDestroy {
     if (blocked) return blocked;
     return this.http.put<UserProfile>('/api/user/profile', data).pipe(
       tap((profile) => {
-        this._currentUser.set(profile);
+        const prev = this._currentUser();
+        this._currentUser.set({
+          ...profile,
+          ignoredPlatformIds:
+            profile.ignoredPlatformIds ?? prev?.ignoredPlatformIds,
+        });
       }),
     );
+  }
+
+  private syncIgnoredPlatformIdsOnCurrentUser(
+    ignoredPlatformIds: number[],
+  ): void {
+    const normalized = Array.from(
+      new Set(
+        ignoredPlatformIds
+          .map((v) => Number(v))
+          .filter((v) => Number.isInteger(v) && v > 0),
+      ),
+    ).sort((a, b) => a - b);
+    this._currentUser.update((prev) =>
+      prev ? { ...prev, ignoredPlatformIds: normalized } : prev,
+    );
+  }
+
+  public saveIgnoredPlatforms(
+    ignoredPlatformIds: number[],
+    clearExistingSeeking = false,
+  ): Observable<{
+    success: boolean;
+    ignoredPlatformIds: number[];
+    clearedCount: number;
+  }> {
+    const blocked = this.checkDegradedReadOnly();
+    if (blocked) return blocked;
+    const normalizedIds = Array.from(
+      new Set(
+        ignoredPlatformIds
+          .map((v) => Number(v))
+          .filter((v) => Number.isInteger(v) && v > 0),
+      ),
+    ).sort((a, b) => a - b);
+    return this.http
+      .post<{
+        success: boolean;
+        ignoredPlatformIds: number[];
+        clearedCount: number;
+      }>('/api/user/tracking-rules', {
+        rule_type: 'platform',
+        ignored_platform_ids: normalizedIds,
+        clearExistingSeeking,
+        clear_existing_seeking: clearExistingSeeking,
+      })
+      .pipe(
+        tap((res) => {
+          this.syncIgnoredPlatformIdsOnCurrentUser(
+            res?.ignoredPlatformIds ?? normalizedIds,
+          );
+        }),
+      );
   }
 
   public getHomeRegions(): Observable<string[]> {
@@ -596,12 +655,30 @@ export class CollectionService implements OnDestroy {
     const blocked = this.checkDegradedReadOnly();
     if (blocked) return blocked;
     const val = payload.match_value || payload.target_value || '';
-    return this.http.post('/api/user/tracking-rules', {
-      ...payload,
-      match_value: val,
-      target_value: val,
-      clearExistingSeeking: payload.clear_existing_seeking,
-    });
+    return this.http
+      .post('/api/user/tracking-rules', {
+        ...payload,
+        match_value: val,
+        target_value: val,
+        clearExistingSeeking: payload.clear_existing_seeking,
+      })
+      .pipe(
+        tap(() => {
+          if (payload.rule_type === 'platform') {
+            const pid = Number(val);
+            if (Number.isInteger(pid) && pid > 0) {
+              const current = this.ignoredPlatformIds();
+              if (payload.is_ignored) {
+                this.syncIgnoredPlatformIdsOnCurrentUser([...current, pid]);
+              } else {
+                this.syncIgnoredPlatformIdsOnCurrentUser(
+                  current.filter((id) => id !== pid),
+                );
+              }
+            }
+          }
+        }),
+      );
   }
 
   public deleteTrackingRule(
@@ -612,9 +689,22 @@ export class CollectionService implements OnDestroy {
     const blocked = this.checkDegradedReadOnly();
     if (blocked) return blocked;
     const clearParam = clearExistingSeeking ? '&clear_existing_seeking=1' : '';
-    return this.http.delete(
-      `/api/user/tracking-rules?rule_type=${encodeURIComponent(ruleType)}&match_value=${encodeURIComponent(targetValue)}&target_value=${encodeURIComponent(targetValue)}${clearParam}`,
-    );
+    return this.http
+      .delete(
+        `/api/user/tracking-rules?rule_type=${encodeURIComponent(ruleType)}&match_value=${encodeURIComponent(targetValue)}&target_value=${encodeURIComponent(targetValue)}${clearParam}`,
+      )
+      .pipe(
+        tap(() => {
+          if (ruleType === 'platform') {
+            const pid = Number(targetValue);
+            if (Number.isInteger(pid) && pid > 0) {
+              this.syncIgnoredPlatformIdsOnCurrentUser(
+                this.ignoredPlatformIds().filter((id) => id !== pid),
+              );
+            }
+          }
+        }),
+      );
   }
 
   public getCatalogSeedStatus(): Observable<CatalogSeedStatus> {

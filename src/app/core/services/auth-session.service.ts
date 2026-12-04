@@ -98,6 +98,14 @@ export class AuthSessionService {
   public readonly canTrackIndividualMedia = computed(
     () => this.canShowPersonalState() && this.trackIndividualMedia(),
   );
+  public readonly ignoredPlatformIds = computed<number[]>(
+    () => this._currentUser()?.ignoredPlatformIds ?? [],
+  );
+  public readonly ignoredPlatformIdSet = computed<Set<number>>(() =>
+    this.canShowPersonalState()
+      ? new Set(this.ignoredPlatformIds())
+      : new Set<number>(),
+  );
 
   private _authPromise: Promise<UserProfile | null> | null = null;
   private _lastAuthCheckMs = 0;

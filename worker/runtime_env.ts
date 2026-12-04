@@ -679,6 +679,7 @@ export function normalizeAutoSeekRegionScope(value: unknown): 'home' | 'any' {
 export function toUserProfileResponsePayload(
   profile: DbUserRow,
   role: SessionUser['role'],
+  ignoredPlatformIds: number[] = [],
 ) {
   return {
     id: profile.id,
@@ -700,6 +701,7 @@ export function toUserProfileResponsePayload(
       profile.auto_seek_region_scope,
     ),
     trackIndividualMedia: Boolean(profile.track_individual_media),
+    ignoredPlatformIds,
   };
 }
 

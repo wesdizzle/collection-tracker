@@ -580,9 +580,32 @@ export class CollectionListComponent
    */
   public platformGroups = computed<PlatformGroup[]>(() => {
     const data = this.collectionService.platforms();
+    const ignoredPlatIds = this.collectionService.ignoredPlatformIdSet?.();
+    const activeFilterPlatId = this.filters().platform_id;
+    const keepPlatformIds = new Set<number>();
+    if (ignoredPlatIds && ignoredPlatIds.size > 0) {
+      if (activeFilterPlatId) {
+        keepPlatformIds.add(activeFilterPlatId);
+      }
+      for (const g of this.collectionService.games()) {
+        if (
+          g.ownership_status === OwnershipStatus.Owned ||
+          g.ownership_status === OwnershipStatus.Ordered ||
+          g.ownership_status === OwnershipStatus.PrioritySeeking
+        ) {
+          keepPlatformIds.add(g.platform_id);
+          if (g.parent_platform_id != null) {
+            keepPlatformIds.add(g.parent_platform_id);
+          }
+        }
+      }
+    }
     const grouped = new Map<string, Platform[]>();
 
     [...data].forEach((p) => {
+      if (ignoredPlatIds?.has(p.id) && !keepPlatformIds.has(p.id)) {
+        return;
+      }
       const b = p.brand || 'Other';
       if (!grouped.has(b)) grouped.set(b, []);
       grouped.get(b)!.push(p);
@@ -750,6 +773,7 @@ export class CollectionListComponent
     );
     const activeSortBy = this.effectiveSortBy();
     const idsSet = f.ids && f.ids.length > 0 ? new Set(f.ids) : null;
+    const ignoredPlatIds = this.collectionService.ignoredPlatformIdSet?.();
 
     // Hoist filter string normalizations outside the iteration loop for optimal O(N) performance
     const activeNameFilter = f.name || f.seriesOrName;
@@ -779,6 +803,18 @@ export class CollectionListComponent
 
       // Basic Ownership Filter
       const status = g.ownership_status ?? 0;
+      if (
+        ignoredPlatIds &&
+        ignoredPlatIds.size > 0 &&
+        !idsSet &&
+        !f.platform_id &&
+        status !== OwnershipStatus.Owned &&
+        status !== OwnershipStatus.Ordered &&
+        status !== OwnershipStatus.PrioritySeeking &&
+        ignoredPlatIds.has(g.platform_id)
+      ) {
+        return false;
+      }
       if (f.ownership === 'seeking_or_unowned') {
         const isSeekingOrUnowned =
           status === OwnershipStatus.PrioritySeeking ||

@@ -661,4 +661,109 @@ describe('ProfileModalComponent', () => {
     expect(updateSpy).toHaveBeenCalledWith({ isPublic: false });
     expect(component.isPublic).toBe(false);
   });
+
+  it('renders Collected Platforms checklist with Select All/None and prompts to clear Seeking items on newly unchecked platforms', () => {
+    vi.spyOn(collectionService, 'platforms').mockReturnValue([
+      {
+        id: 26,
+        name: 'Nintendo Switch',
+        display_name: 'Switch',
+        brand: 'Nintendo',
+        launch_date: '2017-03-03',
+        image_url: '',
+      },
+      {
+        id: 35,
+        name: 'PlayStation 5',
+        display_name: 'PS5',
+        brand: 'Sony',
+        launch_date: '2020-11-12',
+        image_url: '',
+      },
+      {
+        id: 55,
+        name: 'Evercade',
+        display_name: 'Evercade',
+        brand: 'Other',
+        launch_date: '2020-05-22',
+        image_url: '',
+      },
+    ]);
+    vi.spyOn(collectionService, 'games').mockReturnValue([
+      {
+        stable_id: 10,
+        id: 'ps5-seek',
+        title: 'PS5 Seeking Game',
+        series: '',
+        canonical_series: '',
+        platform: 'PlayStation 5',
+        platform_id: 35,
+        ownership_status: OwnershipStatus.Seeking,
+        play_status: 0,
+        has_media: false,
+      },
+    ]);
+    vi.spyOn(collectionService, 'getProfile').mockReturnValue(
+      of({ ...mockUser, ignoredPlatformIds: [55] }),
+    );
+    vi.spyOn(collectionService, 'getTrackingRules').mockReturnValue(of([]));
+    const saveIgnoredSpy = vi
+      .spyOn(collectionService, 'saveIgnoredPlatforms')
+      .mockReturnValue(
+        of({
+          success: true,
+          ignoredPlatformIds: [35, 55],
+          clearedCount: 1,
+        }),
+      );
+    const refreshSpy = vi
+      .spyOn(collectionService, 'refreshAll')
+      .mockResolvedValue();
+    const showOptionsSpy = vi
+      .spyOn(collectionService, 'showOptions')
+      .mockImplementation((_t, _m, _opts, onConfirm) => onConfirm('clear'));
+
+    modalService.open();
+    modalService.setView('tracking');
+    fixture.detectChanges();
+
+    const card = fixture.nativeElement.querySelector(
+      '[data-testid="collected-platforms-card"]',
+    ) as HTMLElement;
+    expect(card).toBeTruthy();
+    expect(component.collectedPlatformsCount()).toBe(2);
+    expect(component.hasPendingPlatformChanges()).toBe(false);
+
+    // Select None & Select All work cleanly
+    const selectNoneBtn = fixture.nativeElement.querySelector(
+      '[data-testid="collected-platforms-select-none"]',
+    ) as HTMLButtonElement;
+    selectNoneBtn.click();
+    fixture.detectChanges();
+    expect(component.collectedPlatformsCount()).toBe(0);
+
+    const selectAllBtn = fixture.nativeElement.querySelector(
+      '[data-testid="collected-platforms-select-all"]',
+    ) as HTMLButtonElement;
+    selectAllBtn.click();
+    fixture.detectChanges();
+    expect(component.collectedPlatformsCount()).toBe(3);
+
+    // Unchecking PS5 (has Seeking item) + keeping Evercade unchecked triggers options modal
+    component.togglePlatformCollected(55, false);
+    component.togglePlatformCollected(35, false);
+    fixture.detectChanges();
+    expect(component.hasPendingPlatformChanges()).toBe(true);
+
+    const saveBtn = fixture.nativeElement.querySelector(
+      '[data-testid="save-collected-platforms-btn"]',
+    ) as HTMLButtonElement;
+    saveBtn.click();
+    fixture.detectChanges();
+
+    expect(showOptionsSpy).toHaveBeenCalledTimes(1);
+    expect(saveIgnoredSpy).toHaveBeenCalledWith([35, 55], true);
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+    expect(component.hasPendingPlatformChanges()).toBe(false);
+  });
 });

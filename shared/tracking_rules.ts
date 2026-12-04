@@ -27,6 +27,7 @@ export interface TrackingRuleDefinition {
   region_scope: string;
   home_region: string;
   auto_seek_release_scope?: string | null;
+  is_ignored?: number | boolean;
 }
 
 export interface TrackingRuleCandidateRelease {
@@ -111,6 +112,29 @@ export function selectTrackingRuleTargetsForGame(
       : (game.canonicalSeries || '').trim().toLowerCase();
   const platStr = String(game.platformId);
 
+  const ignoredPlatformsByUser = new Map<number, Set<string>>();
+  const ignoredSeriesByUser = new Map<number, Set<string>>();
+  for (const rule of rules) {
+    if (Number(rule.is_ignored) !== 1) continue;
+    const valLower = rule.match_value.trim().toLowerCase();
+    if (!valLower) continue;
+    if (rule.rule_type === 'platform') {
+      let set = ignoredPlatformsByUser.get(rule.user_id);
+      if (!set) {
+        set = new Set<string>();
+        ignoredPlatformsByUser.set(rule.user_id, set);
+      }
+      set.add(valLower);
+    } else if (rule.rule_type === 'series') {
+      let set = ignoredSeriesByUser.get(rule.user_id);
+      if (!set) {
+        set = new Set<string>();
+        ignoredSeriesByUser.set(rule.user_id, set);
+      }
+      set.add(valLower);
+    }
+  }
+
   const matchedByUser = new Map<
     number,
     {
@@ -123,6 +147,7 @@ export function selectTrackingRuleTargetsForGame(
   >();
 
   for (const rule of rules) {
+    if (Number(rule.is_ignored) === 1) continue;
     const valLower = rule.match_value.trim().toLowerCase();
     const matchedSeries =
       rule.rule_type === 'series' &&
@@ -166,6 +191,10 @@ export function selectTrackingRuleTargetsForGame(
   const pending: PendingTrackingRuleTarget[] = [];
 
   for (const [userId, match] of matchedByUser.entries()) {
+    if (ignoredPlatformsByUser.get(userId)?.has(platStr)) continue;
+    if (seriesLower && ignoredSeriesByUser.get(userId)?.has(seriesLower)) {
+      continue;
+    }
     const candidateRels = verifiedReleases.filter(
       (r) =>
         !isPackInCompanionDemoRom(game.platformId, r.romName) &&

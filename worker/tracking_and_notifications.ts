@@ -392,6 +392,10 @@ export async function applyReactiveSeriesAutoTracking(
       list.push(row);
     }
 
+    const ignoredPlatforms =
+      (await loadIgnoredPlatformsByUser(env, [userId])).get(userId) ??
+      new Set<number>();
+
     const statements: D1PreparedStatement[] = [];
     const addedItems: Array<{ stableId: number; releaseId: string }> = [];
     for (const [stableId, rels] of byGame.entries()) {
@@ -400,6 +404,9 @@ export async function applyReactiveSeriesAutoTracking(
       if (untrackableGames.has(stableId)) continue;
 
       const meta = gameMetaById.get(stableId);
+      if (meta?.platformId != null && ignoredPlatforms.has(meta.platformId)) {
+        continue;
+      }
       const siblingPid =
         meta?.platformId != null
           ? getHardwareRevisionSiblingPlatformId(meta.platformId)
@@ -491,6 +498,7 @@ export async function applyReactiveSeriesAutoTracking(
             itemId: String(added.stableId),
             title: meta?.title || canonicalSeries,
             series: canonicalSeries,
+            platformId: meta?.platformId ?? null,
             platformName,
           });
         }
@@ -574,6 +582,47 @@ export async function promoteNewlyTrackableOwnedGames(
 }
 
 /**
+ * Loads per-user sets of explicitly ignored platform IDs (`rule_type = 'platform' AND is_ignored = 1`).
+ */
+export async function loadIgnoredPlatformsByUser(
+  env: Env,
+  userIds: number[],
+): Promise<Map<number, Set<number>>> {
+  const result = new Map<number, Set<number>>();
+  const uniqueUserIds = Array.from(
+    new Set(userIds.filter((id) => Number.isInteger(id) && id > 0)),
+  );
+  if (uniqueUserIds.length === 0) return result;
+
+  try {
+    for (let i = 0; i < uniqueUserIds.length; i += 50) {
+      const chunk = uniqueUserIds.slice(i, i + 50);
+      const ph = chunk.map(() => '?').join(',');
+      const rows = await env.DB.prepare(
+        `SELECT user_id, match_value
+         FROM user_tracking_rules
+         WHERE user_id IN (${ph}) AND rule_type = 'platform' AND is_ignored = 1`,
+      )
+        .bind(...chunk)
+        .all<{ user_id: number; match_value: string }>();
+      for (const row of rows.results || []) {
+        const pid = Number(row.match_value);
+        if (!Number.isInteger(pid) || pid <= 0) continue;
+        let set = result.get(row.user_id);
+        if (!set) {
+          set = new Set<number>();
+          result.set(row.user_id, set);
+        }
+        set.add(pid);
+      }
+    }
+  } catch {
+    // Minimal test schemas may omit user_tracking_rules
+  }
+  return result;
+}
+
+/**
  * Resets Seeking (2) user_game_releases back to None (0) for every game
  * assigned to a given canonical series when ignoring or removing a series rule.
  */
@@ -594,6 +643,32 @@ export async function clearSeekingReleasesForSeries(
        )`,
   )
     .bind(userId, canonicalSeries)
+    .run();
+  return Number(clearRes.meta?.changes || 0);
+}
+
+/**
+ * Resets Seeking (2) user_game_releases back to None (0) for every game
+ * belonging to an ignored/uncollected platform (`PrioritySeeking` 4, `Ordered` 3,
+ * and `Owned` 1 are preserved).
+ */
+export async function clearSeekingReleasesForPlatform(
+  env: Env,
+  userId: number,
+  platformId: number,
+): Promise<number> {
+  const clearRes = await env.DB.prepare(
+    `UPDATE user_game_releases
+     SET ownership_status = 0
+     WHERE user_id = ?
+       AND ownership_status = 2
+       AND release_id IN (
+         SELECT r.id FROM game_releases r
+         JOIN games g ON g.stable_id = r.game_id
+         WHERE g.platform_id = ?
+       )`,
+  )
+    .bind(userId, platformId)
     .run();
   return Number(clearRes.meta?.changes || 0);
 }
@@ -691,6 +766,7 @@ export interface WatchedSeriesAlertItem {
   itemId: string;
   title: string;
   series: string;
+  platformId?: number | null;
   platformName?: string | null;
 }
 
@@ -735,10 +811,26 @@ export async function dispatchWatchedSeriesNotifications(
       return { dispatchedCount: 0, purgedCount: 0 };
     }
 
+    const ignoredPlatformsByUser = await loadIgnoredPlatformsByUser(
+      env,
+      subscriptions.map((s) => s.user_id || 1),
+    );
+
     for (const sub of subscriptions) {
       const subUserId = sub.user_id || 1;
       const userItems = byUser.get(subUserId);
       if (!userItems || userItems.length === 0) continue;
+
+      const userIgnoredPlatforms = ignoredPlatformsByUser.get(subUserId);
+      const visibleUserItems =
+        userIgnoredPlatforms && userIgnoredPlatforms.size > 0
+          ? userItems.filter(
+              (item) =>
+                item.platformId == null ||
+                !userIgnoredPlatforms.has(Number(item.platformId)),
+            )
+          : userItems;
+      if (visibleUserItems.length === 0) continue;
 
       let prefs: Partial<DealNotificationPreferences> = {};
       try {
@@ -753,8 +845,12 @@ export async function dispatchWatchedSeriesNotifications(
       }
 
       const payloadsToSend: WebPushNotificationPayload[] = [];
-      const gameItems = userItems.filter((item) => item.itemType === 'game');
-      const toyItems = userItems.filter((item) => item.itemType === 'toy');
+      const gameItems = visibleUserItems.filter(
+        (item) => item.itemType === 'game',
+      );
+      const toyItems = visibleUserItems.filter(
+        (item) => item.itemType === 'toy',
+      );
       const itemGroups: Array<{
         kind: 'game' | 'toy';
         subset: WatchedSeriesAlertItem[];
@@ -847,38 +943,41 @@ export async function evaluateTrackingRulesForNewGames(
       region_scope: string;
       home_region: string;
       auto_seek_release_scope?: string | null;
+      is_ignored?: number | boolean;
     }> = [];
     try {
       const { results: ruleRows } = await env.DB.prepare(
-        `SELECT r.user_id, r.rule_type, r.match_value, r.target_status, r.region_scope,
+        `SELECT r.user_id, r.rule_type, r.match_value, r.target_status, r.region_scope, r.is_ignored,
                 COALESCE(u.home_region, 'USA') as home_region,
                 COALESCE(u.auto_seek_release_scope, 'one_per_game') as auto_seek_release_scope
          FROM users u
          CROSS JOIN user_tracking_rules r
-         WHERE u.id > 0 AND r.user_id = u.id AND r.is_ignored = 0 AND r.rule_type IN ('series', 'platform')`,
+         WHERE u.id > 0 AND r.user_id = u.id AND r.rule_type IN ('series', 'platform')`,
       ).all<{
         user_id: number;
         rule_type: 'series' | 'platform';
         match_value: string;
         target_status: number;
         region_scope: string;
+        is_ignored: number;
         home_region: string;
         auto_seek_release_scope: string;
       }>();
       rules = ruleRows || [];
     } catch {
       const { results: ruleRows } = await env.DB.prepare(
-        `SELECT r.user_id, r.rule_type, r.match_value, r.target_status, r.region_scope,
+        `SELECT r.user_id, r.rule_type, r.match_value, r.target_status, r.region_scope, r.is_ignored,
                 COALESCE(u.home_region, 'USA') as home_region
          FROM users u
          CROSS JOIN user_tracking_rules r
-         WHERE u.id > 0 AND r.user_id = u.id AND r.is_ignored = 0 AND r.rule_type IN ('series', 'platform')`,
+         WHERE u.id > 0 AND r.user_id = u.id AND r.rule_type IN ('series', 'platform')`,
       ).all<{
         user_id: number;
         rule_type: 'series' | 'platform';
         match_value: string;
         target_status: number;
         region_scope: string;
+        is_ignored: number;
         home_region: string;
       }>();
       rules = ruleRows || [];
@@ -1020,6 +1119,7 @@ export async function evaluateTrackingRulesForNewGames(
               itemId: p.itemSlug,
               title: p.alertTitle,
               series: p.matchedSeriesName,
+              platformId: p.platformId,
               platformName: p.platformName,
             });
           }
@@ -1250,6 +1350,10 @@ export async function dispatchDealPushNotifications(
     const subscribedUserIds = Array.from(
       new Set(subscriptions.map((s) => s.user_id || 1)),
     );
+    const ignoredPlatformsByUser = await loadIgnoredPlatformsByUser(
+      env,
+      subscribedUserIds,
+    );
     const userOwnershipMap = new Map<string, number>();
     if (subscribedUserIds.length > 0) {
       try {
@@ -1293,6 +1397,7 @@ export async function dispatchDealPushNotifications(
 
     for (const sub of subscriptions) {
       const subUserId = sub.user_id || 1;
+      const userIgnoredPlatforms = ignoredPlatformsByUser.get(subUserId);
       let prefs: {
         enabled?: boolean;
         scope?:
@@ -1342,6 +1447,14 @@ export async function dispatchDealPushNotifications(
 
         const userKey = `${subUserId}:${stableId}`;
         const effectiveOwnership = userOwnershipMap.get(userKey) ?? 0;
+
+        if (
+          effectiveOwnership !== 3 &&
+          effectiveOwnership !== 4 &&
+          userIgnoredPlatforms?.has(game.platform_id)
+        ) {
+          continue;
+        }
 
         if (scope === 'priority_seeking_only' && effectiveOwnership !== 4) {
           continue;
@@ -1486,6 +1599,10 @@ export async function dispatchPhysicalAnnouncementNotifications(
     const subscribedUserIds = Array.from(
       new Set(subscriptions.map((s) => s.user_id || 1)),
     );
+    const ignoredPlatformsByUser = await loadIgnoredPlatformsByUser(
+      env,
+      subscribedUserIds,
+    );
     const userOwnershipByGame = new Map<
       string,
       {
@@ -1536,6 +1653,7 @@ export async function dispatchPhysicalAnnouncementNotifications(
 
     for (const sub of subscriptions) {
       const subUserId = sub.user_id || 1;
+      const userIgnoredPlatforms = ignoredPlatformsByUser.get(subUserId);
       let prefs: Partial<DealNotificationPreferences> = {};
       try {
         if (sub.preferences_json) {
@@ -1576,6 +1694,12 @@ export async function dispatchPhysicalAnnouncementNotifications(
           }
 
           if (isUncataloged) {
+            if (
+              game.platform_id &&
+              userIgnoredPlatforms?.has(game.platform_id)
+            ) {
+              return false;
+            }
             return scopeUncataloged;
           }
 
@@ -1584,6 +1708,14 @@ export async function dispatchPhysicalAnnouncementNotifications(
               ? userOwnershipByGame.get(`${subUserId}:${game.stable_id}`)
               : undefined;
           const subOwnershipStatus = userState?.ownership_status ?? 0;
+          if (
+            subOwnershipStatus !== 3 &&
+            subOwnershipStatus !== 4 &&
+            game.platform_id &&
+            userIgnoredPlatforms?.has(game.platform_id)
+          ) {
+            return false;
+          }
           const subHasOwnedPhysical = userState?.has_owned_physical ?? 0;
           const subOwnedVariants = userState?.owned_variants ?? null;
 
@@ -1779,6 +1911,10 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
     const subscribedUserIds = Array.from(
       new Set(subscriptions.map((s) => Number(s.user_id || 1))),
     );
+    const ignoredPlatformsByUser = await loadIgnoredPlatformsByUser(
+      env,
+      subscribedUserIds,
+    );
     const launchingGameIds = Array.from(
       new Set(allLaunchingToday.map((g) => Number(g.stable_id))),
     );
@@ -1924,6 +2060,7 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
       const launchScope = normalizeLaunchScope(prefs.launch_day_scope);
       const userSeriesRules = seriesRulesByUser.get(subUserId);
       const userOwnedGames = ownedGamesByUser.get(subUserId);
+      const userIgnoredPlatforms = ignoredPlatformsByUser.get(subUserId);
 
       // Deduplicate per (user, game stable_id) so multi-disc / multi-variant launches never spam duplicate banners
       interface LaunchCandidate {
@@ -1967,6 +2104,9 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
 
         const relStatus =
           statusByUserRelease.get(`${subUserId}:${rel.release_id}`) ?? 0;
+        const isPlatformIgnored = Boolean(
+          userIgnoredPlatforms?.has(Number(rel.platform_id)),
+        );
         let reason: string | null = null;
         let priorityRank = 0;
 
@@ -1977,6 +2117,7 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
           reason = 'Priority Seeking';
           priorityRank = 3;
         } else if (
+          !isPlatformIgnored &&
           relStatus === 2 &&
           launchScope !== 'priority_and_ordered' &&
           !userOwnedGames?.has(rel.stable_id)
@@ -1984,6 +2125,7 @@ export async function syncWorkerLaunchDayNotifications(env: Env): Promise<{
           reason = 'Seeking';
           priorityRank = 2;
         } else if (
+          !isPlatformIgnored &&
           launchScope === 'tracked_and_series' &&
           rel.canonical_series &&
           !userOwnedGames?.has(rel.stable_id)

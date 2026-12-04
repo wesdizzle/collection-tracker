@@ -897,6 +897,7 @@ export interface UserProfile {
   autoSeekReleaseScope?: AutoSeekReleaseScope;
   autoSeekRegionScope?: AutoSeekRegionScope;
   trackIndividualMedia?: boolean;
+  ignoredPlatformIds?: number[];
 }
 
 export interface UserTrackingRule {

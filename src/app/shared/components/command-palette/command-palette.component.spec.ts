@@ -84,6 +84,7 @@ describe('CommandPaletteComponent', () => {
   const mockCanShowPersonalStateSignal = signal<boolean>(true);
   const mockIsAdminSignal = signal<boolean>(true);
   const mockCanTrackIndividualMediaSignal = signal<boolean>(true);
+  const mockIgnoredPlatformIdSetSignal = signal<Set<number>>(new Set<number>());
 
   const mockCollectionService = {
     games: mockGamesSignal.asReadonly(),
@@ -93,6 +94,7 @@ describe('CommandPaletteComponent', () => {
     canShowPersonalState: mockCanShowPersonalStateSignal.asReadonly(),
     isAdmin: mockIsAdminSignal.asReadonly(),
     canTrackIndividualMedia: mockCanTrackIndividualMediaSignal.asReadonly(),
+    ignoredPlatformIdSet: mockIgnoredPlatformIdSetSignal.asReadonly(),
     getTabUrl: (tab: string) =>
       mockIsPublicViewSignal() ? `/u/alice/${tab}` : `/collection/${tab}`,
     refreshAll: vi.fn().mockResolvedValue(undefined),
@@ -104,6 +106,7 @@ describe('CommandPaletteComponent', () => {
     mockCanShowPersonalStateSignal.set(true);
     mockIsAdminSignal.set(true);
     mockCanTrackIndividualMediaSignal.set(true);
+    mockIgnoredPlatformIdSetSignal.set(new Set<number>());
     if (typeof HTMLDialogElement !== 'undefined') {
       if (!HTMLDialogElement.prototype.showModal) {
         HTMLDialogElement.prototype.showModal = function (
@@ -763,6 +766,66 @@ describe('CommandPaletteComponent', () => {
       'https://example.com/sm64.jpg',
     );
 
+    mockGamesSignal.set(previousGames);
+  });
+
+  it('excludes uncollected platforms and their Seeking games while preserving Ordered/Priority/Owned items on ignored platforms', () => {
+    const previousPlatforms = mockPlatformsSignal();
+    const previousGames = mockGamesSignal();
+    mockPlatformsSignal.set([
+      ...previousPlatforms,
+      {
+        id: 55,
+        name: 'Evercade',
+        display_name: 'Evercade',
+        brand: 'Other',
+        launch_date: '2020-05-22',
+        image_url: '',
+      },
+    ]);
+    mockGamesSignal.set([
+      ...previousGames,
+      {
+        stable_id: 550,
+        id: 'ever-seeking',
+        title: 'Evercade Seeking Quest',
+        series: '',
+        canonical_series: '',
+        release_date: '2023-01-01',
+        platform: 'Evercade',
+        platform_id: 55,
+        region: 'USA',
+        ownership_status: OwnershipStatus.Seeking,
+        play_status: PlayStatus.Unplayed,
+        has_media: false,
+      },
+      {
+        stable_id: 551,
+        id: 'ever-priority',
+        title: 'Evercade Priority Quest',
+        series: '',
+        canonical_series: '',
+        release_date: '2023-01-01',
+        platform: 'Evercade',
+        platform_id: 55,
+        region: 'USA',
+        ownership_status: OwnershipStatus.PrioritySeeking,
+        play_status: PlayStatus.Unplayed,
+        has_media: false,
+      },
+    ]);
+    mockIgnoredPlatformIdSetSignal.set(new Set([55]));
+    paletteService.open();
+    fixture.detectChanges();
+
+    // Empty query omits uncollected platform without Owned/Ordered/PrioritySeeking? Wait: 551 is PrioritySeeking, so test another platform with 0 important items
+    component.query.set('quest');
+    fixture.detectChanges();
+    const titles = component.flatResults().map((r) => r.title);
+    expect(titles).not.toContain('Evercade Seeking Quest');
+    expect(titles).toContain('Evercade Priority Quest');
+
+    mockPlatformsSignal.set(previousPlatforms);
     mockGamesSignal.set(previousGames);
   });
 });

@@ -81,9 +81,11 @@ import worker, {
   applyReactiveSeriesAutoTracking,
   buildMultiLineNotificationBodies,
   dispatchDealPushNotifications,
+  dispatchWatchedSeriesNotifications,
   evaluateTrackingRulesForNewGames,
   evaluateTrackingRulesForNewToys,
 } from './worker';
+import { dispatchPhysicalAnnouncementNotifications } from './tracking_and_notifications';
 import { normalizeTitleForMatching } from '../shared/title_matching';
 import {
   getPriceShardR2Key,
@@ -5336,6 +5338,385 @@ describe('Worker API Logic', () => {
               .get() as { ownership_status: number }
           ).ownership_status,
         ).toBe(1);
+      });
+
+      it('supports /api/user/tracking-rules platform ignore bulk sync, exposes ignoredPlatformIds on /api/auth/me & /api/user/profile, and clears Seeking while keeping Owned/Ordered/PrioritySeeking', async () => {
+        db.exec(`
+          INSERT OR IGNORE INTO platforms (id, name, display_name)
+          VALUES
+            (26, 'Nintendo Switch', 'Switch'),
+            (35, 'PlayStation 5', 'PS5');
+          INSERT INTO games (stable_id, id, title, platform_id, region)
+          VALUES
+            (721, 'ps5-seeking', 'PS5 Seeking Game', 35, 'USA'),
+            (722, 'ps5-ordered', 'PS5 Ordered Game', 35, 'USA'),
+            (723, 'ps5-priority', 'PS5 Priority Game', 35, 'USA'),
+            (724, 'ps5-owned', 'PS5 Owned Game', 35, 'USA'),
+            (725, 'switch-seeking', 'Switch Seeking Game', 26, 'USA');
+          INSERT INTO game_releases (id, game_id, region)
+          VALUES
+            ('ps5-seeking-usa', 721, 'USA'),
+            ('ps5-ordered-usa', 722, 'USA'),
+            ('ps5-priority-usa', 723, 'USA'),
+            ('ps5-owned-usa', 724, 'USA'),
+            ('switch-seeking-usa', 725, 'USA');
+          INSERT INTO user_game_releases (user_id, release_id, ownership_status)
+          VALUES
+            (1, 'ps5-seeking-usa', 2),
+            (1, 'ps5-ordered-usa', 3),
+            (1, 'ps5-priority-usa', 4),
+            (1, 'ps5-owned-usa', 1),
+            (1, 'switch-seeking-usa', 2);
+        `);
+
+        const token = await signSession(
+          {
+            id: 1,
+            username: 'alice',
+            role: 'admin',
+            homeRegion: 'USA',
+          },
+          mockEnv.SESSION_SECRET!,
+        );
+
+        // Warm auth-me cache before bulk update
+        const warmRes = await worker.fetch(
+          new Request('http://localhost/api/auth/me', {
+            headers: { Cookie: `${SESSION_COOKIE}=${token}` },
+          }),
+          mockEnv,
+        );
+        expect(warmRes.status).toBe(200);
+        const warmJson = (await warmRes.json()) as {
+          user: { ignoredPlatformIds: number[] };
+        };
+        expect(warmJson.user.ignoredPlatformIds).toEqual([]);
+
+        const bulkRes = await worker.fetch(
+          new Request('http://localhost/api/user/tracking-rules', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Cookie: `${SESSION_COOKIE}=${token}`,
+            },
+            body: JSON.stringify({
+              rule_type: 'platform',
+              ignored_platform_ids: [35],
+              clear_existing_seeking: true,
+            }),
+          }),
+          mockEnv,
+        );
+        expect(bulkRes.status).toBe(200);
+        const bulkJson = (await bulkRes.json()) as {
+          success: boolean;
+          ignoredPlatformIds: number[];
+          clearedCount: number;
+        };
+        expect(bulkJson.success).toBe(true);
+        expect(bulkJson.ignoredPlatformIds).toEqual([35]);
+        expect(bulkJson.clearedCount).toBe(1);
+
+        // Verify /api/auth/me & /api/user/profile reflect [35] after Edge Cache eviction
+        const meAfter = (await (
+          await worker.fetch(
+            new Request('http://localhost/api/auth/me', {
+              headers: { Cookie: `${SESSION_COOKIE}=${token}` },
+            }),
+            mockEnv,
+          )
+        ).json()) as { user: { ignoredPlatformIds: number[] } };
+        expect(meAfter.user.ignoredPlatformIds).toEqual([35]);
+
+        const profAfter = (await (
+          await worker.fetch(
+            new Request('http://localhost/api/user/profile', {
+              headers: { Cookie: `${SESSION_COOKIE}=${token}` },
+            }),
+            mockEnv,
+          )
+        ).json()) as { ignoredPlatformIds: number[] };
+        expect(profAfter.ignoredPlatformIds).toEqual([35]);
+
+        // PS5 Seeking -> 0; PS5 Ordered (3) / Priority (4) / Owned (1) & Switch Seeking (2) preserved
+        const statusOf = (relId: string) =>
+          (
+            db
+              .prepare(
+                'SELECT ownership_status FROM user_game_releases WHERE user_id = 1 AND release_id = ?',
+              )
+              .get(relId) as { ownership_status: number }
+          ).ownership_status;
+        expect(statusOf('ps5-seeking-usa')).toBe(0);
+        expect(statusOf('ps5-ordered-usa')).toBe(3);
+        expect(statusOf('ps5-priority-usa')).toBe(4);
+        expect(statusOf('ps5-owned-usa')).toBe(1);
+        expect(statusOf('switch-seeking-usa')).toBe(2);
+
+        // Re-enabling platform 35 deletes the ignored rule cleanly
+        const unignoreRes = await worker.fetch(
+          new Request('http://localhost/api/user/tracking-rules', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Cookie: `${SESSION_COOKIE}=${token}`,
+            },
+            body: JSON.stringify({
+              rule_type: 'platform',
+              ignored_platform_ids: [],
+            }),
+          }),
+          mockEnv,
+        );
+        expect(unignoreRes.status).toBe(200);
+        const meRestored = (await (
+          await worker.fetch(
+            new Request('http://localhost/api/auth/me', {
+              headers: { Cookie: `${SESSION_COOKIE}=${token}` },
+            }),
+            mockEnv,
+          )
+        ).json()) as { user: { ignoredPlatformIds: number[] } };
+        expect(meRestored.user.ignoredPlatformIds).toEqual([]);
+      });
+
+      it('suppresses reactive auto-tracking and alerts on ignored platforms while preserving Ordered (3) and PrioritySeeking (4) notifications', async () => {
+        db.exec(`
+          INSERT OR IGNORE INTO platforms (id, name, display_name)
+          VALUES
+            (26, 'Nintendo Switch', 'Switch'),
+            (35, 'PlayStation 5', 'PS5');
+          INSERT INTO games (stable_id, id, title, platform_id, canonical_series, collections, region)
+          VALUES
+            (731, 'zelda-switch', 'Zelda Switch', 26, 'The Legend of Zelda', 'The Legend of Zelda', 'USA'),
+            (732, 'zelda-ps5-ignored', 'Zelda PS5 Seeking', 35, 'The Legend of Zelda', 'The Legend of Zelda', 'USA'),
+            (733, 'zelda-ps5-ordered', 'Zelda PS5 Ordered', 35, 'The Legend of Zelda', 'The Legend of Zelda', 'USA'),
+            (734, 'zelda-ps5-priority', 'Zelda PS5 Priority', 35, 'The Legend of Zelda', 'The Legend of Zelda', 'USA'),
+            (735, 'zelda-switch-2', 'Zelda Switch 2', 26, 'The Legend of Zelda', 'The Legend of Zelda', 'USA');
+          INSERT INTO game_releases (id, game_id, region, rom_name, release_date)
+          VALUES
+            ('zelda-switch-rel', 731, 'USA', 'Zelda Switch (USA).nsp', DATE('now')),
+            ('zelda-ps5-seek-rel', 732, 'USA', 'Zelda PS5 Seeking (USA).iso', DATE('now')),
+            ('zelda-ps5-ord-rel', 733, 'USA', 'Zelda PS5 Ordered (USA).iso', DATE('now')),
+            ('zelda-ps5-pri-rel', 734, 'USA', 'Zelda PS5 Priority (USA).iso', DATE('now')),
+            ('zelda-sw2-rel', 735, 'USA', 'Zelda Switch 2 (USA).nsp', DATE('now'));
+          INSERT INTO user_game_releases (user_id, release_id, ownership_status)
+          VALUES
+            (1, 'zelda-switch-rel', 1),
+            (1, 'zelda-ps5-seek-rel', 2),
+            (1, 'zelda-ps5-ord-rel', 3),
+            (1, 'zelda-ps5-pri-rel', 4);
+          INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored)
+          VALUES
+            (1, 'platform', '35', 2, 'home', 1);
+          INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, preferences_json, user_agent, created_at, updated_at)
+          VALUES (
+            'sub-ignore-plat',
+            1,
+            'https://push.example.com/ignore-plat',
+            'p256',
+            'auth',
+            '{"enabled": true, "notify_game_releases": true, "notify_watched_series": true, "notify_physical_announcements": true, "scope": "seeking_and_unowned", "minDiscountPct": 10}',
+            'agent',
+            datetime('now'),
+            datetime('now')
+          );
+        `);
+
+        // 1. Reactive auto-tracking must add collected Switch sibling (735) and skip ignored PS5
+        const reactive = await applyReactiveSeriesAutoTracking(
+          mockEnv,
+          1,
+          731,
+          'The Legend of Zelda',
+        );
+        expect(reactive.trackedSeries).toBe('The Legend of Zelda');
+        expect(
+          db
+            .prepare(
+              "SELECT ownership_status FROM user_game_releases WHERE user_id = 1 AND release_id = 'zelda-sw2-rel'",
+            )
+            .get(),
+        ).toEqual({ ownership_status: 2 });
+
+        // Reset sw2 to verify evaluateTrackingRulesForNewGames also respects ignored PS5 (except Switch)
+        db.exec(
+          "DELETE FROM user_game_releases WHERE release_id IN ('zelda-sw2-rel')",
+        );
+        const evalAdded = await evaluateTrackingRulesForNewGames(mockEnv, [
+          {
+            stableId: 735,
+            platformId: 26,
+            canonicalSeries: 'The Legend of Zelda',
+            seriesTrackable: true,
+            title: 'Zelda Switch 2',
+            releases: [
+              { id: 'zelda-sw2-rel', region: 'USA', canonicalReleaseId: 9005 },
+            ],
+          },
+          {
+            stableId: 736,
+            platformId: 35,
+            canonicalSeries: 'The Legend of Zelda',
+            seriesTrackable: true,
+            title: 'Zelda PS5 New',
+            releases: [
+              {
+                id: 'zelda-ps5-new-rel',
+                region: 'USA',
+                canonicalReleaseId: 9006,
+              },
+            ],
+          },
+        ]);
+        expect(evalAdded).toBe(1);
+
+        const webPushSpy = vi
+          .spyOn(webPush, 'sendWebPushNotification')
+          .mockResolvedValue({
+            success: true,
+            status: 201,
+            shouldDelete: false,
+          });
+
+        try {
+          // 2. Launch Day alerts: skips PS5 Seeking (732), notifies PS5 Ordered (733), PS5 Priority (734), and Switch Series (735)
+          const launchRes = await syncWorkerLaunchDayNotifications(mockEnv);
+          expect(launchRes.dispatchedCount).toBe(1);
+          const launchBody = webPushSpy.mock.calls[0][1].body;
+          expect(launchBody).not.toContain('Zelda PS5 Seeking');
+          expect(launchBody).toContain('Zelda PS5 Ordered');
+          expect(launchBody).toContain('Zelda PS5 Priority');
+          expect(launchBody).toContain('Zelda Switch 2');
+
+          // 3. Deal alerts: skips PS5 Seeking (732), keeps PS5 Priority (734) & PS5 Ordered (733 if seeking scope won't, priority DOES)
+          webPushSpy.mockClear();
+          const dealLookup = new Map([
+            [
+              732,
+              {
+                id: 'zelda-ps5-ignored',
+                title: 'Zelda PS5 Seeking',
+                platform_id: 35,
+                ownership_status: 2,
+              },
+            ],
+            [
+              734,
+              {
+                id: 'zelda-ps5-priority',
+                title: 'Zelda PS5 Priority',
+                platform_id: 35,
+                ownership_status: 4,
+              },
+            ],
+          ]);
+          const deals = new Map([
+            [
+              732,
+              {
+                store: 'VGP' as const,
+                sku: 'zelda-ps5-seeking',
+                name: 'Zelda PS5 Seeking',
+                regularPrice: 60,
+                salePrice: 30,
+                onSale: true,
+                percentSavings: 50,
+                url: 'https://example.com/1',
+                onlineAvailability: true,
+              },
+            ],
+            [
+              734,
+              {
+                store: 'VGP' as const,
+                sku: 'zelda-ps5-priority',
+                name: 'Zelda PS5 Priority',
+                regularPrice: 70,
+                salePrice: 35,
+                onSale: true,
+                percentSavings: 50,
+                url: 'https://example.com/2',
+                onlineAvailability: true,
+              },
+            ],
+          ]);
+          await dispatchDealPushNotifications(mockEnv, dealLookup, deals);
+          expect(webPushSpy).toHaveBeenCalledTimes(1);
+          expect(webPushSpy.mock.calls[0][1].title).toBe(
+            'Deal Alert: Zelda PS5 Priority',
+          );
+
+          // 4. Physical announcement alerts: skips ignored PS5 Seeking (732), keeps PS5 Priority (734)
+          webPushSpy.mockClear();
+          await dispatchPhysicalAnnouncementNotifications(
+            [
+              {
+                game: {
+                  stable_id: 732,
+                  id: 'zelda-ps5-ignored',
+                  title: 'Zelda PS5 Seeking',
+                  ownership_status: 2,
+                  platform_id: 35,
+                },
+                preOrder: {
+                  store: 'Limited Run Games' as const,
+                  id: 'lrg-p1',
+                  cleanTitle: 'Zelda PS5 Seeking',
+                  rawTitle: 'Zelda PS5 Seeking',
+                  platformId: 35,
+                  edition: null,
+                  productUrl: 'https://example.com/p1',
+                  isAvailable: true,
+                  isPreOrder: true,
+                },
+              },
+              {
+                game: {
+                  stable_id: 734,
+                  id: 'zelda-ps5-priority',
+                  title: 'Zelda PS5 Priority',
+                  ownership_status: 4,
+                  platform_id: 35,
+                },
+                preOrder: {
+                  store: 'Limited Run Games' as const,
+                  id: 'lrg-p2',
+                  cleanTitle: 'Zelda PS5 Priority',
+                  rawTitle: 'Zelda PS5 Priority',
+                  platformId: 35,
+                  edition: null,
+                  productUrl: 'https://example.com/p2',
+                  isAvailable: true,
+                  isPreOrder: true,
+                },
+              },
+            ],
+            mockEnv,
+          );
+          expect(webPushSpy).toHaveBeenCalledTimes(1);
+          expect(webPushSpy.mock.calls[0][1].title).toContain(
+            'Zelda PS5 Priority',
+          );
+
+          // 5. Watched series notifications: filters out ignored platformId 35
+          webPushSpy.mockClear();
+          const wsIgnored = await dispatchWatchedSeriesNotifications(mockEnv, [
+            {
+              userId: 1,
+              itemType: 'game',
+              itemId: '736',
+              title: 'Zelda PS5 New',
+              series: 'The Legend of Zelda',
+              platformId: 35,
+              platformName: 'PS5',
+            },
+          ]);
+          expect(wsIgnored.dispatchedCount).toBe(0);
+          expect(webPushSpy).not.toHaveBeenCalled();
+        } finally {
+          webPushSpy.mockRestore();
+        }
       });
 
       it('syncWorkerBroadCatalogPopulation populates canonical releases into games and evaluates user_tracking_rules', async () => {

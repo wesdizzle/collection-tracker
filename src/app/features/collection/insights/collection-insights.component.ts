@@ -352,6 +352,7 @@ export class CollectionInsightsComponent implements OnInit {
     const platforms = this.collectionService.platforms();
     const games = this.collectionService.games();
     const owned = this.ownedGames();
+    const ignoredPlatIds = this.collectionService.ignoredPlatformIdSet?.();
 
     const canPrice = this.canViewMarketPrices();
     const nowMs = canPrice
@@ -364,14 +365,16 @@ export class CollectionInsightsComponent implements OnInit {
     const stats: PlatformCompletionStat[] = [];
 
     for (const p of platforms) {
+      const ownedOnPlatform = owned.filter(
+        (g) => g.platform_id === p.id || g.parent_platform_id === p.id,
+      );
+      if (ignoredPlatIds?.has(p.id) && ownedOnPlatform.length === 0) {
+        continue;
+      }
       const catalog = games.filter(
         (g) => g.platform_id === p.id || g.parent_platform_id === p.id,
       );
       if (catalog.length === 0) continue;
-
-      const ownedOnPlatform = owned.filter(
-        (g) => g.platform_id === p.id || g.parent_platform_id === p.id,
-      );
 
       const completionPct =
         catalog.length > 0

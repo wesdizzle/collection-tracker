@@ -3212,4 +3212,62 @@ describe('CollectionService', () => {
       expect(service.marketPricingConfigured()).toBeNull();
     });
   });
+
+  describe('Collected Platform Preferences', () => {
+    it('syncs ignoredPlatformIds / ignoredPlatformIdSet across saveIgnoredPlatforms, updateProfile, and public view', () => {
+      service.setCurrentUserForTesting({
+        id: 1,
+        username: 'alice',
+        role: 'admin',
+        isPublic: true,
+        homeRegion: 'USA',
+        displayName: 'Alice',
+        bio: null,
+        ignoredPlatformIds: [35],
+      });
+      expect(service.ignoredPlatformIds()).toEqual([35]);
+      expect(service.ignoredPlatformIdSet().has(35)).toBe(true);
+
+      let saveRes: {
+        success: boolean;
+        ignoredPlatformIds: number[];
+        clearedCount: number;
+      } | null = null;
+      service
+        .saveIgnoredPlatforms([55, 26], true)
+        .subscribe((res) => (saveRes = res));
+
+      const req = httpMock.expectOne('/api/user/tracking-rules');
+      expect(req.request.method).toBe('POST');
+      expect(req.request.body).toEqual({
+        rule_type: 'platform',
+        ignored_platform_ids: [26, 55],
+        clearExistingSeeking: true,
+        clear_existing_seeking: true,
+      });
+      req.flush({
+        success: true,
+        ignoredPlatformIds: [26, 55],
+        clearedCount: 2,
+      });
+
+      expect(saveRes).toEqual({
+        success: true,
+        ignoredPlatformIds: [26, 55],
+        clearedCount: 2,
+      });
+      expect(service.ignoredPlatformIds()).toEqual([26, 55]);
+      expect(service.ignoredPlatformIdSet().has(55)).toBe(true);
+      expect(service.ignoredPlatformIdSet().has(35)).toBe(false);
+
+      // Viewing a public collection clears personal platform hiding
+      service.setPublicView(true, {
+        username: 'bob',
+        displayName: 'Bob',
+        bio: null,
+        homeRegion: 'USA',
+      });
+      expect(service.ignoredPlatformIdSet().size).toBe(0);
+    });
+  });
 });

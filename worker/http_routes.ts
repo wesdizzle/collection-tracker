@@ -158,7 +158,9 @@ import {
 } from './oidc_users';
 import {
   applyReactiveSeriesAutoTracking,
+  clearSeekingReleasesForPlatform,
   clearSeekingReleasesForSeries,
+  loadIgnoredPlatformsByUser,
 } from './tracking_and_notifications';
 import {
   syncWorkerDats,
@@ -477,6 +479,11 @@ Disallow: /
 
         const resolved = await resolveUserProfileWithFallback(env, sessionUser);
         if (resolved.profile) {
+          const ignoredPlatformIds = Array.from(
+            (await loadIgnoredPlatformsByUser(env, [resolved.profile.id])).get(
+              resolved.profile.id,
+            ) ?? [],
+          ).sort((a, b) => a - b);
           const payload = {
             authenticated: true,
             oidcIssuer,
@@ -492,6 +499,7 @@ Disallow: /
             user: toUserProfileResponsePayload(
               resolved.profile,
               sessionUser.role,
+              ignoredPlatformIds,
             ),
           };
           const bodyJson = JSON.stringify(payload);
@@ -557,8 +565,18 @@ Disallow: /
               })
             : { 'Cache-Control': 'private, no-cache, no-store' };
 
+        const ignoredPlatformIds = Array.from(
+          (await loadIgnoredPlatformsByUser(env, [resolved.profile.id])).get(
+            resolved.profile.id,
+          ) ?? [],
+        ).sort((a, b) => a - b);
+
         return Response.json(
-          toUserProfileResponsePayload(resolved.profile, sessionUser.role),
+          toUserProfileResponsePayload(
+            resolved.profile,
+            sessionUser.role,
+            ignoredPlatformIds,
+          ),
           { headers },
         );
       }
@@ -725,8 +743,18 @@ Disallow: /
         });
         await markDbDirty(env);
 
+        const ignoredPlatformIds = Array.from(
+          (await loadIgnoredPlatformsByUser(env, [profile.id])).get(
+            profile.id,
+          ) ?? [],
+        ).sort((a, b) => a - b);
+
         const res = Response.json(
-          toUserProfileResponsePayload(profile, sessionUser.role),
+          toUserProfileResponsePayload(
+            profile,
+            sessionUser.role,
+            ignoredPlatformIds,
+          ),
         );
 
         // If homeRegion changed, re-mint session cookie
@@ -805,10 +833,105 @@ Disallow: /
           target_status?: number;
           region_scope?: string;
           is_ignored?: number | boolean;
+          ignored_platform_ids?: unknown[];
           applyToExisting?: boolean;
           clearExistingSeeking?: boolean;
           clear_existing_seeking?: boolean;
         } | null;
+
+        const shouldClearSeeking =
+          body?.clearExistingSeeking === true ||
+          body?.clear_existing_seeking === true;
+
+        if (
+          body?.rule_type === 'platform' &&
+          Array.isArray(body.ignored_platform_ids)
+        ) {
+          const targetIgnoredIds = Array.from(
+            new Set(
+              body.ignored_platform_ids
+                .map((v) => Number(v))
+                .filter((v) => Number.isInteger(v) && v > 0),
+            ),
+          ).sort((a, b) => a - b);
+          const targetSet = new Set<number>(targetIgnoredIds);
+          const existingSet =
+            (await loadIgnoredPlatformsByUser(env, [sessionUser.id])).get(
+              sessionUser.id,
+            ) ?? new Set<number>();
+
+          const toRemove = Array.from(existingSet).filter(
+            (id) => !targetSet.has(id),
+          );
+          const toAdd = targetIgnoredIds.filter((id) => !existingSet.has(id));
+
+          let defaultRegionScope: 'home' | 'any' = 'home';
+          if (toAdd.length > 0) {
+            try {
+              const prefRow = await env.DB.prepare(
+                "SELECT COALESCE(auto_seek_region_scope, 'home') as auto_seek_region_scope FROM users WHERE id = ?",
+              )
+                .bind(sessionUser.id)
+                .first<{ auto_seek_region_scope: string }>();
+              defaultRegionScope = normalizeAutoSeekRegionScope(
+                prefRow?.auto_seek_region_scope,
+              );
+            } catch {
+              defaultRegionScope = 'home';
+            }
+          }
+
+          const statements: D1PreparedStatement[] = [];
+          for (const pid of toRemove) {
+            statements.push(
+              env.DB.prepare(
+                `DELETE FROM user_tracking_rules
+                 WHERE user_id = ? AND rule_type = 'platform' AND match_value = ? AND is_ignored = 1`,
+              ).bind(sessionUser.id, String(pid)),
+            );
+          }
+          for (const pid of toAdd) {
+            statements.push(
+              env.DB.prepare(
+                `INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored)
+                 VALUES (?, 'platform', ?, 2, ?, 1)
+                 ON CONFLICT(user_id, rule_type, match_value) DO UPDATE SET
+                   is_ignored = 1`,
+              ).bind(sessionUser.id, String(pid), defaultRegionScope),
+            );
+          }
+
+          if (statements.length > 0) {
+            for (let i = 0; i < statements.length; i += 100) {
+              await env.DB.batch(statements.slice(i, i + 100));
+            }
+          }
+
+          let clearedCount = 0;
+          if (shouldClearSeeking && toAdd.length > 0) {
+            for (const pid of toAdd) {
+              clearedCount += await clearSeekingReleasesForPlatform(
+                env,
+                sessionUser.id,
+                pid,
+              );
+            }
+          }
+
+          if (statements.length > 0 || clearedCount > 0) {
+            await invalidateEdgeApiCache(request.url, {
+              userId: sessionUser.id,
+              username: sessionUser.username,
+            });
+            await markDbDirty(env);
+          }
+
+          return Response.json({
+            success: true,
+            ignoredPlatformIds: targetIgnoredIds,
+            clearedCount,
+          });
+        }
 
         const validRuleTypes = ['series', 'platform', 'toy_line', 'toy_series'];
         const rawMatchVal = body?.match_value ?? body?.target_value;
@@ -869,9 +992,6 @@ Disallow: /
 
         let autoAddedCount = 0;
         let clearedCount = 0;
-        const shouldClearSeeking =
-          body.clearExistingSeeking === true ||
-          body.clear_existing_seeking === true;
 
         if (
           isIgnored === 0 &&
@@ -885,16 +1005,23 @@ Disallow: /
             matchValue,
           );
           autoAddedCount = res.autoAddedCount;
-        } else if (
-          isIgnored === 1 &&
-          shouldClearSeeking &&
-          ruleType === 'series'
-        ) {
-          clearedCount = await clearSeekingReleasesForSeries(
-            env,
-            sessionUser.id,
-            matchValue,
-          );
+        } else if (isIgnored === 1 && shouldClearSeeking) {
+          if (ruleType === 'series') {
+            clearedCount = await clearSeekingReleasesForSeries(
+              env,
+              sessionUser.id,
+              matchValue,
+            );
+          } else if (ruleType === 'platform') {
+            const pid = Number(matchValue);
+            if (Number.isInteger(pid) && pid > 0) {
+              clearedCount = await clearSeekingReleasesForPlatform(
+                env,
+                sessionUser.id,
+                pid,
+              );
+            }
+          }
         }
 
         await invalidateEdgeApiCache(request.url, {
@@ -949,12 +1076,23 @@ Disallow: /
           .run();
 
         let clearedCount = 0;
-        if (shouldClearSeeking && ruleType === 'series') {
-          clearedCount = await clearSeekingReleasesForSeries(
-            env,
-            sessionUser.id,
-            matchValue,
-          );
+        if (shouldClearSeeking) {
+          if (ruleType === 'series') {
+            clearedCount = await clearSeekingReleasesForSeries(
+              env,
+              sessionUser.id,
+              matchValue,
+            );
+          } else if (ruleType === 'platform') {
+            const pid = Number(matchValue);
+            if (Number.isInteger(pid) && pid > 0) {
+              clearedCount = await clearSeekingReleasesForPlatform(
+                env,
+                sessionUser.id,
+                pid,
+              );
+            }
+          }
         }
 
         await invalidateEdgeApiCache(request.url, {

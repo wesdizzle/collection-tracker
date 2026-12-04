@@ -475,16 +475,38 @@ export class CommandPaletteComponent implements AfterViewInit {
     const rawQuery = this.query().trim().toLowerCase();
     const platforms = this.collectionService.platforms();
     const games = this.collectionService.games();
+    const ignoredPlatIds = this.collectionService.ignoredPlatformIdSet?.();
 
     const ownedCountsByPlatform = new Map<number, number>();
+    const importantCountsByPlatform = new Map<number, number>();
     for (const g of games) {
-      if (g.ownership_status === 1 && g.platform_id != null) {
-        ownedCountsByPlatform.set(
-          g.platform_id,
-          (ownedCountsByPlatform.get(g.platform_id) || 0) + 1,
-        );
+      if (g.platform_id != null) {
+        if (g.ownership_status === 1) {
+          ownedCountsByPlatform.set(
+            g.platform_id,
+            (ownedCountsByPlatform.get(g.platform_id) || 0) + 1,
+          );
+        }
+        if (
+          g.ownership_status === 1 ||
+          g.ownership_status === 3 ||
+          g.ownership_status === 4
+        ) {
+          importantCountsByPlatform.set(
+            g.platform_id,
+            (importantCountsByPlatform.get(g.platform_id) || 0) + 1,
+          );
+        }
       }
     }
+    const visiblePlatforms =
+      ignoredPlatIds && ignoredPlatIds.size > 0
+        ? platforms.filter(
+            (p) =>
+              !ignoredPlatIds.has(p.id) ||
+              (importantCountsByPlatform.get(p.id) || 0) > 0,
+          )
+        : platforms;
 
     if (!rawQuery) {
       const recentItems: CommandPaletteItem[] = this.paletteService
@@ -510,7 +532,7 @@ export class CommandPaletteComponent implements AfterViewInit {
           },
         }));
 
-      const sortedPlatforms = [...platforms].sort((a, b) => {
+      const sortedPlatforms = [...visiblePlatforms].sort((a, b) => {
         const countA = ownedCountsByPlatform.get(a.id) || 0;
         const countB = ownedCountsByPlatform.get(b.id) || 0;
         if (countB !== countA) return countB - countA;
@@ -561,7 +583,7 @@ export class CommandPaletteComponent implements AfterViewInit {
         matchesTokens(f.title) || (f.subtitle && matchesTokens(f.subtitle)),
     );
 
-    const matchingPlatforms: CommandPaletteItem[] = platforms
+    const matchingPlatforms: CommandPaletteItem[] = visiblePlatforms
       .filter((p) => {
         const aliases = Object.prototype.hasOwnProperty.call(
           PLATFORM_NAME_TO_ALIASES,
@@ -634,6 +656,16 @@ export class CommandPaletteComponent implements AfterViewInit {
 
     const dedupedMatchedGames = new Map<string, (typeof games)[number]>();
     for (const g of games) {
+      if (
+        ignoredPlatIds &&
+        ignoredPlatIds.size > 0 &&
+        g.ownership_status !== 1 &&
+        g.ownership_status !== 3 &&
+        g.ownership_status !== 4 &&
+        ignoredPlatIds.has(g.platform_id)
+      ) {
+        continue;
+      }
       const aliases =
         g.platform &&
         Object.prototype.hasOwnProperty.call(

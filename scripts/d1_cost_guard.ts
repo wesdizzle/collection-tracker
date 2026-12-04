@@ -367,8 +367,26 @@ export function runCollectionStaticSchemaCostGuard(
     },
     {
       name: 'active tracking rules lookup by user_id and rule_type',
-      sql: "SELECT r.user_id, r.rule_type, r.match_value, r.target_status, r.region_scope, COALESCE(u.home_region, 'USA') as home_region, COALESCE(u.auto_seek_release_scope, 'one_per_game') as auto_seek_release_scope FROM users u CROSS JOIN user_tracking_rules r WHERE u.id > 0 AND r.user_id = u.id AND r.is_ignored = 0 AND r.rule_type IN ('series', 'platform')",
+      sql: "SELECT r.user_id, r.rule_type, r.match_value, r.target_status, r.region_scope, r.is_ignored, COALESCE(u.home_region, 'USA') as home_region, COALESCE(u.auto_seek_release_scope, 'one_per_game') as auto_seek_release_scope FROM users u CROSS JOIN user_tracking_rules r WHERE u.id > 0 AND r.user_id = u.id AND r.rule_type IN ('series', 'platform')",
       params: [],
+    },
+    {
+      name: 'ignored platform rules lookup by user_id',
+      sql: "SELECT match_value FROM user_tracking_rules WHERE user_id = ? AND rule_type = 'platform' AND is_ignored = 1",
+      params: [1],
+    },
+    {
+      name: 'clear seeking releases for ignored platform',
+      sql: `UPDATE user_game_releases
+            SET ownership_status = 0
+            WHERE user_id = ?
+              AND ownership_status = 2
+              AND release_id IN (
+                SELECT r.id FROM game_releases r
+                JOIN games g ON g.stable_id = r.game_id
+                WHERE g.platform_id = ?
+              )`,
+      params: [1, 26],
     },
     {
       name: 'user game releases overlay lookup by user_id',

@@ -16,6 +16,7 @@ import {
   Toy,
   JournalEntry,
   FilterState,
+  OwnershipStatus,
 } from '../../../../core/models/collection.models';
 import { getRomGroupingKey } from '../../../../core/models/title-mappings';
 
@@ -3764,5 +3765,145 @@ describe('CollectionListComponent', () => {
     fixture.detectChanges();
     expect(component.filters().ids).toEqual([]);
     expect(component.groupedGames().length).toBe(3);
+  });
+
+  it('hides Seeking/Unowned games on user-ignored platforms while preserving Owned, Ordered, PrioritySeeking, ?ids, and explicit ?platform_id', async () => {
+    const cs = TestBed.inject(CollectionService);
+    const httpMock = TestBed.inject(HttpTestingController);
+    cs.setCurrentUserForTesting({
+      id: 1,
+      username: 'alice',
+      role: 'admin',
+      isPublic: false,
+      homeRegion: 'USA',
+      displayName: 'Alice',
+      bio: null,
+      ignoredPlatformIds: [35],
+    });
+
+    const initPromise = component.ngOnInit();
+    httpMock.expectOne('/api/games').flush([
+      {
+        stable_id: 1,
+        id: 'switch-seeking',
+        game_id: 'switch-seeking',
+        title: 'Switch Seeking',
+        platform: 'Nintendo Switch',
+        display_name: 'Switch',
+        platform_id: 26,
+        brand: 'Nintendo',
+        ownership_status: OwnershipStatus.Seeking,
+      },
+      {
+        stable_id: 2,
+        id: 'ps5-seeking',
+        game_id: 'ps5-seeking',
+        title: 'PS5 Seeking',
+        platform: 'PlayStation 5',
+        display_name: 'PS5',
+        platform_id: 35,
+        brand: 'Sony',
+        ownership_status: OwnershipStatus.Seeking,
+      },
+      {
+        stable_id: 3,
+        id: 'ps5-owned',
+        game_id: 'ps5-owned',
+        title: 'PS5 Owned',
+        platform: 'PlayStation 5',
+        display_name: 'PS5',
+        platform_id: 35,
+        brand: 'Sony',
+        ownership_status: OwnershipStatus.Owned,
+      },
+      {
+        stable_id: 4,
+        id: 'ps5-ordered',
+        game_id: 'ps5-ordered',
+        title: 'PS5 Ordered',
+        platform: 'PlayStation 5',
+        display_name: 'PS5',
+        platform_id: 35,
+        brand: 'Sony',
+        ownership_status: OwnershipStatus.Ordered,
+      },
+      {
+        stable_id: 5,
+        id: 'ps5-priority',
+        game_id: 'ps5-priority',
+        title: 'PS5 Priority',
+        platform: 'PlayStation 5',
+        display_name: 'PS5',
+        platform_id: 35,
+        brand: 'Sony',
+        ownership_status: OwnershipStatus.PrioritySeeking,
+      },
+    ]);
+    httpMock.expectOne('/api/toys').flush([]);
+    httpMock.expectOne('/api/platforms').flush([
+      {
+        id: 26,
+        name: 'Nintendo Switch',
+        display_name: 'Switch',
+        brand: 'Nintendo',
+      },
+      {
+        id: 35,
+        name: 'PlayStation 5',
+        display_name: 'PS5',
+        brand: 'Sony',
+      },
+      {
+        id: 55,
+        name: 'Evercade',
+        display_name: 'Evercade',
+        brand: 'Other',
+      },
+    ]);
+    await initPromise;
+
+    // 1. Default view hides Seeking (2) on ignored platform 35 while preserving Owned (1), Ordered (3), PrioritySeeking (4)
+    component.filters.set({ ownership: 'all' });
+    fixture.detectChanges();
+    expect(
+      component
+        .filteredGames()
+        .map((g) => g.title)
+        .sort(),
+    ).toEqual(['PS5 Ordered', 'PS5 Owned', 'PS5 Priority', 'Switch Seeking']);
+
+    // 2. Explicit ?platform_id=35 shows all titles on ignored platform 35
+    component.filters.set({ ownership: 'all', platform_id: 35 });
+    fixture.detectChanges();
+    expect(component.filteredGames().map((g) => g.title)).toContain(
+      'PS5 Seeking',
+    );
+
+    // 3. Explicit ?ids= deeplink shows Seeking items even on ignored platform 35
+    component.filters.set({ ownership: 'all', ids: ['2'] });
+    fixture.detectChanges();
+    expect(component.filteredGames().map((g) => g.title)).toEqual([
+      'PS5 Seeking',
+    ]);
+
+    // 4. Platform dropdown hides empty ignored platforms unless owned/ordered/priority
+    cs.setCurrentUserForTesting({
+      id: 1,
+      username: 'alice',
+      role: 'admin',
+      isPublic: false,
+      homeRegion: 'USA',
+      displayName: 'Alice',
+      bio: null,
+      ignoredPlatformIds: [55],
+    });
+    component.filters.set({ ownership: 'all' });
+    fixture.detectChanges();
+    const dropdownPlatformIds = component
+      .platformGroups()
+      .flatMap((grp) => grp.platforms.map((p) => p.id));
+    expect(dropdownPlatformIds).toContain(26);
+    expect(dropdownPlatformIds).toContain(35);
+    expect(dropdownPlatformIds).not.toContain(55);
   });
 });
