@@ -78,7 +78,6 @@ import worker, {
   syncWorkerSerialStation,
   syncWorkerSwitchRevisions,
   syncWorkerUnmatchedIgdbRetry,
-  syncWorkerWatchedSeriesDiscovery,
   applyReactiveSeriesAutoTracking,
   buildMultiLineNotificationBodies,
   dispatchDealPushNotifications,
@@ -3610,6 +3609,24 @@ describe('Worker API Logic', () => {
         expect(disabledPayload.autoSeekReleaseScope).toBe('all_releases');
         expect(disabledPayload.autoSeekRegionScope).toBe('any');
 
+        // 5b. Accept 'unique_media' as a valid autoSeekReleaseScope
+        const putUniqueRes = await worker.fetch(
+          new Request(
+            'https://collection-tracker.example.com/api/user/profile',
+            {
+              method: 'PUT',
+              headers: authHeaders,
+              body: JSON.stringify({ autoSeekReleaseScope: 'unique_media' }),
+            },
+          ),
+          mockEnv,
+        );
+        expect(putUniqueRes.status).toBe(200);
+        const uniquePayload = (await putUniqueRes.json()) as {
+          autoSeekReleaseScope: string;
+        };
+        expect(uniquePayload.autoSeekReleaseScope).toBe('unique_media');
+
         // 6. Reject invalid autoSeekReleaseScope / autoSeekRegionScope
         const badScopeRes = await worker.fetch(
           new Request(
@@ -6265,7 +6282,6 @@ describe('Worker API Logic', () => {
               maxGameStableId: number;
             };
             igdbRolling: { cursorOffset: number };
-            seriesDiscovery: { cursor: number };
             upstreamSources: {
               switchRevisionsUpdatedAt: string | null;
               nsCollectorsUpdatedAt: string | null;
@@ -6282,7 +6298,7 @@ describe('Worker API Logic', () => {
           postJson.status.canonicalTailer.maxGameStableId,
         ).toBeGreaterThanOrEqual(8001);
         expect(postJson.status.igdbRolling).toBeDefined();
-        expect(postJson.status.seriesDiscovery).toBeDefined();
+        expect('seriesDiscovery' in postJson.status).toBe(false);
         expect(postJson.status.upstreamSources).toBeDefined();
 
         const fullStatus = await getBroadCatalogSeedStatus(mockEnv);
@@ -11805,202 +11821,6 @@ describe('Worker API Logic', () => {
         fetchSpy.mockRestore();
       }
     });
-
-    it('syncWorkerWatchedSeriesDiscovery ingests verified physical IGDB series entries without querying game_format/packaging and skips unverified items', async () => {
-      db.prepare(
-        `INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored)
-         VALUES (1, 'series', 'Fire Emblem', 2, 'home', 0)`,
-      ).run();
-      db.prepare(
-        `INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, preferences_json, user_agent, created_at, updated_at)
-         VALUES ('sub-sd-1', 1, 'https://push.example.com/sd-1', 'p256', 'auth', '{"enabled": true, "notify_watched_series": true}', 'agent', datetime('now'), datetime('now'))`,
-      ).run();
-      db.prepare(
-        `INSERT INTO canonical_releases (platform_id, raw_title, normalized_title, region)
-         VALUES (26, 'Fire Emblem Engage (USA)', 'fireemblemengage', 'USA')`,
-      ).run();
-
-      const webPushSpy = vi
-        .spyOn(webPush, 'sendWebPushNotification')
-        .mockResolvedValue({ success: true, status: 201, shouldDelete: false });
-
-      let capturedMqBody = '';
-      const fetchSpy = vi
-        .spyOn(globalThis, 'fetch')
-        .mockImplementation(async (input, init) => {
-          const urlStr = String(input);
-          if (urlStr.includes('id.twitch.tv/oauth2/token')) {
-            return new Response(
-              JSON.stringify({
-                access_token: 'mock-igdb-token',
-                expires_in: 3600,
-              }),
-              { status: 200, headers: { 'Content-Type': 'application/json' } },
-            );
-          }
-          if (urlStr.includes('api.igdb.com/v4/multiquery')) {
-            capturedMqBody = String(init?.body || '');
-            return new Response(
-              JSON.stringify([
-                {
-                  name: 's0',
-                  result: [
-                    {
-                      id: 99001,
-                      name: 'Fire Emblem Engage',
-                      url: 'https://www.igdb.com/games/fire-emblem-engage',
-                      first_release_date: 1674172800,
-                      platforms: [{ id: 130, name: 'Nintendo Switch' }],
-                      collections: [{ name: 'Fire Emblem' }],
-                      release_dates: [
-                        { platform: 130, region: 2, date: 1674172800 },
-                      ],
-                    },
-                    {
-                      id: 99002,
-                      name: 'Fire Emblem: Digital Sound Archive',
-                      first_release_date: 1674172800,
-                      platforms: [{ id: 130, name: 'Nintendo Switch' }],
-                      collections: [{ name: 'Fire Emblem' }],
-                    },
-                    {
-                      id: 99003,
-                      name: 'Fire Emblem: Unverified Candidate',
-                      first_release_date: 1704067200,
-                      platforms: [{ id: 130, name: 'Nintendo Switch' }],
-                      collections: [{ name: 'Fire Emblem' }],
-                    },
-                  ],
-                },
-              ]),
-              { status: 200, headers: { 'Content-Type': 'application/json' } },
-            );
-          }
-          return new Response('[]', { status: 200 });
-        });
-
-      const igdbEnv: Env = {
-        ...mockEnv,
-        TWITCH_CLIENT_ID: 'mock-client',
-        TWITCH_CLIENT_SECRET: 'mock-secret',
-      };
-
-      try {
-        const res = await syncWorkerWatchedSeriesDiscovery(igdbEnv);
-        expect(capturedMqBody).not.toContain('game_format');
-        expect(capturedMqBody).not.toContain('packaging');
-        expect(res.skipped).toBe(false);
-        expect(res.seriesScanned).toBe(1);
-        expect(res.ingestedGames).toBe(1);
-        expect(res.rulesApplied).toBe(1);
-
-        const insertedGame = db
-          .prepare(
-            `SELECT stable_id, title, platform_id, canonical_series FROM games WHERE igdb_id = 99001`,
-          )
-          .get() as {
-          stable_id: number;
-          title: string;
-          platform_id: number;
-          canonical_series: string;
-        };
-        expect(insertedGame).toBeDefined();
-        expect(insertedGame.platform_id).toBe(26);
-        expect(insertedGame.canonical_series).toBe('Fire Emblem');
-
-        const skippedUnverified = db
-          .prepare(`SELECT 1 FROM games WHERE igdb_id IN (99002, 99003)`)
-          .get();
-        expect(skippedUnverified).toBeUndefined();
-
-        const userSeeking = db
-          .prepare(
-            `SELECT ugr.ownership_status FROM user_game_releases ugr JOIN game_releases r ON r.id = ugr.release_id WHERE ugr.user_id = 1 AND r.game_id = ?`,
-          )
-          .get(insertedGame.stable_id) as { ownership_status: number };
-        expect(userSeeking?.ownership_status).toBe(2);
-
-        expect(webPushSpy).toHaveBeenCalledTimes(1);
-        expect(webPushSpy).toHaveBeenCalledWith(
-          expect.anything(),
-          expect.objectContaining({
-            title: '✨ New in Fire Emblem: Fire Emblem Engage',
-          }),
-          expect.anything(),
-        );
-      } finally {
-        fetchSpy.mockRestore();
-        webPushSpy.mockRestore();
-      }
-    });
-
-    it('syncWorkerWatchedSeriesDiscovery ignores IGDB entries whose raw tag matches a watched rule but computeGameCanonicalSeries resolves to another series', async () => {
-      db.prepare(
-        `INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored)
-         VALUES (1, 'series', 'Star Wars', 2, 'home', 0)`,
-      ).run();
-
-      const fetchSpy = vi
-        .spyOn(globalThis, 'fetch')
-        .mockImplementation(async (input) => {
-          const urlStr = String(input);
-          if (urlStr.includes('id.twitch.tv/oauth2/token')) {
-            return new Response(
-              JSON.stringify({
-                access_token: 'mock-igdb-token',
-                expires_in: 3600,
-              }),
-              { status: 200, headers: { 'Content-Type': 'application/json' } },
-            );
-          }
-          if (urlStr.includes('api.igdb.com/v4/multiquery')) {
-            return new Response(
-              JSON.stringify([
-                {
-                  name: 's0',
-                  result: [
-                    {
-                      id: 99123,
-                      name: 'Soulcalibur IV',
-                      url: 'https://www.igdb.com/games/soulcalibur-iv',
-                      first_release_date: 1217289600,
-                      platforms: [{ id: 12, name: 'Xbox 360' }],
-                      collections: [{ name: 'SoulCalibur' }],
-                      franchises: [
-                        { name: 'SoulCalibur' },
-                        { name: 'Star Wars' },
-                      ],
-                      release_dates: [
-                        { platform: 12, region: 2, date: 1217289600 },
-                      ],
-                    },
-                  ],
-                },
-              ]),
-              { status: 200, headers: { 'Content-Type': 'application/json' } },
-            );
-          }
-          return new Response('[]', { status: 200 });
-        });
-
-      const igdbEnv: Env = {
-        ...mockEnv,
-        TWITCH_CLIENT_ID: 'mock-client',
-        TWITCH_CLIENT_SECRET: 'mock-secret',
-      };
-
-      try {
-        const res = await syncWorkerWatchedSeriesDiscovery(igdbEnv);
-        expect(res.skipped).toBe(false);
-        expect(res.ingestedGames).toBe(0);
-        expect(res.rulesApplied).toBe(0);
-        expect(
-          db.prepare('SELECT 1 FROM games WHERE igdb_id = 99123').get(),
-        ).toBeUndefined();
-      } finally {
-        fetchSpy.mockRestore();
-      }
-    });
   });
 
   describe('Live eBay Market Pricing Engine', () => {
@@ -14407,20 +14227,19 @@ describe('Worker API Logic', () => {
       const futurePub = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
       db.exec(`
         INSERT OR IGNORE INTO platforms (id, name, display_name, igdb_id) VALUES (26, 'switch', 'Nintendo Switch', 130);
+        UPDATE platforms SET igdb_id = 130 WHERE id = 26 AND igdb_id IS NULL;
         INSERT OR REPLACE INTO sync_state (key, value) VALUES
           ('boutique_seed_completed', '1'),
           ('boutique_store_seeded:Strictly Limited Games', '1'),
-          ('watched_series_discovery_cursor', '0');
+          ('catalog_seed_cursor', '0');
         INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source) VALUES
           (81001, 26, 'Bloodstained: Ritual of the Night - Complete Edition', '${normalizeTitleForMatching('Bloodstained: Ritual of the Night - Complete Edition')}', 'USA', 'dat');
         INSERT INTO games (stable_id, id, title, platform_id, region, igdb_id, canonical_series) VALUES
           (9001, '9001', 'Overlord', 26, 'USA', 366896, 'Overlord'),
-          (9002, '9002', 'Overlord: Dagdan Collection', 26, 'USA', 407117, 'Overlord'),
-          (9003, '9003', 'Bloodstained: Ritual of the Night', 26, 'USA', 10760, 'Bloodstained');
+          (9002, '9002', 'Overlord: Dagdan Collection', 26, 'USA', 407117, 'Overlord');
         INSERT INTO game_releases (id, game_id, region, verified_source, canonical_title) VALUES
           ('9001-1', 9001, 'USA', 'dat', 'Overlord'),
-          ('9002-1', 9002, 'USA', 'retail_catalog', 'Overlord: Dagdan Collection'),
-          ('9003-1', 9003, 'USA', 'dat', 'Bloodstained: Ritual of the Night');
+          ('9002-1', 9002, 'USA', 'retail_catalog', 'Overlord: Dagdan Collection');
         INSERT INTO user_game_releases (user_id, release_id, ownership_status, has_media) VALUES
           (1, '9002-1', 1, 1);
         INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored) VALUES
@@ -14519,6 +14338,26 @@ describe('Worker API Logic', () => {
                       },
                     ],
                   });
+                } else if (m[2].toLowerCase().includes('bloodstained')) {
+                  out.push({
+                    name: m[1],
+                    result: [
+                      {
+                        id: 381623,
+                        name: 'Bloodstained: Ritual of the Night - Complete Edition',
+                        game_type: 9,
+                        first_release_date: 1592438400,
+                        platforms: [{ id: 130, name: 'Nintendo Switch' }],
+                        collections: [{ name: 'Bloodstained' }],
+                        version_parent: {
+                          id: 10760,
+                          name: 'Bloodstained: Ritual of the Night',
+                          platforms: [130],
+                          first_release_date: 1560816000,
+                        },
+                      },
+                    ],
+                  });
                 } else {
                   out.push({ name: m[1], result: [] });
                 }
@@ -14583,8 +14422,8 @@ describe('Worker API Logic', () => {
             .get(),
         ).toBeUndefined();
 
-        // Watched Series Discovery keeps Category B Complete Edition separate & marks Seeking (2)
-        await syncWorkerWatchedSeriesDiscovery(mockEnv);
+        // Canonical Tailer keeps Category B Complete Edition separate & marks Seeking (2)
+        await syncWorkerBroadCatalogPopulation(mockEnv);
         const bsComplete = db
           .prepare(
             `SELECT stable_id, id, version_parent_igdb_id, version_title, metadata_json FROM games WHERE igdb_id = 381623 AND platform_id = 26`,
@@ -14612,9 +14451,17 @@ describe('Worker API Logic', () => {
             .get(bsComplete.stable_id),
         ).toEqual({ ownership_status: 2 });
 
+        // Base game arrives after Category B edition so bidirectional detail links are tested across separate rows
+        db.exec(`
+          INSERT INTO games (stable_id, id, title, platform_id, region, igdb_id, canonical_series) VALUES
+            (9903, '9903', 'Bloodstained: Ritual of the Night', 26, 'USA', 10760, 'Bloodstained');
+          INSERT INTO game_releases (id, game_id, region, verified_source, canonical_title) VALUES
+            ('9903-1', 9903, 'USA', 'dat', 'Bloodstained: Ritual of the Night');
+        `);
+
         // Bidirectional detail links via GET /api/games/:id
         const parentDetailRes = await worker.fetch(
-          new Request('http://localhost/api/games/9003'),
+          new Request('http://localhost/api/games/9903'),
           mockEnv,
         );
         const parentDetail = (await parentDetailRes.json()) as {
@@ -14639,7 +14486,7 @@ describe('Worker API Logic', () => {
         expect(childDetail.shared_media_releases).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
-              stable_id: 9003,
+              stable_id: 9903,
               title: 'Bloodstained: Ritual of the Night (Base Release)',
             }),
           ]),
@@ -14650,9 +14497,23 @@ describe('Worker API Logic', () => {
         expect(
           db.prepare(`SELECT 1 FROM games WHERE stable_id = 9002`).get(),
         ).toBeUndefined();
-        const movedRel = db
+        const baseRel = db
           .prepare(
             `SELECT game_id, variants, verified_source FROM game_releases WHERE id = '9001-1'`,
+          )
+          .get() as {
+          game_id: number;
+          variants: string | null;
+          verified_source: string | null;
+        };
+        expect(baseRel).toEqual({
+          game_id: 9001,
+          variants: null,
+          verified_source: 'dat',
+        });
+        const movedRel = db
+          .prepare(
+            `SELECT game_id, variants, verified_source FROM game_releases WHERE id = '9002-1'`,
           )
           .get() as {
           game_id: number;
@@ -14662,15 +14523,15 @@ describe('Worker API Logic', () => {
         expect(movedRel).toEqual({
           game_id: 9001,
           variants: 'Dagdan Collection',
-          verified_source: 'dat',
+          verified_source: 'retail_catalog',
         });
         expect(
           db.prepare(`SELECT id FROM game_releases WHERE game_id = 9001`).all(),
-        ).toHaveLength(1);
+        ).toHaveLength(2);
         expect(
           db
             .prepare(
-              `SELECT ownership_status, has_media FROM user_game_releases WHERE user_id = 1 AND release_id = '9001-1'`,
+              `SELECT ownership_status, has_media FROM user_game_releases WHERE user_id = 1 AND release_id = '9002-1'`,
             )
             .get(),
         ).toEqual({ ownership_status: 1, has_media: 1 });
@@ -15003,107 +14864,6 @@ describe('Worker API Logic', () => {
         expect(mergedReleases.map((r) => r.region)).toEqual(['Japan', 'USA']);
         expect(
           mergedReleases.some((r) => r.canonical_release_id === 9910),
-        ).toBe(true);
-      } finally {
-        fetchSpy.mockRestore();
-      }
-    });
-
-    it('insertCatalogGameWithReleases handles concurrent (platform_id, igdb_id) UNIQUE constraint conflict in syncWorkerWatchedSeriesDiscovery', async () => {
-      db.exec(`
-        UPDATE platforms SET igdb_id = 130, launch_date = '2017-03-03' WHERE id = 26;
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_games_unique_platform_igdb
-          ON games (platform_id, igdb_id)
-          WHERE igdb_id IS NOT NULL AND bundle_parent_id IS NULL;
-        INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored)
-        VALUES (1, 'series', 'Crystal Vale', 2, 'home', 0);
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, rom_crc) VALUES
-          (9920, 26, 'Crystal Vale (Europe)', '${normalizeTitleForMatching('Crystal Vale')}', 'Europe', 'EF012345');
-      `);
-
-      let raceTriggered = false;
-      const basePrepare = mockEnv.DB.prepare.bind(mockEnv.DB);
-      const raceEnv: Env = {
-        ...mockEnv,
-        DB: {
-          ...mockEnv.DB,
-          prepare: (sql: string) => {
-            if (
-              !raceTriggered &&
-              sql.includes('INSERT INTO games (') &&
-              sql.includes('stable_id, id, title, platform_id')
-            ) {
-              raceTriggered = true;
-              db.exec(`
-                INSERT INTO games (stable_id, id, title, platform_id, igdb_id, bundle_parent_id)
-                VALUES (9470, '9470', 'Crystal Vale', 26, 88002, NULL);
-                INSERT INTO game_releases (id, game_id, region)
-                VALUES ('9470-1', 9470, 'USA');
-              `);
-            }
-            return basePrepare(sql);
-          },
-        } as Env['DB'],
-      };
-
-      const fetchSpy = vi
-        .spyOn(globalThis, 'fetch')
-        .mockImplementation(async (input: string | URL | Request) => {
-          const urlStr =
-            typeof input === 'string'
-              ? input
-              : input instanceof URL
-                ? input.toString()
-                : input.url;
-          if (urlStr.includes('id.twitch.tv/oauth2/token')) {
-            return Response.json({ access_token: 'tok', expires_in: 3600 });
-          }
-          if (urlStr.includes('api.igdb.com/v4/multiquery')) {
-            return Response.json([
-              {
-                name: 's0',
-                result: [
-                  {
-                    id: 88002,
-                    name: 'Crystal Vale',
-                    url: 'https://www.igdb.com/games/crystal-vale',
-                    platforms: [{ id: 130, name: 'Nintendo Switch' }],
-                    collections: [{ name: 'Crystal Vale' }],
-                    first_release_date: 1650000000,
-                    release_dates: [
-                      { platform: 130, release_region: 1, date: 1650000000 },
-                    ],
-                  },
-                ],
-              },
-            ]);
-          }
-          return Response.json([]);
-        });
-
-      try {
-        const res = await syncWorkerWatchedSeriesDiscovery(raceEnv);
-        expect(res.skipped).toBe(false);
-        expect(raceTriggered).toBe(true);
-
-        const standaloneRows = db
-          .prepare(
-            `SELECT stable_id FROM games WHERE platform_id = 26 AND igdb_id = 88002 AND bundle_parent_id IS NULL`,
-          )
-          .all() as Array<{ stable_id: number }>;
-        expect(standaloneRows.map((r) => r.stable_id)).toEqual([9470]);
-
-        const mergedReleases = db
-          .prepare(
-            `SELECT region, canonical_release_id FROM game_releases WHERE game_id = 9470 ORDER BY id ASC`,
-          )
-          .all() as Array<{
-          region: string | null;
-          canonical_release_id: number | null;
-        }>;
-        expect(mergedReleases.map((r) => r.region)).toEqual(['USA', 'Europe']);
-        expect(
-          mergedReleases.some((r) => r.canonical_release_id === 9920),
         ).toBe(true);
       } finally {
         fetchSpy.mockRestore();
@@ -15478,114 +15238,6 @@ describe('Worker API Logic', () => {
             rom_crc: 'C0FFEE11',
             canonical_release_id: 19803,
             verified_source: 'dat',
-          },
-        ]);
-      } finally {
-        fetchSpy.mockRestore();
-      }
-    });
-
-    it('syncWorkerWatchedSeriesDiscovery skips duplicate edition ingestion when canonical release is already claimed and sets regional image_url from game_localizations', async () => {
-      db.exec(`
-        UPDATE platforms SET igdb_id = 130, launch_date = '2017-03-03' WHERE id = 26;
-        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source) VALUES
-          (9901, 26, 'Xenoblade Chronicles 3: Expansion Pass', 'xenobladechronicles3expansionpass', 'USA', 'nscollectors'),
-          (9902, 26, 'Xenoblade Chronicles X', 'xenobladechroniclesx', 'USA', 'dat'),
-          (9903, 26, 'Xenoblade Chronicles X', 'xenobladechroniclesx', 'Japan', 'dat');
-        INSERT INTO games (stable_id, id, title, platform_id, igdb_id) VALUES
-          (9910, '9910', 'Xenoblade Chronicles 3: Expansion Pass', 26, 200100);
-        INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source) VALUES
-          ('9910-1', 9910, 'USA', 9901, 'nscollectors');
-        INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored) VALUES
-          (1, 'series', 'Xenoblade Chronicles', 2, 'any', 0);
-      `);
-
-      const fetchSpy = vi
-        .spyOn(globalThis, 'fetch')
-        .mockImplementation(async (input) => {
-          const urlStr = String(input);
-          if (urlStr.includes('id.twitch.tv/oauth2/token')) {
-            return Response.json({ access_token: 'tok', expires_in: 3600 });
-          }
-          if (urlStr.includes('api.igdb.com/v4/multiquery')) {
-            return Response.json([
-              {
-                name: 's0',
-                result: [
-                  {
-                    id: 200101,
-                    name: 'Xenoblade Chronicles 3: Expansion Pass Edition',
-                    first_release_date: 1680000000,
-                    platforms: [{ id: 130, name: 'Nintendo Switch' }],
-                    collections: [{ name: 'Xenoblade Chronicles' }],
-                  },
-                  {
-                    id: 200102,
-                    name: 'Xenoblade Chronicles X',
-                    url: 'https://www.igdb.com/games/xenoblade-chronicles-x',
-                    cover: { image_id: 'co_usa_xeno' },
-                    first_release_date: 1742428800,
-                    platforms: [{ id: 130, name: 'Nintendo Switch' }],
-                    collections: [{ name: 'Xenoblade Chronicles' }],
-                    release_dates: [
-                      { platform: 130, region: 2, date: 1742428800 },
-                    ],
-                    game_localizations: [
-                      {
-                        name: 'Xenoblade X',
-                        region: { id: 3, name: 'Japan', identifier: 'JPN' },
-                        cover: { image_id: 'co_jpn_xeno' },
-                      },
-                    ],
-                  },
-                ],
-              },
-            ]);
-          }
-          return Response.json([]);
-        });
-
-      const igdbEnv: Env = {
-        ...mockEnv,
-        TWITCH_CLIENT_ID: 'mock-client',
-        TWITCH_CLIENT_SECRET: 'mock-secret',
-      };
-
-      try {
-        const res = await syncWorkerWatchedSeriesDiscovery(igdbEnv);
-        expect(res.ingestedGames).toBe(1);
-        expect(
-          db
-            .prepare(`SELECT stable_id FROM games WHERE igdb_id = 200101`)
-            .get(),
-        ).toBeUndefined();
-
-        const xenoGame = db
-          .prepare(
-            `SELECT stable_id, image_url FROM games WHERE igdb_id = 200102 AND platform_id = 26`,
-          )
-          .get() as { stable_id: number; image_url: string | null } | undefined;
-        expect(xenoGame?.image_url).toBe(
-          'https://images.igdb.com/igdb/image/upload/t_cover_big/co_usa_xeno.jpg',
-        );
-
-        const relCovers = db
-          .prepare(
-            `SELECT region, image_url FROM game_releases WHERE game_id = ? ORDER BY region`,
-          )
-          .all(xenoGame!.stable_id) as Array<{
-          region: string | null;
-          image_url: string | null;
-        }>;
-        expect(relCovers).toEqual([
-          {
-            region: 'Japan',
-            image_url:
-              'https://images.igdb.com/igdb/image/upload/t_cover_big/co_jpn_xeno.jpg',
-          },
-          {
-            region: 'USA',
-            image_url: null,
           },
         ]);
       } finally {
@@ -18050,6 +17702,220 @@ describe('Worker API Logic', () => {
         expect(upgraded1000xRel.canonical_title).toBe(
           '1000xRESIST – Nintendo Switch 2 Edition',
         );
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('enforces symmetric unique_media auto-seek, sibling Seeking cleanup on /api/collection/toggle, active serial folding with Switch on-cart DLC guard, and edition image preservation', async () => {
+      db.exec(`
+        INSERT OR IGNORE INTO platforms (id, name, display_name, igdb_id) VALUES
+          (34, 'ps4', 'PlayStation 4', 48),
+          (26, 'switch', 'Nintendo Switch', 130);
+        UPDATE users SET home_region = 'USA', auto_seek_release_scope = 'unique_media' WHERE id = 1;
+        INSERT INTO user_tracking_rules (user_id, rule_type, match_value, target_status, region_scope, is_ignored)
+        VALUES (1, 'series', 'Resident Evil', 2, 'home', 0);
+
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source) VALUES
+          (99701, 34, 'Resident Evil 4 Remake', 'residentevil4remake', 'USA', 'dat'),
+          (99702, 34, 'Resident Evil 4 Remake Gold Edition', 'residentevil4remakegoldedition', 'USA', 'retail_catalog'),
+          (99703, 34, 'Resident Evil 4 Remake (Rev 001)', 'residentevil4remake', 'USA', 'dat'),
+          (99711, 34, 'Resident Evil Village', 'residentevilvillage', 'USA', 'dat'),
+          (99712, 34, 'Resident Evil Village Gold Edition', 'residentevilvillagegoldedition', 'USA', 'retail_catalog'),
+          (99713, 34, 'Resident Evil Village Deluxe Edition', 'residentevilvillagedeluxeedition', 'USA', 'retail_catalog'),
+          (99714, 34, 'Resident Evil Village (Rev 001)', 'residentevilvillage', 'USA', 'dat');
+
+        -- 1. Existing game where user owns ONLY Gold Edition ('9970-2'); attaching Standard ('9970-1') must NOT auto-seek Standard, while Rev 001 ('9970-3') MUST still be sought
+        INSERT INTO games (stable_id, id, title, platform_id, region, canonical_series)
+        VALUES (9970, '9970', 'Resident Evil 4 Remake', 34, 'USA', 'Resident Evil');
+        INSERT INTO game_releases (id, game_id, region, variants, notes, rom_name, canonical_release_id, verified_source) VALUES
+          ('9970-1', 9970, 'USA', NULL, NULL, 'RE4 (USA).iso', 99701, 'dat'),
+          ('9970-2', 9970, 'USA', 'Gold Edition', 'Single-use digital voucher for Separate Ways', NULL, 99702, 'retail_catalog'),
+          ('9970-3', 9970, 'USA', 'Rev 001', NULL, 'RE4 (USA) (Rev 001).iso', 99703, 'dat');
+        INSERT INTO user_game_releases (user_id, release_id, ownership_status, has_media)
+        VALUES (1, '9970-2', 1, 1);
+
+        -- 2. Toggling Gold Edition to Owned on /api/collection/toggle clears sibling base Seeking while preserving Priority Seeking (4) and Rev 001 Seeking (2)
+        INSERT INTO games (stable_id, id, title, platform_id, region)
+        VALUES (9971, '9971', 'Resident Evil Village', 34, 'USA');
+        INSERT INTO game_releases (id, game_id, region, variants, notes, rom_name, rom_crc, canonical_release_id, verified_source) VALUES
+          ('9971-1', 9971, 'USA', NULL, NULL, 'RE8 (USA).iso', 'AAAA1111', 99711, 'dat'),
+          ('9971-2', 9971, 'USA', 'Gold Edition', 'Single-use digital voucher', NULL, NULL, 99712, 'retail_catalog'),
+          ('9971-3', 9971, 'USA', 'Deluxe Edition', NULL, NULL, NULL, 99713, 'retail_catalog'),
+          ('9971-4', 9971, 'USA', 'Rev 001', NULL, 'RE8 (USA) (Rev 001).iso', 'BBBB2222', 99714, 'dat');
+        INSERT INTO user_game_releases (user_id, release_id, ownership_status, has_media) VALUES
+          (1, '9971-1', 2, 0),
+          (1, '9971-2', 2, 0),
+          (1, '9971-3', 4, 0),
+          (1, '9971-4', 2, 0);
+
+        -- 3. Active-platform serial_code folding on PS4 + Switch nintendo_revised on-cart DLC protection
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id, region, image_url) VALUES
+          (9972, '9972', 'NieR: Automata', 34, 11208, 'USA', 'https://images.igdb.com/igdb/image/upload/t_cover_big/base_nier.jpg'),
+          (9973, '9973', 'NieR: Automata - Game of the YoRHa Edition', 34, 114001, 'USA', 'https://images.igdb.com/igdb/image/upload/t_cover_big/yorha_nier.jpg'),
+          (9974, '9974', 'Darkest Dungeon', 26, 9877, 'USA', 'https://images.igdb.com/igdb/image/upload/t_cover_big/base_dd.jpg'),
+          (9975, '9975', 'Darkest Dungeon: Ancestral Edition', 26, 9878, 'USA', 'https://images.igdb.com/igdb/image/upload/t_cover_big/anc_dd.jpg');
+        INSERT INTO game_releases (id, game_id, region, serial_code, verified_source, notes) VALUES
+          ('9972-1', 9972, 'USA', 'CUSA-04551', 'serialstation', NULL),
+          ('9973-1', 9973, 'USA', 'CUSA04551', 'serialstation', 'Single-use digital voucher for YoRHa DLC'),
+          ('9974-1', 9974, 'USA', 'LA-H-AD65A-USA', 'nintendo_revised', NULL),
+          ('9975-1', 9975, 'USA', 'LA-H-AD65A-USA', 'nintendo_revised', 'Complete on cart');
+      `);
+
+      const soughtCount = await evaluateTrackingRulesForNewGames(
+        mockEnv,
+        [
+          {
+            stableId: 9970,
+            platformId: 34,
+            canonicalSeries: 'Resident Evil',
+            seriesTrackable: true,
+            title: 'Resident Evil 4 Remake',
+            existingReleaseIds: ['9970-2'],
+            isExistingCatalogGame: true,
+            releases: [
+              {
+                id: '9970-1',
+                region: 'USA',
+                variants: null,
+                romName: 'RE4 (USA).iso',
+                canonicalReleaseId: 99701,
+                verifiedSource: 'dat',
+              },
+              {
+                id: '9970-3',
+                region: 'USA',
+                variants: 'Rev 001',
+                romName: 'RE4 (USA) (Rev 001).iso',
+                canonicalReleaseId: 99703,
+                verifiedSource: 'dat',
+              },
+            ],
+          },
+        ],
+        { notifySubscribers: false },
+      );
+      expect(soughtCount).toBe(1);
+      expect(
+        db
+          .prepare(
+            `SELECT ownership_status FROM user_game_releases WHERE user_id = 1 AND release_id = '9970-1'`,
+          )
+          .get(),
+      ).toBeUndefined();
+      expect(
+        db
+          .prepare(
+            `SELECT ownership_status FROM user_game_releases WHERE user_id = 1 AND release_id = '9970-3'`,
+          )
+          .get(),
+      ).toEqual({ ownership_status: 2 });
+
+      const adminToken = await signSession(
+        { id: 1, username: 'alice', role: 'admin', homeRegion: 'USA' },
+        mockEnv.SESSION_SECRET!,
+      );
+      const toggleRes = await worker.fetch(
+        new Request(
+          'https://collection-tracker.example.com/api/collection/toggle',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Cookie: `${SESSION_COOKIE}=${adminToken}`,
+            },
+            body: JSON.stringify({
+              id: '9971-2',
+              type: 'game',
+              status: 1,
+              field: 'ownership_status',
+            }),
+          },
+        ),
+        mockEnv,
+      );
+      expect(toggleRes.status).toBe(200);
+      const togglePayload = (await toggleRes.json()) as {
+        success: boolean;
+        clearedSeekingReleaseIds?: string[];
+      };
+      expect(togglePayload.clearedSeekingReleaseIds).toEqual(['9971-1']);
+      expect(
+        db
+          .prepare(
+            `SELECT release_id, ownership_status FROM user_game_releases WHERE user_id = 1 AND release_id LIKE '9971-%' ORDER BY release_id`,
+          )
+          .all(),
+      ).toEqual([
+        { release_id: '9971-1', ownership_status: 0 },
+        { release_id: '9971-2', ownership_status: 1 },
+        { release_id: '9971-3', ownership_status: 4 },
+        { release_id: '9971-4', ownership_status: 2 },
+      ]);
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input) => {
+          const urlStr = String(input);
+          if (urlStr.includes('id.twitch.tv/oauth2/token')) {
+            return Response.json({ access_token: 'tok', expires_in: 3600 });
+          }
+          if (urlStr.includes('api.igdb.com/v4/games')) {
+            return Response.json([
+              {
+                id: 114001,
+                name: 'NieR: Automata - Game of the YoRHa Edition',
+                game_type: 9,
+                first_release_date: 1551139200,
+                platforms: [48],
+                version_parent: {
+                  id: 11208,
+                  name: 'NieR: Automata',
+                  platforms: [48],
+                  first_release_date: 1487808000,
+                },
+              },
+              {
+                id: 9878,
+                name: 'Darkest Dungeon: Ancestral Edition',
+                game_type: 9,
+                first_release_date: 1521504000,
+                platforms: [130],
+                version_parent: {
+                  id: 9877,
+                  name: 'Darkest Dungeon',
+                  platforms: [130],
+                  first_release_date: 1516233600,
+                },
+              },
+            ]);
+          }
+          return Response.json([]);
+        });
+
+      try {
+        await syncWorkerIgdbSeriesAndCanonical(mockEnv);
+        expect(
+          db.prepare(`SELECT 1 FROM games WHERE stable_id = 9973`).get(),
+        ).toBeUndefined();
+        const foldedYorha = db
+          .prepare(
+            `SELECT game_id, variants, image_url FROM game_releases WHERE id = '9973-1'`,
+          )
+          .get() as {
+          game_id: number;
+          variants: string | null;
+          image_url: string | null;
+        };
+        expect(foldedYorha).toEqual({
+          game_id: 9972,
+          variants: 'Game of the YoRHa Edition',
+          image_url:
+            'https://images.igdb.com/igdb/image/upload/t_cover_big/yorha_nier.jpg',
+        });
+        expect(
+          db.prepare(`SELECT 1 FROM games WHERE stable_id = 9975`).get(),
+        ).toBeDefined();
       } finally {
         fetchSpy.mockRestore();
       }

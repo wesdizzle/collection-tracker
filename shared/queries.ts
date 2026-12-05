@@ -36,6 +36,7 @@ import {
   rewriteRedumpDiscLabelQuirk,
   shouldSuppressRedumpDiscVariant,
 } from './special_labels.js';
+import { hasVoucherOrCodeInBoxNote } from './tracking_rules.js';
 
 /**
  * Builds the flat catalog list SQL query (`CatalogMediaRow`: 1 row per physical media unit in `game_releases`).
@@ -787,6 +788,7 @@ export function buildTargetedCompanionByCrcQuery(
   const hasManualCol = userId ? 'COALESCE(ugr.has_manual, 0)' : '0';
   return `
     SELECT r.id, r.game_id, r.region, r.variants, r.also_released_as, r.rom_name, r.rom_crc,
+           COALESCE(r.image_url, g.image_url) as image_url,
            ${hasMediaCol} as has_media, ${ownershipCol} as ownership_status, r.release_date,
            ${hasCaseCol} as has_case, ${hasManualCol} as has_manual,
            g.title as game_title, g.platform_id
@@ -815,6 +817,7 @@ export function buildTargetedCompanionByCrcBatchQuery(
   const hasManualCol = userId ? 'COALESCE(ugr.has_manual, 0)' : '0';
   return `
     SELECT r.id, r.game_id, r.region, r.variants, r.also_released_as, r.rom_name, r.rom_crc,
+           COALESCE(r.image_url, g.image_url) as image_url,
            ${hasMediaCol} as has_media, ${ownershipCol} as ownership_status, r.release_date,
            ${hasCaseCol} as has_case, ${hasManualCol} as has_manual,
            g.title as game_title, g.platform_id
@@ -837,6 +840,7 @@ export function buildTargetedCompanionByGameIdQuery(
   const hasManualCol = userId ? 'COALESCE(ugr.has_manual, 0)' : '0';
   return `
     SELECT r.id, r.game_id, r.region, r.variants, r.also_released_as, r.rom_name, r.rom_crc,
+           COALESCE(r.image_url, g.image_url) as image_url,
            ${hasMediaCol} as has_media, ${ownershipCol} as ownership_status, r.release_date,
            ${hasCaseCol} as has_case, ${hasManualCol} as has_manual,
            g.title as game_title, g.platform_id
@@ -862,6 +866,7 @@ export function buildTargetedCompanionByTitleQuery(
   const hasManualCol = userId ? 'COALESCE(ugr.has_manual, 0)' : '0';
   return `
     SELECT r.id, r.game_id, r.region, r.variants, r.also_released_as, r.rom_name, r.rom_crc,
+           COALESCE(r.image_url, g.image_url) as image_url,
            ${hasMediaCol} as has_media, ${ownershipCol} as ownership_status, r.release_date,
            ${hasCaseCol} as has_case, ${hasManualCol} as has_manual,
            g.title as game_title, g.platform_id
@@ -887,6 +892,7 @@ export function buildTargetedCompanionByIgdbIdQuery(
   const hasManualCol = userId ? 'COALESCE(ugr.has_manual, 0)' : '0';
   return `
     SELECT r.id, r.game_id, r.region, r.variants, r.also_released_as, r.rom_name, r.rom_crc,
+           COALESCE(r.image_url, g.image_url) as image_url,
            ${hasMediaCol} as has_media, ${ownershipCol} as ownership_status, r.release_date,
            ${hasCaseCol} as has_case, ${hasManualCol} as has_manual,
            g.title as game_title, g.platform_id,
@@ -913,6 +919,7 @@ export function buildTargetedCompanionByVersionParentQuery(
   const hasManualCol = userId ? 'COALESCE(ugr.has_manual, 0)' : '0';
   return `
     SELECT r.id, r.game_id, r.region, r.variants, r.also_released_as, r.rom_name, r.rom_crc,
+           COALESCE(r.image_url, g.image_url) as image_url,
            ${hasMediaCol} as has_media, ${ownershipCol} as ownership_status, r.release_date,
            ${hasCaseCol} as has_case, ${hasManualCol} as has_manual,
            g.title as game_title, g.platform_id,
@@ -943,6 +950,7 @@ export function buildVersionParentChildrenCompanionQuery(
     : `g.title >= ? COLLATE NOCASE AND g.title < ? COLLATE NOCASE AND +g.platform_id = ?`;
   return `
     SELECT r.id, r.game_id, r.region, r.variants, r.also_released_as, r.rom_name, r.rom_crc,
+           COALESCE(r.image_url, g.image_url) as image_url,
            ${hasMediaCol} as has_media, ${ownershipCol} as ownership_status, r.release_date,
            ${hasCaseCol} as has_case, ${hasManualCol} as has_manual,
            g.title as game_title, g.platform_id,
@@ -963,6 +971,7 @@ export function buildVersionParentChildrenCompanionQuery(
 
 export const PLATFORM_RELEASES_FOR_COMPANION_QUERY = `
     SELECT r.id, r.game_id, r.region, r.variants, r.also_released_as, r.rom_name, r.rom_crc,
+           COALESCE(r.image_url, g.image_url) as image_url,
            0 as has_media, 0 as ownership_status, r.release_date,
            0 as has_case, 0 as has_manual,
            g.title as game_title, g.platform_id
@@ -1156,6 +1165,7 @@ export interface CompanionDiscCandidateRow {
   also_released_as?: string | null;
   rom_name: string | null;
   rom_crc: string | null;
+  image_url?: string | null;
   has_media: number;
   ownership_status: number;
   release_date: string | null;
@@ -1182,6 +1192,7 @@ export interface SharedMediaReleaseLink {
   region: string | null;
   variants: string | null;
   rom_name: string | null;
+  image_url?: string | null;
   ownership_status: number;
   has_media: number;
 }
@@ -1576,6 +1587,7 @@ export function enrichGameDetailWithCompanionsAndVouchers(
           region: sup.region,
           variants: sup.variants,
           rom_name: sup.rom_name,
+          image_url: sup.image_url ?? null,
           ownership_status: sup.ownership_status,
           has_media: sup.has_media,
         });
@@ -1628,6 +1640,7 @@ export function enrichGameDetailWithCompanionsAndVouchers(
             region: boxCand.region,
             variants: boxCand.variants,
             rom_name: boxCand.rom_name,
+            image_url: boxCand.image_url ?? null,
             ownership_status: boxCand.ownership_status,
             has_media: boxCand.has_media,
           });
@@ -1657,6 +1670,7 @@ export function enrichGameDetailWithCompanionsAndVouchers(
             region: cand.region,
             variants: cand.variants,
             rom_name: cand.rom_name,
+            image_url: cand.image_url ?? null,
             ownership_status: cand.ownership_status,
             has_media: cand.has_media,
           });
@@ -1709,6 +1723,7 @@ export function enrichGameDetailWithCompanionsAndVouchers(
           region: partCand.region,
           variants: partCand.variants,
           rom_name: partCand.rom_name,
+          image_url: partCand.image_url ?? null,
           ownership_status: partCand.ownership_status,
           has_media: partCand.has_media,
         });
@@ -1783,6 +1798,7 @@ export function enrichGameDetailWithCompanionsAndVouchers(
           region: cand.region,
           variants: cand.variants,
           rom_name: cand.rom_name,
+          image_url: cand.image_url ?? null,
           ownership_status: cand.ownership_status,
           has_media: cand.has_media,
         });
@@ -1803,16 +1819,16 @@ export function enrichGameDetailWithCompanionsAndVouchers(
     /\b(?:download\s+code|download\s+only|download\s+is\s+required|free\s+downloads?\s+from\s+e?shop|full\s+game\s+download|only\s+on\s+cart|voucher|patch\s+is\s+required|none\s+of\s+the\s+(?:two|three)\s+games)\b/i;
 
   for (const rel of game.releases) {
+    const rawComments = String(rel['comments'] ?? '').trim();
+    if (!rawComments) continue;
     const relSource = String(rel['source'] ?? rel['verified_source'] ?? '')
       .trim()
       .toLowerCase();
-    if (relSource !== 'nintendo_revised') continue;
-    const rawComments = String(rel['comments'] ?? '').trim();
-    if (!rawComments) continue;
-    if (
-      NINTENDO_REVISED_VOUCHER_RE.test(rawComments) &&
-      !voucherNotes.includes(rawComments)
-    ) {
+    const isVoucherComment =
+      relSource === 'nintendo_revised'
+        ? NINTENDO_REVISED_VOUCHER_RE.test(rawComments)
+        : hasVoucherOrCodeInBoxNote(rawComments);
+    if (isVoucherComment && !voucherNotes.includes(rawComments)) {
       voucherNotes.push(rawComments);
     }
   }

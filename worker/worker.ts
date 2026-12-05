@@ -48,7 +48,6 @@ import {
   syncWorkerBroadCatalogPopulation,
   syncWorkerIgdbSeriesAndCanonical,
   syncWorkerUnmatchedIgdbRetry,
-  syncWorkerWatchedSeriesDiscovery,
 } from './sync_igdb_catalog';
 import { handleFetch } from './http_routes';
 
@@ -203,7 +202,6 @@ export {
   reconcileIgdbGroupCanonicalSeries,
   syncWorkerUnmatchedIgdbRetry,
   syncWorkerIgdbSeriesAndCanonical,
-  syncWorkerWatchedSeriesDiscovery,
   syncWorkerBroadCatalogPopulation,
 } from './sync_igdb_catalog';
 
@@ -669,35 +667,18 @@ export default {
             };
           });
           break;
-        case 8:
         case 14:
-        case 20:
-          await runGatedIngestion('watched_series_discovery', async () => {
-            const sdRes = await syncWorkerWatchedSeriesDiscovery(env);
-            await env.DB.prepare(
-              `INSERT INTO sync_state (key, value, updated_at)
-               VALUES ('watched_series_discovery_last_run', datetime('now'), datetime('now'))
-               ON CONFLICT(key) DO UPDATE SET value = datetime('now'), updated_at = datetime('now')`,
-            ).run();
+          await runGatedIngestion('retail_backcatalog', async () => {
+            const bcRes = await syncWorkerRetailBackCatalog(env);
             return {
-              silent: Boolean(sdRes.skipped && sdRes.ingestedGames === 0),
-              summary: `Scanned ${sdRes.seriesScanned} watched series: ingested ${sdRes.ingestedGames} games / ${sdRes.ingestedReleases} releases, applied ${sdRes.rulesApplied} tracking rules (cursor ${sdRes.cursor})`,
-              details: sdRes,
+              silent: Boolean(bcRes.skipped && bcRes.itemsParsed === 0),
+              status: bcRes.error ? 'ERROR' : 'SUCCESS',
+              summary: bcRes.error
+                ? `Retail back-catalog failed (${bcRes.sliceLabel}): ${bcRes.error}`
+                : `Synced ${bcRes.sliceLabel} p.${bcRes.page}: +${bcRes.addedCanonical} / ~${bcRes.upgradedCanonical} / ~${bcRes.enrichedCanonical} canonical`,
+              details: bcRes,
             };
           });
-          if (utcHour === 14) {
-            await runGatedIngestion('retail_backcatalog', async () => {
-              const bcRes = await syncWorkerRetailBackCatalog(env);
-              return {
-                silent: Boolean(bcRes.skipped && bcRes.itemsParsed === 0),
-                status: bcRes.error ? 'ERROR' : 'SUCCESS',
-                summary: bcRes.error
-                  ? `Retail back-catalog failed (${bcRes.sliceLabel}): ${bcRes.error}`
-                  : `Synced ${bcRes.sliceLabel} p.${bcRes.page}: +${bcRes.addedCanonical} / ~${bcRes.upgradedCanonical} / ~${bcRes.enrichedCanonical} canonical`,
-                details: bcRes,
-              };
-            });
-          }
           break;
         case 9:
         case 21:

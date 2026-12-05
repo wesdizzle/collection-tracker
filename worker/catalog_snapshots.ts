@@ -1573,6 +1573,10 @@ export function buildGameDetailFromSnapshot(
         also_released_as: (r['also_released_as'] as string | null) ?? null,
         rom_name: (r['rom_name'] as string | null) ?? null,
         rom_crc: (r['rom_crc'] as string | null) ?? null,
+        image_url:
+          (r['image_url'] as string | null) ??
+          (parentGame['image_url'] as string | null) ??
+          null,
         has_media: ugr ? Number(ugr['has_media'] ?? 0) : 0,
         ownership_status: ugr ? Number(ugr['ownership_status'] ?? 0) : 0,
         release_date: (r['release_date'] as string | null) ?? null,
@@ -3312,13 +3316,6 @@ export async function getBroadCatalogSeedStatus(
     selfHealedRulesTotal: number;
     lastRunAt: string | null;
   };
-  seriesDiscovery: {
-    cursor: number;
-    totalSeriesRules: number;
-    seriesScannedTotal: number;
-    discoveredGamesTotal: number;
-    lastRunAt: string | null;
-  };
   upstreamSources: {
     boutiquePreOrdersUpdatedAt: string | null;
     retailPreOrdersUpdatedAt: string | null;
@@ -3366,12 +3363,6 @@ export async function getBroadCatalogSeedStatus(
   let nsCollectorsUpdatedAt: string | null = null;
   let amiiboCatalogUpdatedAt: string | null = null;
   let catalogChunksUpdatedAt: string | null = null;
-  let seriesDiscoveryCursor = 0;
-  let seriesDiscoveryStats = {
-    seriesScannedTotal: 0,
-    discoveredGamesTotal: 0,
-    lastRunAt: null as string | null,
-  };
   let workerPlanTier: WorkerPlanTier = 'paid';
   let catalogDelivery: {
     mode: 'd1-edge-cache';
@@ -3412,8 +3403,6 @@ export async function getBroadCatalogSeedStatus(
          'amiibo_catalog_hash',
          'catalog_chunks_state',
          'catalog_manifest_v1',
-         'watched_series_discovery_cursor',
-         'watched_series_discovery_stats',
          'worker_plan_tier',
          'worker_dat_sync_stats',
          'worker_dat_retro_cursor',
@@ -3522,26 +3511,6 @@ export async function getBroadCatalogSeedStatus(
         } catch {
           // ignore malformed JSON
         }
-      } else if (row.key === 'watched_series_discovery_cursor') {
-        const parsed = parseInt(row.value, 10);
-        if (Number.isFinite(parsed) && parsed >= 0) {
-          seriesDiscoveryCursor = parsed;
-        }
-      } else if (row.key === 'watched_series_discovery_stats') {
-        try {
-          const parsed = JSON.parse(row.value) as {
-            seriesScannedTotal?: number;
-            discoveredGamesTotal?: number;
-            lastRunAt?: string | null;
-          };
-          seriesDiscoveryStats = {
-            seriesScannedTotal: Number(parsed?.seriesScannedTotal) || 0,
-            discoveredGamesTotal: Number(parsed?.discoveredGamesTotal) || 0,
-            lastRunAt: parsed?.lastRunAt || row.updated_at || null,
-          };
-        } catch {
-          // ignore malformed JSON
-        }
       } else if (row.key === 'catalog_coverage_stats') {
         try {
           const parsedCov = JSON.parse(row.value) as CatalogCoverageStats;
@@ -3561,42 +3530,32 @@ export async function getBroadCatalogSeedStatus(
   let canonicalMaxId = 0;
   let pendingCanonicalRows = 0;
   let maxGameStableId = 0;
-  let totalSeriesRules = 0;
   const tailerConfig = getCanonicalTailerConfig(workerPlanTier);
   if (includeTableBounds) {
     try {
-      const [minRow, maxRow, pendingRow, gameMaxRow, seriesCountRow] =
-        await Promise.all([
-          env.DB.prepare(
-            'SELECT COALESCE(MIN(id), 0) as min_id FROM canonical_releases',
-          ).first<{ min_id: number }>(),
-          env.DB.prepare(
-            'SELECT COALESCE(MAX(id), 0) as max_id FROM canonical_releases',
-          ).first<{ max_id: number }>(),
-          env.DB.prepare(
-            `SELECT COUNT(*) as cnt
+      const [minRow, maxRow, pendingRow, gameMaxRow] = await Promise.all([
+        env.DB.prepare(
+          'SELECT COALESCE(MIN(id), 0) as min_id FROM canonical_releases',
+        ).first<{ min_id: number }>(),
+        env.DB.prepare(
+          'SELECT COALESCE(MAX(id), 0) as max_id FROM canonical_releases',
+        ).first<{ max_id: number }>(),
+        env.DB.prepare(
+          `SELECT COUNT(*) as cnt
              FROM canonical_releases
              WHERE id > ?
                AND NOT (COALESCE(source, '') = 'nintendo_revised' AND (region = 'World' OR region IS NULL) AND serial_code IS NULL)`,
-          )
-            .bind(cursor)
-            .first<{ cnt: number }>(),
-          env.DB.prepare(
-            'SELECT COALESCE(MAX(stable_id), 0) as max_stable_id FROM games',
-          ).first<{ max_stable_id: number }>(),
-          env.DB.prepare(
-            `SELECT COUNT(DISTINCT TRIM(match_value)) as cnt
-             FROM user_tracking_rules
-             WHERE rule_type = 'series' AND is_ignored = 0 AND TRIM(match_value) != ''`,
-          )
-            .first<{ cnt: number }>()
-            .catch(() => ({ cnt: 0 })),
-        ]);
+        )
+          .bind(cursor)
+          .first<{ cnt: number }>(),
+        env.DB.prepare(
+          'SELECT COALESCE(MAX(stable_id), 0) as max_stable_id FROM games',
+        ).first<{ max_stable_id: number }>(),
+      ]);
       canonicalMinId = Number(minRow?.min_id) || 0;
       canonicalMaxId = Number(maxRow?.max_id) || 0;
       pendingCanonicalRows = Number(pendingRow?.cnt) || 0;
       maxGameStableId = Number(gameMaxRow?.max_stable_id) || 0;
-      totalSeriesRules = Number(seriesCountRow?.cnt) || 0;
     } catch {
       // Minimal test schemas may omit canonical_releases or platforms
     }
@@ -3621,13 +3580,6 @@ export async function getBroadCatalogSeedStatus(
       updatedTotal: igdbRollingStats.updatedTotal,
       selfHealedRulesTotal: igdbRollingStats.selfHealedRulesTotal,
       lastRunAt: igdbRollingStats.lastRunAt,
-    },
-    seriesDiscovery: {
-      cursor: seriesDiscoveryCursor,
-      totalSeriesRules,
-      seriesScannedTotal: seriesDiscoveryStats.seriesScannedTotal,
-      discoveredGamesTotal: seriesDiscoveryStats.discoveredGamesTotal,
-      lastRunAt: seriesDiscoveryStats.lastRunAt,
     },
     upstreamSources: {
       boutiquePreOrdersUpdatedAt,

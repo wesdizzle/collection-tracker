@@ -344,6 +344,9 @@ export async function attachReleasesToExistingCatalogGame(
     region: string | null;
     variants?: string | null;
     romName?: string | null;
+    romCrc?: string | null;
+    serialCode?: string | null;
+    notes?: string | null;
     canonicalReleaseId?: number | null;
     verifiedSource?: string | null;
   }>;
@@ -407,6 +410,9 @@ export async function attachReleasesToExistingCatalogGame(
     region: string | null;
     variants?: string | null;
     romName?: string | null;
+    romCrc?: string | null;
+    serialCode?: string | null;
+    notes?: string | null;
     canonicalReleaseId?: number | null;
     verifiedSource?: string | null;
   }> = [];
@@ -563,6 +569,9 @@ export async function attachReleasesToExistingCatalogGame(
       region: relRegion,
       variants: rawRelVariants,
       romName: rel.romName ?? null,
+      romCrc: rel.romCrc ?? null,
+      serialCode: rel.serialCode ?? null,
+      notes: rel.notes ?? null,
       canonicalReleaseId: rel.canonicalReleaseId ?? null,
       verifiedSource: rel.verifiedSource ?? null,
     });
@@ -672,6 +681,9 @@ export async function insertCatalogGameWithReleases(
     region: string | null;
     variants?: string | null;
     romName?: string | null;
+    romCrc?: string | null;
+    serialCode?: string | null;
+    notes?: string | null;
     canonicalReleaseId?: number | null;
     verifiedSource?: string | null;
   }>;
@@ -783,6 +795,9 @@ export async function insertCatalogGameWithReleases(
     region: string | null;
     variants?: string | null;
     romName?: string | null;
+    romCrc?: string | null;
+    serialCode?: string | null;
+    notes?: string | null;
     canonicalReleaseId?: number | null;
     verifiedSource?: string | null;
   }> = [];
@@ -872,6 +887,9 @@ export async function insertCatalogGameWithReleases(
       region: relRegion,
       variants: relVariants,
       romName: rel.romName ?? null,
+      romCrc: rel.romCrc ?? null,
+      serialCode: rel.serialCode ?? null,
+      notes: rel.notes ?? null,
       canonicalReleaseId: rel.canonicalReleaseId ?? null,
       verifiedSource: rel.verifiedSource ?? null,
     });
@@ -2705,22 +2723,34 @@ export async function mergeDuplicateGameIntoTarget(
     version_parent_igdb_id?: number | null;
     bundle_parent_id?: number | null;
     metadata_json?: string | null;
+    image_url?: string | null;
   }
   const gameStructById = new Map<number, MergeGameStructRow>();
   const platformTitleNorms = new Set<string>();
   try {
-    const [pairRes, platTitlesRes] = await Promise.all([
-      env.DB.prepare(
+    let pairRes;
+    try {
+      pairRes = await env.DB.prepare(
+        `SELECT stable_id, igdb_id, version_parent_igdb_id, bundle_parent_id, metadata_json, image_url
+         FROM games
+         WHERE stable_id IN (?, ?)`,
+      )
+        .bind(params.sourceStableId, params.targetStableId)
+        .all<MergeGameStructRow>();
+    } catch {
+      pairRes = await env.DB.prepare(
         `SELECT stable_id, igdb_id, version_parent_igdb_id, bundle_parent_id, metadata_json
          FROM games
          WHERE stable_id IN (?, ?)`,
       )
         .bind(params.sourceStableId, params.targetStableId)
-        .all<MergeGameStructRow>(),
-      env.DB.prepare(`SELECT title FROM games WHERE platform_id = ?`)
-        .bind(params.platformId)
-        .all<{ title: string }>(),
-    ]);
+        .all<MergeGameStructRow>();
+    }
+    const platTitlesRes = await env.DB.prepare(
+      `SELECT title FROM games WHERE platform_id = ?`,
+    )
+      .bind(params.platformId)
+      .all<{ title: string }>();
     for (const r of pairRes.results || []) {
       gameStructById.set(r.stable_id, r);
     }
@@ -2867,14 +2897,20 @@ export async function mergeDuplicateGameIntoTarget(
   const extractedEdition =
     params.extractedVariantOverride ||
     extractPhysicalEditionForVariant(params.sourceTitle).edition;
+  const sourceImageUrl = srcStruct?.image_url?.trim() || null;
+  const targetImageUrl = tgtStruct?.image_url?.trim() || null;
+  const preservedEditionImageUrl =
+    sourceImageUrl && sourceImageUrl !== targetImageUrl ? sourceImageUrl : null;
   let writesUsed = 0;
   let movedReleases = 0;
   let dedupedReleases = 0;
 
   for (const sr of srcRels) {
-    const effSrVar = isStorefrontExistenceSource(sr.verified_source)
-      ? null
-      : sr.variants || extractedEdition || null;
+    const effSrVar =
+      isStorefrontExistenceSource(sr.verified_source) &&
+      !(params.allowVersionParentMerge && extractedEdition)
+        ? null
+        : sr.variants || extractedEdition || null;
     const existingTargetRel =
       (sr.canonical_release_id != null
         ? tgtByCanonId.get(sr.canonical_release_id)
@@ -2893,6 +2929,22 @@ export async function mergeDuplicateGameIntoTarget(
           sr.rom_crc.trim().toUpperCase() === tr.rom_crc.trim().toUpperCase();
         if (!compatibleCrc) {
           return false;
+        }
+        if (params.allowVersionParentMerge && extractedEdition) {
+          if (
+            isCoarseExistenceSource(tr.verified_source) &&
+            !isCoarseExistenceSource(sr.verified_source)
+          ) {
+            return true;
+          }
+          const effTrVar = isStorefrontExistenceSource(tr.verified_source)
+            ? null
+            : tr.variants || null;
+          return Boolean(
+            effTrVar &&
+            effSrVar &&
+            effSrVar.toLowerCase() === effTrVar.toLowerCase(),
+          );
         }
         if (
           isCoarseExistenceSource(sr.verified_source) ||
@@ -3088,7 +3140,11 @@ export async function mergeDuplicateGameIntoTarget(
       const nextNotes = existingTargetRel.notes || sr.notes || null;
       const nextReleaseDate =
         existingTargetRel.release_date || sr.release_date || null;
-      const nextImageUrl = existingTargetRel.image_url || sr.image_url || null;
+      const nextImageUrl =
+        existingTargetRel.image_url ||
+        sr.image_url ||
+        (nextVariants ? preservedEditionImageUrl : null) ||
+        null;
 
       const metaChanged =
         upgradeCanonicalId !==
@@ -3193,13 +3249,17 @@ export async function mergeDuplicateGameIntoTarget(
       dedupedReleases++;
     } else {
       const srcIsStorefront = isStorefrontExistenceSource(sr.verified_source);
-      const composedMovedVariant = srcIsStorefront
-        ? null
-        : composeMergedReleaseVariant(
-            sr.variants ?? null,
-            extractedEdition,
-            params.targetTitle,
-          );
+      const composedMovedVariant =
+        srcIsStorefront && !(params.allowVersionParentMerge && extractedEdition)
+          ? null
+          : composeMergedReleaseVariant(
+              sr.variants ?? null,
+              extractedEdition,
+              params.targetTitle,
+            );
+      const movedImageUrl =
+        sr.image_url ||
+        (composedMovedVariant ? preservedEditionImageUrl : null);
       const srCrcUpper = (sr.rom_crc || '').trim().toUpperCase();
       let movedOk = false;
       if (!srCrcUpper || !tgtCrcOwner.has(srCrcUpper)) {
@@ -3207,12 +3267,14 @@ export async function mergeDuplicateGameIntoTarget(
           await env.DB.prepare(
             `UPDATE game_releases
              SET game_id = ?,
-                 variants = ?
+                 variants = ?,
+                 image_url = COALESCE(image_url, ?)
              WHERE id = ? AND game_id = ?`,
           )
             .bind(
               params.targetStableId,
               composedMovedVariant,
+              movedImageUrl,
               sr.id,
               params.sourceStableId,
             )
@@ -3228,6 +3290,7 @@ export async function mergeDuplicateGameIntoTarget(
         const movedRow: MergeReleaseRow = {
           ...sr,
           variants: composedMovedVariant,
+          image_url: movedImageUrl ?? sr.image_url ?? null,
         };
         tgtRels.push(movedRow);
         if (sr.canonical_release_id != null) {

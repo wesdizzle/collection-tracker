@@ -159,6 +159,7 @@ import {
 } from './oidc_users';
 import {
   applyReactiveSeriesAutoTracking,
+  clearSatisfiedSiblingSeekingReleases,
   clearSeekingReleasesForPlatform,
   clearSeekingReleasesForSeries,
   loadIgnoredPlatformsByUser,
@@ -178,7 +179,6 @@ import {
   syncWorkerBroadCatalogPopulation,
   syncWorkerIgdbSeriesAndCanonical,
   syncWorkerUnmatchedIgdbRetry,
-  syncWorkerWatchedSeriesDiscovery,
 } from './sync_igdb_catalog';
 
 export async function handleFetch(
@@ -614,12 +614,13 @@ Disallow: /
         if (
           body.autoSeekReleaseScope !== undefined &&
           body.autoSeekReleaseScope !== 'one_per_game' &&
+          body.autoSeekReleaseScope !== 'unique_media' &&
           body.autoSeekReleaseScope !== 'all_releases'
         ) {
           return Response.json(
             {
               error:
-                "Invalid autoSeekReleaseScope: expected 'one_per_game' or 'all_releases'",
+                "Invalid autoSeekReleaseScope: expected 'one_per_game', 'unique_media', or 'all_releases'",
             },
             { status: 400 },
           );
@@ -1184,7 +1185,6 @@ Disallow: /
           runBatchNow?: boolean;
           runRollingRefreshNow?: boolean;
           runUnmatchedIgdbRetryNow?: boolean;
-          runSeriesDiscoveryNow?: boolean;
           runNsCollectorsNow?: boolean;
           runRetailPreOrdersNow?: boolean;
           runPs5DbNow?: boolean;
@@ -1199,7 +1199,6 @@ Disallow: /
         let batchResult: unknown = undefined;
         let rollingResult: unknown = undefined;
         let unmatchedRetryResult: unknown = undefined;
-        let seriesDiscoveryResult: unknown = undefined;
         let nsCollectorsResult: unknown = undefined;
         let retailPreOrdersResult: unknown = undefined;
         let ps5DbResult: unknown = undefined;
@@ -1219,10 +1218,6 @@ Disallow: /
         }
         if (body?.runUnmatchedIgdbRetryNow) {
           unmatchedRetryResult = await syncWorkerUnmatchedIgdbRetry(env);
-          await invalidateEdgeApiCache(request.url);
-        }
-        if (body?.runSeriesDiscoveryNow) {
-          seriesDiscoveryResult = await syncWorkerWatchedSeriesDiscovery(env);
           await invalidateEdgeApiCache(request.url);
         }
         if (body?.runNsCollectorsNow) {
@@ -1283,7 +1278,6 @@ Disallow: /
           batchResult,
           rollingResult,
           unmatchedRetryResult,
-          seriesDiscoveryResult,
           nsCollectorsResult,
           retailPreOrdersResult,
           ps5DbResult,
@@ -3143,6 +3137,7 @@ Disallow: /
         } else {
           // ownership_status, has_case, has_manual, or has_media on user_game_releases
           let toggledGameStableId: number | null = null;
+          const toggledReleaseRefs: Array<{ id: string; gameId: number }> = [];
           const release = (await env.DB.prepare(
             'SELECT id, game_id, region, variants, rom_name FROM game_releases WHERE id = ?',
           )
@@ -3183,6 +3178,10 @@ Disallow: /
                   getRomGroupingKey(r.rom_name) === targetKey,
               );
 
+              for (const r of matchingReleases) {
+                toggledReleaseRefs.push({ id: r.id, gameId: release.game_id });
+              }
+
               const statements = matchingReleases.map((r) =>
                 env.DB.prepare(
                   `INSERT INTO user_game_releases (user_id, release_id, ${field})
@@ -3196,6 +3195,10 @@ Disallow: /
                 await env.DB.batch(statements);
               }
             } else {
+              toggledReleaseRefs.push({
+                id: release.id,
+                gameId: release.game_id,
+              });
               await env.DB.prepare(
                 `INSERT INTO user_game_releases (user_id, release_id, ${field})
                    VALUES (?, ?, ?)
@@ -3237,6 +3240,9 @@ Disallow: /
                 field === 'has_case' ||
                 field === 'has_manual'
               ) {
+                for (const r of typedReleases) {
+                  toggledReleaseRefs.push({ id: r.id, gameId: game.stable_id });
+                }
                 const statements = typedReleases.map((r) =>
                   env.DB.prepare(
                     `INSERT INTO user_game_releases (user_id, release_id, ${field})
@@ -3248,6 +3254,10 @@ Disallow: /
                 );
                 await env.DB.batch(statements);
               } else {
+                toggledReleaseRefs.push({
+                  id: typedReleases[0].id,
+                  gameId: game.stable_id,
+                });
                 await env.DB.prepare(
                   `INSERT INTO user_game_releases (user_id, release_id, ${field})
                      VALUES (?, ?, ?)
@@ -3266,6 +3276,10 @@ Disallow: /
                 );
               }
               const releaseId = `${id}-default`;
+              toggledReleaseRefs.push({
+                id: releaseId,
+                gameId: game.stable_id,
+              });
               await env.DB.prepare(
                 `INSERT OR IGNORE INTO game_releases (id, game_id, region)
                    VALUES (?, ?, ?)`,
@@ -3285,6 +3299,21 @@ Disallow: /
             }
           }
 
+          let clearedSeekingReleaseIds: string[] = [];
+          if (
+            field === 'ownership_status' &&
+            (Number(normalizedStatus) === 1 ||
+              Number(normalizedStatus) === 3) &&
+            toggledReleaseRefs.length > 0
+          ) {
+            clearedSeekingReleaseIds =
+              await clearSatisfiedSiblingSeekingReleases(
+                env,
+                currentUserId,
+                toggledReleaseRefs,
+              );
+          }
+
           if (
             field === 'ownership_status' &&
             Number(normalizedStatus) > 0 &&
@@ -3296,6 +3325,18 @@ Disallow: /
               toggledGameStableId,
             );
           }
+
+          await invalidateEdgeApiCache(request.url, {
+            userId: currentUserId,
+            username: sessionUser?.username,
+          });
+          await markDbDirty(env, 'games', id);
+          return Response.json({
+            success: true,
+            ...(clearedSeekingReleaseIds.length > 0
+              ? { clearedSeekingReleaseIds }
+              : {}),
+          });
         }
       } else {
         // Toys update: verify toy exists in catalog first
@@ -3818,6 +3859,35 @@ Disallow: /
       if (statements.length > 0) {
         for (let i = 0; i < statements.length; i += 100) {
           await env.DB.batch(statements.slice(i, i + 100));
+        }
+
+        const ownedTargetIds = Array.from(
+          new Set([
+            ...Array.from(allToIdsSet),
+            ...Array.from(declarationMap.keys()),
+          ]),
+        );
+        if (ownedTargetIds.length > 0) {
+          const refs: Array<{ id: string; gameId: number }> = [];
+          for (let i = 0; i < ownedTargetIds.length; i += 80) {
+            const chunk = ownedTargetIds.slice(i, i + 80);
+            const ph = chunk.map(() => '?').join(', ');
+            const { results: relRows } = await env.DB.prepare(
+              `SELECT id, game_id FROM game_releases WHERE id IN (${ph})`,
+            )
+              .bind(...chunk)
+              .all<{ id: string; game_id: number }>();
+            for (const row of relRows || []) {
+              refs.push({ id: row.id, gameId: Number(row.game_id) });
+            }
+          }
+          if (refs.length > 0) {
+            await clearSatisfiedSiblingSeekingReleases(
+              env,
+              currentUserId,
+              refs,
+            );
+          }
         }
 
         await invalidateEdgeApiCache(request.url, {

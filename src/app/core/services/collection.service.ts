@@ -714,7 +714,6 @@ export class CollectionService implements OnDestroy {
   public updateCatalogSeedControl(payload: {
     runBatchNow?: boolean;
     runRollingRefreshNow?: boolean;
-    runSeriesDiscoveryNow?: boolean;
     runNsCollectorsNow?: boolean;
     runRetailPreOrdersNow?: boolean;
     runWorkerDatsNow?: boolean;
@@ -2153,9 +2152,13 @@ export class CollectionService implements OnDestroy {
     id: string,
     type: 'game' | 'toy',
     status: number,
-  ): Observable<unknown> {
+  ): Observable<{ success?: boolean; clearedSeekingReleaseIds?: string[] }> {
     const blocked = this.checkDegradedReadOnly();
-    if (blocked) return blocked;
+    if (blocked)
+      return blocked as Observable<{
+        success?: boolean;
+        clearedSeekingReleaseIds?: string[];
+      }>;
     if (this._isPublicView()) {
       return throwError(() => new Error('Cannot modify public collection'));
     }
@@ -2166,21 +2169,29 @@ export class CollectionService implements OnDestroy {
       );
     }
     return this.http
-      .post('/api/collection/toggle', {
+      .post<{
+        success?: boolean;
+        clearedSeekingReleaseIds?: string[];
+      }>('/api/collection/toggle', {
         id,
         type,
         status,
         field: 'ownership_status',
       })
       .pipe(
-        tap(() => {
+        tap((res) => {
           if (type === 'game') {
+            const clearedSet = new Set(res?.clearedSeekingReleaseIds ?? []);
             this._games.update((games) =>
-              games.map((g) =>
-                g.id === id || g.game_id === id
-                  ? { ...g, ownership_status: status }
-                  : g,
-              ),
+              games.map((g) => {
+                if (g.id === id || g.game_id === id) {
+                  return { ...g, ownership_status: status };
+                }
+                if (clearedSet.size > 0 && clearedSet.has(g.id)) {
+                  return { ...g, ownership_status: 0 };
+                }
+                return g;
+              }),
             );
           } else {
             this._toys.update((toys) =>

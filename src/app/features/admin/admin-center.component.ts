@@ -120,7 +120,6 @@ export class AdminCenterComponent implements OnInit, OnDestroy {
     payload: {
       runBatchNow?: boolean;
       runRollingRefreshNow?: boolean;
-      runSeriesDiscoveryNow?: boolean;
       runNsCollectorsNow?: boolean;
       runRetailPreOrdersNow?: boolean;
       runWorkerDatsNow?: boolean;
@@ -168,15 +167,6 @@ export class AdminCenterComponent implements OnInit, OnDestroy {
       (s) =>
         `Rolling IGDB self-heal check completed (offset ${s.igdbRolling.cursorOffset}).`,
       'Failed to run rolling IGDB refresh.',
-    );
-  }
-
-  public async triggerSeriesDiscoveryNow(): Promise<void> {
-    await this.runPipelineControlAction(
-      { runSeriesDiscoveryNow: true },
-      (s) =>
-        `Watched-series discovery completed (cursor ${s.seriesDiscovery.cursor}).`,
-      'Failed to run watched-series discovery.',
     );
   }
 

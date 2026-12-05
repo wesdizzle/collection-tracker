@@ -16,6 +16,7 @@ import { ItemDetailComponent } from './item-detail.component';
 import { CollectionService } from '../../../../core/services/collection.service';
 import {
   Game,
+  GameRelease,
   Toy,
   PlayStatus,
 } from '../../../../core/models/collection.models';
@@ -1713,6 +1714,81 @@ describe('ItemDetailComponent', () => {
       expect(text).toContain('Publisher: Special Reserve Games');
       expect(text).toContain('Complete on cart');
       expect(text).toContain('Download updates to version 2.0.3');
+    });
+
+    it('renders thumbnails, fallback Standard label, full ownership badges on other_releases & shared_media_releases, and clears satisfied siblings immediately on toggle', async () => {
+      vi.spyOn(collectionService, 'canShowPersonalState').mockReturnValue(true);
+      const siblingRelease: GameRelease = {
+        id: '3105-7',
+        game_id: 3105,
+        title: 'Resident Evil Village',
+        region: 'USA',
+        variants: 'Gold Edition',
+        image_url: 'https://images.igdb.com/cover/co5qwq.jpg',
+        comments:
+          "Single-use digital voucher for Winters' Expansion & Trauma Pack",
+        has_media: 0,
+        ownership_status: 2,
+      };
+      const baseGame: Game = {
+        ...mockGame,
+        id: '3105-1',
+        stable_id: 3105,
+        game_id: '3105',
+        title: 'Resident Evil Village',
+        image_url: 'https://images.igdb.com/cover/coab9q.jpg',
+        ownership_status: 2,
+        other_releases: [siblingRelease],
+        shared_media_releases: [
+          {
+            id: '59598-1',
+            game_id: 59598,
+            stable_id: 59598,
+            title: 'Resident Evil Village: Gold Edition (Complete)',
+            region: 'USA',
+            image_url: 'https://images.igdb.com/cover/co5qwq.jpg',
+            ownership_status: 3,
+            has_media: 0,
+          },
+        ],
+      };
+      vi.spyOn(collectionService, 'getGameById').mockReturnValue(of(baseGame));
+
+      paramMapSubject.next(convertToParamMap({ id: '3105', type: 'game' }));
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      const compiled = fixture.nativeElement as HTMLElement;
+      const otherThumb = compiled.querySelector(
+        '.other-release-row img.constituent-thumb',
+      ) as HTMLImageElement | null;
+      expect(otherThumb?.getAttribute('src')).toBe(
+        'https://images.igdb.com/cover/co5qwq.jpg',
+      );
+      const sharedThumb = compiled.querySelector(
+        '.shared-backup-banner img.shared-link-thumb',
+      ) as HTMLImageElement | null;
+      expect(sharedThumb?.getAttribute('src')).toBe(
+        'https://images.igdb.com/cover/co5qwq.jpg',
+      );
+      const text = compiled.textContent || '';
+      expect(text).toContain('Gold Edition');
+      expect(text).toContain('Code in Box');
+      expect(text).toContain('Seeking');
+      expect(text).toContain('Ordered');
+
+      vi.spyOn(collectionService, 'showOptions').mockImplementation(
+        (_t, _m, _opts, onSelect) => onSelect(1),
+      );
+      vi.spyOn(collectionService, 'toggleOwnership').mockReturnValue(
+        of({ success: true, clearedSeekingReleaseIds: ['3105-7'] }),
+      );
+
+      component.onEditOwnership(baseGame, 'game');
+      fixture.detectChanges();
+      expect(component.game()?.other_releases?.[0].ownership_status).toBe(0);
+      expect(compiled.textContent || '').toContain('Unowned');
     });
   });
 });

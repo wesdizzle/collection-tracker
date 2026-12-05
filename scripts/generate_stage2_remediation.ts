@@ -49,6 +49,7 @@ import {
 import {
   TrackingRuleCandidateRelease,
   TrackingRuleDefinition,
+  buildReleaseMediaSlotMap,
   selectTrackingRuleTargetsForGame,
 } from '../shared/tracking_rules.js';
 import { auditSqlCost, auditSqlDataInvariants } from './d1_cost_guard.js';
@@ -1737,7 +1738,7 @@ function applySharedTrackingRulesAndDirtyFlags(db: Database.Database): number {
     const relsByGame = new Map<number, TrackingRuleCandidateRelease[]>();
     const allRels = db
       .prepare(
-        `SELECT id, game_id, region, variants, rom_name, canonical_release_id, verified_source
+        `SELECT id, game_id, region, variants, rom_name, rom_crc, serial_code, notes, canonical_release_id, verified_source
          FROM game_releases`,
       )
       .all() as Array<{
@@ -1746,6 +1747,9 @@ function applySharedTrackingRulesAndDirtyFlags(db: Database.Database): number {
       region: string | null;
       variants: string | null;
       rom_name: string | null;
+      rom_crc: string | null;
+      serial_code: string | null;
+      notes: string | null;
       canonical_release_id: number | null;
       verified_source: string | null;
     }>;
@@ -1756,6 +1760,9 @@ function applySharedTrackingRulesAndDirtyFlags(db: Database.Database): number {
         region: r.region,
         variants: r.variants,
         romName: r.rom_name,
+        romCrc: r.rom_crc,
+        serialCode: r.serial_code,
+        notes: r.notes,
         canonicalReleaseId: r.canonical_release_id,
         verifiedSource: r.verified_source,
       });
@@ -1820,6 +1827,8 @@ function applySharedTrackingRulesAndDirtyFlags(db: Database.Database): number {
       }>;
 
       const queuedOnePerGame = new Set<number>();
+      const queuedUniqueMediaSlots = new Set<string>();
+      const slotMapCacheByGame = new Map<number, Map<string, string>>();
       for (const p of userPairs) {
         const siblingPid = getHardwareRevisionSiblingPlatformId(p.platformId);
         const normItemTitle = normalizeTitleForMatching(p.itemTitle);
@@ -1854,6 +1863,34 @@ function applySharedTrackingRulesAndDirtyFlags(db: Database.Database): number {
             continue;
           }
           queuedOnePerGame.add(p.gameStableId);
+        } else if (p.releaseScope === 'unique_media') {
+          const slotUniqueKey = `${p.gameStableId}::${p.mediaSlotKey ?? p.releaseId}`;
+          if (queuedUniqueMediaSlots.has(slotUniqueKey)) continue;
+          let slotIds = p.siblingSlotReleaseIds;
+          if (!slotIds) {
+            const gameRels = relsByGame.get(p.gameStableId) || [];
+            let sMap = slotMapCacheByGame.get(p.gameStableId);
+            if (!sMap) {
+              sMap = buildReleaseMediaSlotMap(gameRels);
+              slotMapCacheByGame.set(p.gameStableId, sMap);
+            }
+            const tgtRel = gameRels.find((r) => r.id === p.releaseId);
+            const tgtSlot = sMap.get(p.releaseId) ?? 'base';
+            slotIds = tgtRel
+              ? gameRels
+                  .filter(
+                    (r) =>
+                      (sMap!.get(r.id) ?? 'base') === tgtSlot &&
+                      ((!r.region && !tgtRel.region) ||
+                        regionsOverlap(r.region, tgtRel.region)),
+                  )
+                  .map((r) => r.id)
+              : [p.releaseId];
+          }
+          if (slotIds.some((rid) => (existingStatusByRel.get(rid) ?? 0) > 0)) {
+            continue;
+          }
+          queuedUniqueMediaSlots.add(slotUniqueKey);
         } else {
           const st = existingStatusByRel.get(p.releaseId);
           if (st !== undefined && st !== 0) continue;

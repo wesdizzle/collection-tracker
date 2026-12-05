@@ -459,6 +459,25 @@ describe('ProfileModalComponent', () => {
       autoSeekReleaseScope: 'all_releases',
     });
 
+    updateProfileSpy.mockReturnValueOnce(
+      of({
+        id: 1,
+        username: 'tester',
+        role: 'admin',
+        isPublic: false,
+        homeRegion: 'USA',
+        displayName: null,
+        bio: null,
+        autoSeekRegionScope: 'any',
+        autoSeekReleaseScope: 'unique_media',
+      }),
+    );
+    component.onChangeAutoSeekReleaseScope('unique_media');
+    expect(component.autoSeekReleaseScope()).toBe('unique_media');
+    expect(updateProfileSpy).toHaveBeenCalledWith({
+      autoSeekReleaseScope: 'unique_media',
+    });
+
     const refreshSpy = vi
       .spyOn(collectionService, 'refreshAll')
       .mockResolvedValue();

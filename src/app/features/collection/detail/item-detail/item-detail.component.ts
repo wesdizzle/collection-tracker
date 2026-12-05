@@ -65,6 +65,10 @@ import {
   getVerificationSourceLink,
   VerificationSourceLink,
 } from '../../../../../../shared/verification_links';
+import {
+  extractExplicitMediaRevisionToken,
+  hasVoucherOrCodeInBoxNote,
+} from '../../../../../../shared/tracking_rules';
 
 @Component({
   selector: 'app-item-detail',
@@ -832,6 +836,33 @@ export class ItemDetailComponent {
     }
   }
 
+  getOwnershipStatusLabel(status?: number | null): string {
+    switch (status) {
+      case 1:
+        return 'Owned';
+      case 4:
+        return 'Priority Seeking';
+      case 2:
+        return 'Seeking';
+      case 3:
+        return 'Ordered';
+      default:
+        return 'Unowned';
+    }
+  }
+
+  getReleaseMediaBadge(other: GameRelease): string | null {
+    if (hasVoucherOrCodeInBoxNote(other.comments)) {
+      return 'Code in Box';
+    }
+    if (
+      extractExplicitMediaRevisionToken(other.variants, other.rom_name) !== null
+    ) {
+      return 'Distinct Revision';
+    }
+    return null;
+  }
+
   getPlayStatusIconName(status: PlayStatus): IconName {
     switch (status) {
       case PlayStatus.Unplayed:
@@ -886,14 +917,40 @@ export class ItemDetailComponent {
         const numVal = Number(value);
         this.collectionService
           .toggleOwnership(item.id, type, numVal)
-          .subscribe(() => {
+          .subscribe((res) => {
             item.ownership_status = numVal;
-            this.itemOverride.set({ ...item, ownership_status: numVal });
+            const clearedSet = new Set(res?.clearedSeekingReleaseIds ?? []);
             if (type === 'game') {
+              const gItem = item as Game;
+              const nextOther =
+                clearedSet.size > 0 && gItem.other_releases
+                  ? gItem.other_releases.map((rel) =>
+                      clearedSet.has(rel.id)
+                        ? { ...rel, ownership_status: 0 }
+                        : rel,
+                    )
+                  : gItem.other_releases;
+              const nextReleases =
+                clearedSet.size > 0 && gItem.releases
+                  ? gItem.releases.map((rel) =>
+                      clearedSet.has(rel.id)
+                        ? { ...rel, ownership_status: 0 }
+                        : rel,
+                    )
+                  : gItem.releases;
+              if (nextOther) gItem.other_releases = nextOther;
+              if (nextReleases) gItem.releases = nextReleases;
+              this.itemOverride.set({
+                ...gItem,
+                ownership_status: numVal,
+                ...(nextOther ? { other_releases: nextOther } : {}),
+                ...(nextReleases ? { releases: nextReleases } : {}),
+              });
               this.collectionService.patchGameOptimistic(item.id, {
                 ownership_status: numVal,
               });
             } else {
+              this.itemOverride.set({ ...item, ownership_status: numVal });
               this.collectionService.patchToyOptimistic(item.id, {
                 ownership_status: numVal,
               });

@@ -25,9 +25,13 @@ import {
 import { computeGameCanonicalSeriesWithSource } from '../shared/canonical_series';
 import { RetailDealItem } from '../shared/retail';
 import {
+  type AutoSeekReleaseScope,
+  type TrackingRuleCandidateRelease,
   TrackingRuleGameInput,
+  buildReleaseMediaSlotMap,
   isTrackingReleaseSourceVerified,
   normalizeAutoSeekReleaseScope,
+  selectSatisfiedSiblingSeekingReleaseIds,
   selectTrackingRuleTargetsForGame,
 } from '../shared/tracking_rules';
 import {
@@ -162,7 +166,7 @@ export async function applyReactiveSeriesAutoTracking(
   try {
     let autoTrack = 1;
     let homeRegion = 'USA';
-    let releaseScope: 'one_per_game' | 'all_releases' = 'one_per_game';
+    let releaseScope: AutoSeekReleaseScope = 'one_per_game';
     let defaultRegionScope: 'home' | 'any' = 'home';
     try {
       const userRow = await env.DB.prepare(
@@ -291,6 +295,7 @@ export async function applyReactiveSeriesAutoTracking(
     const { results: seriesReleases } = await env.DB.prepare(
       `SELECT g.stable_id, g.id as game_slug, g.platform_id, g.igdb_id, g.title, g.collections, g.franchises,
               r.id as release_id, COALESCE(r.region, g.region) as region, r.variants, r.rom_name,
+              r.rom_crc, r.serial_code, r.notes,
               r.canonical_release_id, r.verified_source,
               COALESCE(ugr.ownership_status, 0) as ownership_status
        FROM games g
@@ -312,6 +317,9 @@ export async function applyReactiveSeriesAutoTracking(
         region: string | null;
         variants: string | null;
         rom_name: string | null;
+        rom_crc: string | null;
+        serial_code: string | null;
+        notes: string | null;
         canonical_release_id: number | null;
         verified_source: string | null;
         ownership_status: number;
@@ -363,6 +371,9 @@ export async function applyReactiveSeriesAutoTracking(
         region: string | null;
         variants: string | null;
         rom_name: string | null;
+        rom_crc: string | null;
+        serial_code: string | null;
+        notes: string | null;
         canonical_release_id: number | null;
         verified_source: string | null;
         ownership_status: number;
@@ -435,6 +446,9 @@ export async function applyReactiveSeriesAutoTracking(
             region: r.region,
             canonicalReleaseId: r.canonical_release_id,
             romName: r.rom_name,
+            romCrc: r.rom_crc,
+            serialCode: r.serial_code,
+            notes: r.notes,
             isSourceVerified: Boolean(
               r.verified_source && r.verified_source.trim().length > 0,
             ),
@@ -461,6 +475,51 @@ export async function applyReactiveSeriesAutoTracking(
           ).bind(userId, chosen.release_id, targetStatus),
         );
         addedItems.push({ stableId, releaseId: chosen.release_id });
+      } else if (releaseScope === 'unique_media') {
+        const candidateInputs: TrackingRuleCandidateRelease[] = rels.map(
+          (r) => ({
+            id: r.release_id,
+            region: r.region,
+            variants: r.variants,
+            romName: r.rom_name,
+            romCrc: r.rom_crc,
+            serialCode: r.serial_code,
+            notes: r.notes,
+            canonicalReleaseId: r.canonical_release_id,
+            verifiedSource: r.verified_source,
+          }),
+        );
+        const slotMap = buildReleaseMediaSlotMap(candidateInputs);
+        const chosenBySlot: typeof matchingRels = [];
+        for (const cand of matchingRels) {
+          const candSlot = slotMap.get(cand.release_id) ?? 'base';
+          const alreadyPicked = chosenBySlot.some(
+            (prev) =>
+              (slotMap.get(prev.release_id) ?? 'base') === candSlot &&
+              ((!prev.region && !cand.region) ||
+                regionsOverlap(prev.region, cand.region)),
+          );
+          if (alreadyPicked) continue;
+          const slotSatisfied = rels.some(
+            (other) =>
+              Number(other.ownership_status) > 0 &&
+              (slotMap.get(other.release_id) ?? 'base') === candSlot &&
+              ((!other.region && !cand.region) ||
+                regionsOverlap(other.region, cand.region)),
+          );
+          if (slotSatisfied) continue;
+          chosenBySlot.push(cand);
+          statements.push(
+            env.DB.prepare(
+              `INSERT INTO user_game_releases (user_id, release_id, ownership_status, has_media)
+               VALUES (?, ?, ?, 0)
+               ON CONFLICT(user_id, release_id) DO UPDATE SET
+                 ownership_status = excluded.ownership_status
+               WHERE user_game_releases.ownership_status = 0`,
+            ).bind(userId, cand.release_id, targetStatus),
+          );
+          addedItems.push({ stableId, releaseId: cand.release_id });
+        }
       } else {
         for (const chosen of matchingRels) {
           if (Number(chosen.ownership_status) > 0) continue;
@@ -1012,12 +1071,100 @@ export async function evaluateTrackingRulesForNewGames(
     const seenAlertGameKeys = new Set<string>();
     for (const [uid, pairs] of pairsByUser.entries()) {
       const releaseIdsToCheck = new Set<string>();
+      const existingMultiGameIds = new Set<number>();
       for (const p of pairs) {
         releaseIdsToCheck.add(p.releaseId);
-        if (p.releaseScope === 'one_per_game') {
+        if (
+          p.releaseScope === 'one_per_game' ||
+          p.releaseScope === 'unique_media'
+        ) {
           for (const rid of p.allGameReleaseIds) {
             releaseIdsToCheck.add(rid);
           }
+          if (
+            p.releaseScope === 'unique_media' &&
+            p.allGameReleaseIds.some(
+              (rid) => !(p.siblingSlotReleaseIds ?? []).includes(rid),
+            )
+          ) {
+            existingMultiGameIds.add(p.gameStableId);
+          }
+        }
+      }
+      const existingSlotSiblingsByTargetKey = new Map<string, string[]>();
+      if (existingMultiGameIds.size > 0) {
+        try {
+          const dbRelsByGame = new Map<
+            number,
+            Array<
+              TrackingRuleCandidateRelease & {
+                id: string;
+              }
+            >
+          >();
+          const gids = Array.from(existingMultiGameIds);
+          for (let i = 0; i < gids.length; i += 80) {
+            const chunk = gids.slice(i, i + 80);
+            const ph = chunk.map(() => '?').join(',');
+            const relRes = await env.DB.prepare(
+              `SELECT id, game_id, region, variants, rom_name, rom_crc, serial_code, notes, verified_source
+               FROM game_releases
+               WHERE game_id IN (${ph})`,
+            )
+              .bind(...chunk)
+              .all<{
+                id: string;
+                game_id: number;
+                region: string | null;
+                variants: string | null;
+                rom_name: string | null;
+                rom_crc: string | null;
+                serial_code: string | null;
+                notes: string | null;
+                verified_source: string | null;
+              }>();
+            for (const r of relRes.results || []) {
+              releaseIdsToCheck.add(r.id);
+              let list = dbRelsByGame.get(r.game_id);
+              if (!list) {
+                list = [];
+                dbRelsByGame.set(r.game_id, list);
+              }
+              list.push({
+                id: r.id,
+                region: r.region,
+                variants: r.variants,
+                romName: r.rom_name,
+                romCrc: r.rom_crc,
+                serialCode: r.serial_code,
+                notes: r.notes,
+                verifiedSource: r.verified_source,
+              });
+            }
+          }
+          for (const p of pairs) {
+            if (p.releaseScope !== 'unique_media') continue;
+            const fullRels = dbRelsByGame.get(p.gameStableId);
+            if (!fullRels || fullRels.length === 0) continue;
+            const slotMap = buildReleaseMediaSlotMap(fullRels);
+            const targetRel = fullRels.find((r) => r.id === p.releaseId);
+            if (!targetRel) continue;
+            const targetSlot = slotMap.get(targetRel.id) ?? 'base';
+            const sibIds = fullRels
+              .filter(
+                (r) =>
+                  (slotMap.get(r.id) ?? 'base') === targetSlot &&
+                  ((!r.region && !targetRel.region) ||
+                    regionsOverlap(r.region, targetRel.region)),
+              )
+              .map((r) => r.id);
+            existingSlotSiblingsByTargetKey.set(
+              `${p.gameStableId}::${p.releaseId}`,
+              sibIds,
+            );
+          }
+        } catch {
+          // Minimal test schemas may omit some game_releases columns
         }
       }
       const uniqueReleaseIds = Array.from(releaseIdsToCheck);
@@ -1064,6 +1211,7 @@ export async function evaluateTrackingRulesForNewGames(
         // Minimal test mocks without full games/game_releases columns
       }
       const queuedOnePerGame = new Set<number>();
+      const queuedUniqueMediaSlots = new Set<string>();
       for (const p of pairs) {
         const siblingPid = getHardwareRevisionSiblingPlatformId(p.platformId);
         const normItemTitle = normalizeTitleForMatching(p.itemTitle);
@@ -1100,6 +1248,18 @@ export async function evaluateTrackingRulesForNewGames(
           );
           if (hasAnyActive) continue;
           queuedOnePerGame.add(p.gameStableId);
+        } else if (p.releaseScope === 'unique_media') {
+          const slotUniqueKey = `${p.gameStableId}::${p.mediaSlotKey ?? p.releaseId}`;
+          if (queuedUniqueMediaSlots.has(slotUniqueKey)) continue;
+          const slotIds = existingSlotSiblingsByTargetKey.get(
+            `${p.gameStableId}::${p.releaseId}`,
+          ) ??
+            p.siblingSlotReleaseIds ?? [p.releaseId];
+          const hasSlotActive = slotIds.some(
+            (rid) => (existingStatusByRel.get(rid) ?? 0) > 0,
+          );
+          if (hasSlotActive) continue;
+          queuedUniqueMediaSlots.add(slotUniqueKey);
         } else {
           const existingStatus = existingStatusByRel.get(p.releaseId);
           if (existingStatus !== undefined && existingStatus !== 0) {
@@ -1148,6 +1308,158 @@ export async function evaluateTrackingRulesForNewGames(
     return statements.length;
   } catch {
     return 0;
+  }
+}
+
+/**
+ * Automatically clears satisfied `Seeking (2)` sibling releases (`ownership_status = 0`)
+ * when a release transitions to `Owned (1)` or `Ordered (3)`, honoring the user's
+ * `auto_seek_release_scope` (`one_per_game` or `unique_media`) while preserving
+ * `Owned (1)`, `Ordered (3)`, and `Priority Seeking (4)`.
+ */
+export async function clearSatisfiedSiblingSeekingReleases(
+  env: Env,
+  userId: number,
+  toggledReleases: Array<{ id: string; gameId: number }>,
+): Promise<string[]> {
+  if (!userId || !toggledReleases || toggledReleases.length === 0) return [];
+  try {
+    let rawScope: string | null = 'one_per_game';
+    try {
+      const userRow = await env.DB.prepare(
+        "SELECT COALESCE(auto_seek_release_scope, 'one_per_game') as auto_seek_release_scope FROM users WHERE id = ?",
+      )
+        .bind(userId)
+        .first<{ auto_seek_release_scope: string }>();
+      rawScope = userRow?.auto_seek_release_scope ?? 'one_per_game';
+    } catch {
+      rawScope = 'one_per_game';
+    }
+    const scope = normalizeAutoSeekReleaseScope(rawScope);
+    if (scope === 'all_releases') return [];
+
+    const gameIds = Array.from(
+      new Set(toggledReleases.map((r) => r.gameId).filter((g) => g > 0)),
+    );
+    if (gameIds.length === 0) return [];
+
+    interface SiblingReleaseRow {
+      id: string;
+      game_id: number;
+      region: string | null;
+      variants: string | null;
+      rom_name: string | null;
+      rom_crc?: string | null;
+      serial_code?: string | null;
+      notes?: string | null;
+      verified_source?: string | null;
+    }
+
+    const allReleasesByGame = new Map<number, SiblingReleaseRow[]>();
+    const allCandidateIds: string[] = [];
+
+    for (let i = 0; i < gameIds.length; i += 80) {
+      const chunk = gameIds.slice(i, i + 80);
+      const ph = chunk.map(() => '?').join(',');
+      let rows: SiblingReleaseRow[] = [];
+      try {
+        const res = await env.DB.prepare(
+          `SELECT id, game_id, region, variants, rom_name, rom_crc, serial_code, notes, verified_source
+           FROM game_releases
+           WHERE game_id IN (${ph})`,
+        )
+          .bind(...chunk)
+          .all<SiblingReleaseRow>();
+        rows = res.results || [];
+      } catch {
+        const res = await env.DB.prepare(
+          `SELECT id, game_id, region, variants, rom_name
+           FROM game_releases
+           WHERE game_id IN (${ph})`,
+        )
+          .bind(...chunk)
+          .all<SiblingReleaseRow>();
+        rows = res.results || [];
+      }
+      for (const r of rows) {
+        allCandidateIds.push(r.id);
+        let list = allReleasesByGame.get(r.game_id);
+        if (!list) {
+          list = [];
+          allReleasesByGame.set(r.game_id, list);
+        }
+        list.push(r);
+      }
+    }
+
+    if (allCandidateIds.length === 0) return [];
+
+    const statusByRelId = new Map<string, number>();
+    for (let i = 0; i < allCandidateIds.length; i += 80) {
+      const chunk = allCandidateIds.slice(i, i + 80);
+      const ph = chunk.map(() => '?').join(',');
+      const res = await env.DB.prepare(
+        `SELECT release_id, ownership_status
+         FROM user_game_releases
+         WHERE user_id = ? AND release_id IN (${ph})`,
+      )
+        .bind(userId, ...chunk)
+        .all<{ release_id: string; ownership_status: number }>();
+      for (const row of res.results || []) {
+        statusByRelId.set(row.release_id, Number(row.ownership_status || 0));
+      }
+    }
+
+    const toggledSet = new Set(toggledReleases.map((r) => r.id));
+    const clearedSet = new Set<string>();
+
+    for (const toggled of toggledReleases) {
+      const gameRels = allReleasesByGame.get(toggled.gameId) || [];
+      const toggledRow = gameRels.find((r) => r.id === toggled.id);
+      if (!toggledRow) continue;
+
+      const relInputs = gameRels.map((r) => ({
+        id: r.id,
+        region: r.region,
+        variants: r.variants,
+        romName: r.rom_name,
+        romCrc: r.rom_crc ?? null,
+        serialCode: r.serial_code ?? null,
+        notes: r.notes ?? null,
+        verifiedSource: r.verified_source ?? null,
+        ownershipStatus: statusByRelId.get(r.id) ?? 0,
+      }));
+      const toggledInput = relInputs.find((r) => r.id === toggled.id);
+      if (!toggledInput) continue;
+
+      const satisfiedIds = selectSatisfiedSiblingSeekingReleaseIds({
+        scope,
+        toggledRelease: toggledInput,
+        allGameReleases: relInputs,
+      });
+      for (const sid of satisfiedIds) {
+        if (!toggledSet.has(sid)) {
+          clearedSet.add(sid);
+        }
+      }
+    }
+
+    const clearedIds = Array.from(clearedSet);
+    if (clearedIds.length > 0) {
+      const stmts = clearedIds.map((rid) =>
+        env.DB.prepare(
+          `UPDATE user_game_releases
+           SET ownership_status = 0
+           WHERE user_id = ? AND release_id = ? AND ownership_status = 2`,
+        ).bind(userId, rid),
+      );
+      for (let i = 0; i < stmts.length; i += 100) {
+        await env.DB.batch(stmts.slice(i, i + 100));
+      }
+    }
+    return clearedIds;
+  } catch {
+    return [];
   }
 }
 

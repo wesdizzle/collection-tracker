@@ -462,6 +462,10 @@ import {
                     <option value="one_per_game">
                       At least one release per game
                     </option>
+                    <option value="unique_media">
+                      Unique media only (skip packaging &amp; code-in-box
+                      variants)
+                    </option>
                     <option value="all_releases">
                       All releases &amp; editions (incl. revisions)
                     </option>
@@ -950,9 +954,9 @@ export class ProfileModalComponent implements OnInit {
   public publicProfile = this.collectionService.publicProfile;
   public autoTrackSeriesOnAdd = signal<boolean>(true);
   public autoSeekRegionScope = signal<'home' | 'any'>('home');
-  public autoSeekReleaseScope = signal<'one_per_game' | 'all_releases'>(
-    'one_per_game',
-  );
+  public autoSeekReleaseScope = signal<
+    'one_per_game' | 'unique_media' | 'all_releases'
+  >('one_per_game');
   public trackIndividualMedia = signal<boolean>(false);
   public trackingRules = signal<UserTrackingRule[]>([]);
   public pendingIgnoredPlatformIds = signal<Set<number>>(new Set<number>());
@@ -1162,7 +1166,9 @@ export class ProfileModalComponent implements OnInit {
         const releaseScope =
           user.autoSeekReleaseScope === 'all_releases'
             ? 'all_releases'
-            : 'one_per_game';
+            : user.autoSeekReleaseScope === 'unique_media'
+              ? 'unique_media'
+              : 'one_per_game';
         this.autoSeekRegionScope.set(regionScope);
         this.autoSeekReleaseScope.set(releaseScope);
         this.newRuleRegionScope = regionScope;
@@ -1185,7 +1191,9 @@ export class ProfileModalComponent implements OnInit {
           const releaseScope =
             current.autoSeekReleaseScope === 'all_releases'
               ? 'all_releases'
-              : 'one_per_game';
+              : current.autoSeekReleaseScope === 'unique_media'
+                ? 'unique_media'
+                : 'one_per_game';
           this.autoSeekRegionScope.set(regionScope);
           this.autoSeekReleaseScope.set(releaseScope);
           this.newRuleRegionScope = regionScope;
@@ -1291,10 +1299,14 @@ export class ProfileModalComponent implements OnInit {
   }
 
   public onChangeAutoSeekReleaseScope(
-    scope: 'one_per_game' | 'all_releases',
+    scope: 'one_per_game' | 'unique_media' | 'all_releases',
   ): void {
     const normalized =
-      scope === 'all_releases' ? 'all_releases' : 'one_per_game';
+      scope === 'all_releases'
+        ? 'all_releases'
+        : scope === 'unique_media'
+          ? 'unique_media'
+          : 'one_per_game';
     const prev = this.autoSeekReleaseScope();
     this.autoSeekReleaseScope.set(normalized);
     this.collectionService

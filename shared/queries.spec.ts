@@ -765,6 +765,83 @@ describe('resolveLocalizedReleaseTitle', () => {
           title: 'Bloodstained: Ritual of the Night - Deluxe On-Media',
         }),
       ]);
+
+      // Promote non-nintendo_revised voucher notes and preserve SharedMediaReleaseLink.image_url
+      const voucherGameObj: {
+        id: string;
+        stable_id: number;
+        title: string;
+        platform_id: number;
+        region: string;
+        releases: Array<Record<string, unknown>>;
+        voucher_notes?: string[];
+      } = {
+        id: '3105-7',
+        stable_id: 3105,
+        title: 'Resident Evil Village',
+        platform_id: 34,
+        region: 'USA',
+        releases: [
+          {
+            id: '3105-7',
+            source: 'retail_catalog',
+            comments:
+              "Single-use digital voucher for Winters' Expansion & Trauma Pack",
+          },
+          {
+            id: '3105-1',
+            source: 'dat',
+            comments: 'Complete on disc',
+          },
+        ],
+      };
+      enrichGameDetailWithCompanionsAndVouchers(voucherGameObj, []);
+      expect(voucherGameObj.voucher_notes).toEqual([
+        "Single-use digital voucher for Winters' Expansion & Trauma Pack",
+      ]);
+
+      db.exec(`
+        UPDATE games SET image_url = 'https://images.igdb.com/cover/co_bs_ce.jpg' WHERE stable_id = 11;
+      `);
+      const childWithCoverRows = db
+        .prepare(buildVersionParentChildrenCompanionQuery(null, false))
+        .all(
+          'bloodstained: ritual of the night',
+          'bloodstained: ritual of the night\uffff',
+          26,
+        ) as Array<Record<string, unknown>>;
+      const coverParentObj = {
+        id: '10',
+        stable_id: 10,
+        title: 'Bloodstained: Ritual of the Night',
+        platform_id: 26,
+        igdb_id: 10760,
+        region: 'USA',
+        releases: [{ id: '10-1', region: 'USA' }],
+      };
+      enrichGameDetailWithCompanionsAndVouchers(
+        coverParentObj,
+        childWithCoverRows as unknown as Parameters<
+          typeof enrichGameDetailWithCompanionsAndVouchers
+        >[1],
+      );
+      expect(
+        (
+          coverParentObj as {
+            shared_media_releases?: Array<{
+              stable_id?: number;
+              image_url?: string | null;
+            }>;
+          }
+        ).shared_media_releases,
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            stable_id: 11,
+            image_url: 'https://images.igdb.com/cover/co_bs_ce.jpg',
+          }),
+        ]),
+      );
     } finally {
       db.close();
     }

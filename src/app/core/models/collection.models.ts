@@ -94,6 +94,7 @@ export interface SharedMediaReleaseLink {
   region?: string | null;
   variants?: string | null;
   rom_name?: string | null;
+  image_url?: string | null;
   ownership_status: number;
   has_media: number;
 }
@@ -888,7 +889,8 @@ export function normalizeBudgetToken(token: string): string | null {
   return null;
 }
 
-export type AutoSeekReleaseScope = 'one_per_game' | 'all_releases';
+export type AutoSeekReleaseScope =
+  'one_per_game' | 'unique_media' | 'all_releases';
 export type AutoSeekRegionScope = 'home' | 'any';
 
 export interface UserProfile {
@@ -937,13 +939,6 @@ export interface CatalogSeedStatus {
     refreshedTotal: number;
     updatedTotal: number;
     selfHealedRulesTotal: number;
-    lastRunAt: string | null;
-  };
-  seriesDiscovery: {
-    cursor: number;
-    totalSeriesRules: number;
-    seriesScannedTotal: number;
-    discoveredGamesTotal: number;
     lastRunAt: string | null;
   };
   upstreamSources: {

@@ -710,6 +710,15 @@
                               "
                               class="jump-link-pill"
                             >
+                              @if (shared.image_url) {
+                                <img
+                                  class="shared-link-thumb"
+                                  [src]="shared.image_url"
+                                  [alt]="shared.title"
+                                  loading="lazy"
+                                  referrerpolicy="no-referrer"
+                                />
+                              }
                               <span class="flex items-center gap-xs"
                                 ><app-icon name="disc" [size]="12" />
                                 {{ shared.title }}</span
@@ -719,16 +728,39 @@
                                   >({{ shared.region }})</span
                                 >
                               }
-                              @if (
-                                collectionService.canShowPersonalState() &&
-                                shared.ownership_status === 1
-                              ) {
+                              @if (collectionService.canShowPersonalState()) {
                                 <span
-                                  class="text-2xs flex items-center gap-2xs"
-                                  title="Owned in collection"
-                                  ><app-icon name="check" [size]="12" />
-                                  Owned</span
+                                  class="compat-own-badge"
+                                  [class.is-owned]="
+                                    shared.ownership_status === 1
+                                  "
+                                  [class.is-ordered]="
+                                    shared.ownership_status === 3
+                                  "
+                                  [class.is-seeking]="
+                                    shared.ownership_status === 2 ||
+                                    shared.ownership_status === 4
+                                  "
+                                  [title]="
+                                    getOwnershipStatusLabel(
+                                      shared.ownership_status
+                                    )
+                                  "
                                 >
+                                  <app-icon
+                                    [name]="
+                                      getOwnershipStatusIconName(
+                                        shared.ownership_status
+                                      )
+                                    "
+                                    [size]="11"
+                                  />
+                                  {{
+                                    getOwnershipStatusLabel(
+                                      shared.ownership_status
+                                    )
+                                  }}
+                                </span>
                               }
                             </a>
                           }
@@ -764,44 +796,90 @@
                         <div
                           class="other-release-row flex flex-col md:flex-row md:items-center justify-between gap-sm p-sm rounded-md border border-outline-variant bg-surface-container-high"
                         >
-                          <div class="flex items-center gap-xs flex-wrap">
-                            @if (other.variants) {
-                              <span class="variant-badge">{{
-                                other.variants
-                              }}</span>
+                          <div class="flex items-center gap-sm flex-1">
+                            @if (other.image_url || g.image_url) {
+                              <img
+                                class="constituent-thumb"
+                                [src]="other.image_url || g.image_url"
+                                [alt]="other.title || g.title"
+                                loading="lazy"
+                                referrerpolicy="no-referrer"
+                              />
                             }
-                            @if (other.region) {
-                              <span class="variant-badge region-badge">{{
-                                other.region
-                              }}</span>
-                            }
-                            @if (other.serial_code) {
-                              <span
-                                class="variant-badge serial-badge font-mono"
-                                >{{ other.serial_code }}</span
-                              >
-                            }
-                            @if (other.title && other.title !== g.title) {
-                              <span
-                                class="release-title font-semibold text-xs text-on-surface"
-                                >{{ other.title }}</span
-                              >
-                            }
-                            @if (other.release_date) {
-                              <span class="release-year text-xs text-secondary"
-                                >({{ other.release_date | date: 'yyyy' }})</span
-                              >
-                            }
-                            @if (
-                              collectionService.canShowPersonalState() &&
-                              other.ownership_status === 1
-                            ) {
-                              <span
-                                class="text-2xs font-semibold flex items-center gap-2xs text-primary"
-                              >
-                                <app-icon name="check" [size]="12" /> Owned
-                              </span>
-                            }
+                            <div class="flex flex-col gap-2xs flex-1">
+                              <div class="flex items-center gap-xs flex-wrap">
+                                <span class="variant-badge">{{
+                                  other.variants || 'Standard'
+                                }}</span>
+                                @if (
+                                  getReleaseMediaBadge(other);
+                                  as mediaBadge
+                                ) {
+                                  <span class="variant-badge">{{
+                                    mediaBadge
+                                  }}</span>
+                                }
+                                @if (other.region) {
+                                  <span class="variant-badge region-badge">{{
+                                    other.region
+                                  }}</span>
+                                }
+                                @if (other.serial_code) {
+                                  <span
+                                    class="variant-badge serial-badge font-mono"
+                                    >{{ other.serial_code }}</span
+                                  >
+                                }
+                                @if (other.title && other.title !== g.title) {
+                                  <span
+                                    class="release-title font-semibold text-xs text-on-surface"
+                                    >{{ other.title }}</span
+                                  >
+                                }
+                                @if (other.release_date) {
+                                  <span
+                                    class="release-year text-xs text-secondary"
+                                    >({{
+                                      other.release_date | date: 'yyyy'
+                                    }})</span
+                                  >
+                                }
+                                @if (collectionService.canShowPersonalState()) {
+                                  <span
+                                    class="compat-own-badge"
+                                    [class.is-owned]="
+                                      other.ownership_status === 1
+                                    "
+                                    [class.is-ordered]="
+                                      other.ownership_status === 3
+                                    "
+                                    [class.is-seeking]="
+                                      other.ownership_status === 2 ||
+                                      other.ownership_status === 4
+                                    "
+                                  >
+                                    <app-icon
+                                      [name]="
+                                        getOwnershipStatusIconName(
+                                          other.ownership_status
+                                        )
+                                      "
+                                      [size]="11"
+                                    />
+                                    {{
+                                      getOwnershipStatusLabel(
+                                        other.ownership_status
+                                      )
+                                    }}
+                                  </span>
+                                }
+                              </div>
+                              @if (other.comments) {
+                                <div class="text-xs text-secondary">
+                                  {{ other.comments }}
+                                </div>
+                              }
+                            </div>
                           </div>
                           <a
                             [routerLink]="['/game', g.stable_id ?? other.id]"

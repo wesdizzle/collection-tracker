@@ -21,7 +21,7 @@ import { IconComponent } from '../../../shared/components/icon/icon.component';
 
 /**
  * Displays always-living catalog maintenance telemetry: canonical tailer & R2 catalog
- * rebuilds, rolling IGDB refresh, watched-series discovery, upstream physical feed
+ * rebuilds, rolling IGDB refresh, upstream physical feed
  * sync timestamps, and eBay 6h valuation cache quota.
  */
 @Component({
@@ -52,7 +52,6 @@ export class PipelineHealthComponent {
   readonly refresh = output<void>();
   readonly runSeedBatch = output<void>();
   readonly runRollingRefresh = output<void>();
-  readonly runSeriesDiscovery = output<void>();
   readonly runNsCollectors = output<void>();
   readonly runRetailPreOrders = output<void>();
   readonly runWorkerDats = output<void>();
@@ -214,34 +213,6 @@ export class PipelineHealthComponent {
           this.status()?.catalogDelivery?.updatedAt ||
           u.catalogChunksUpdatedAt ||
           'Pending',
-        tone: 'muted',
-      },
-    ];
-  });
-
-  readonly seriesDiscoveryKvItems = computed<readonly KitKvItem[]>(() => {
-    const s = this.status();
-    if (!s) return [];
-    return [
-      {
-        label: 'Active Series Rules',
-        value: String(s.seriesDiscovery.totalSeriesRules),
-      },
-      {
-        label: 'Series Cursor',
-        value: String(s.seriesDiscovery.cursor),
-      },
-      {
-        label: 'Series Scanned (Total)',
-        value: String(s.seriesDiscovery.seriesScannedTotal),
-      },
-      {
-        label: 'Games Discovered (Total)',
-        value: String(s.seriesDiscovery.discoveredGamesTotal),
-      },
-      {
-        label: 'Last Discovery Run',
-        value: s.seriesDiscovery.lastRunAt || 'Pending',
         tone: 'muted',
       },
     ];

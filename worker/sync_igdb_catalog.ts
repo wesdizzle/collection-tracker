@@ -1,17 +1,13 @@
 /**
- * Scheduled IGDB backfill, unmatched retry, watched-series discovery, and canonical catalog tailer.
+ * Scheduled IGDB backfill, unmatched retry, and canonical catalog tailer.
  */
 
 import {
-  isOfficialIGDBGame,
   parseGameMetadataOnce,
   resolveIgdbLocalizedCoverUrl,
   type IgdbLocalizationEntry,
 } from '../shared/queries';
-import {
-  getHardwareRevisionSiblingPlatformId,
-  normalizeLegacyPlatformId,
-} from '../shared/igdb_platforms';
+import { getHardwareRevisionSiblingPlatformId } from '../shared/igdb_platforms';
 import {
   isIgnoredFormatRelease,
   stripRomExtension,
@@ -19,7 +15,6 @@ import {
 import {
   CANONICAL_BUNDLES,
   CanonicalLinkingExclusivityGuard,
-  detectPhysicalReleaseStatus,
   findCanonicalBundle,
   findUpgradeableCoarseRelease,
   getCanonicalSourcePriority,
@@ -27,12 +22,11 @@ import {
   isCoarseReleaseSubsumedByExisting,
   isExistingReleaseCoveringCandidate,
   isIdenticalPhysicalMediaSignature,
-  isPlatformSourceComplete,
   isRedundantNullCrcReleaseForExisting,
   isStorefrontExistenceSource,
   isVariantRedundantWithTitleOrMedia,
+  normalizeSerialTokens,
   regionsOverlap,
-  CanonicalRelease,
 } from '../shared/canonical_releases';
 import {
   areCanonicalTitlesSequelCompatible,
@@ -70,20 +64,15 @@ import {
 import {
   classifyIgdbVersionParentEdition,
   extractIgdbCoverImageUrl,
-  extractIgdbPlatformIds,
   fetchIgdbMetadataForTitles,
-  IGDB_MULTIQUERY_MAX,
   IGDB_VERSION_PARENT_SELECT_FIELDS,
   type IgdbGameMeta,
-  type IgdbRelatedEditionRef,
   type IgdbReleaseDateEntry,
   type IgdbSearchCandidate,
   mergeMetadataJsonFields,
   normalizeIgdbGameLocalizations,
   queryIGDBEdge,
   resolveIgdbPlatformReleaseDate,
-  sanitizeIgdbSearchTerm,
-  shouldSuppressCrossGenBasePlatform,
   toIgdbGameMeta,
   type VersionParentMediaContext,
 } from './igdb_client';
@@ -97,7 +86,6 @@ import {
   allocateNextGameStableId,
   attachReleasesToExistingCatalogGame,
   expandPlatformsWithRevisionSiblings,
-  insertCatalogGameWithReleases,
   loadPlatformLookupMaps,
   mergeDuplicateGameIntoTarget,
   nextSequentialReleaseId,
@@ -110,6 +98,7 @@ import {
   isSeriesTrackable,
   promoteNewlyTrackableOwnedGames,
 } from './tracking_and_notifications';
+import { extractExplicitMediaRevisionToken } from '../shared/tracking_rules';
 
 /**
  * Refreshes a rolling window of up to 500 IGDB games per day (1 IGDB batch query)
@@ -399,6 +388,9 @@ async function healNewlyTrackableGames(
         region: string | null;
         variants?: string | null;
         romName?: string | null;
+        romCrc?: string | null;
+        serialCode?: string | null;
+        notes?: string | null;
         canonicalReleaseId?: number | null;
         verifiedSource?: string | null;
       }>
@@ -410,7 +402,7 @@ async function healNewlyTrackableGames(
       const ph = ids.map(() => '?').join(',');
 
       const relRes = await env.DB.prepare(
-        `SELECT id, game_id, region, variants, rom_name, canonical_release_id, verified_source FROM game_releases WHERE game_id IN (${ph})`,
+        `SELECT id, game_id, region, variants, rom_name, rom_crc, serial_code, notes, canonical_release_id, verified_source FROM game_releases WHERE game_id IN (${ph})`,
       )
         .bind(...ids)
         .all<{
@@ -419,6 +411,9 @@ async function healNewlyTrackableGames(
           region: string | null;
           variants: string | null;
           rom_name: string | null;
+          rom_crc: string | null;
+          serial_code: string | null;
+          notes: string | null;
           canonical_release_id: number | null;
           verified_source: string | null;
         }>();
@@ -434,6 +429,9 @@ async function healNewlyTrackableGames(
           region: rel.region,
           variants: rel.variants,
           romName: rel.rom_name,
+          romCrc: rel.rom_crc,
+          serialCode: rel.serial_code,
+          notes: rel.notes,
           canonicalReleaseId: rel.canonical_release_id,
           verifiedSource: rel.verified_source,
         });
@@ -1433,24 +1431,62 @@ export async function syncWorkerIgdbSeriesAndCanonical(
         )
           .bind(rawVpId, game.platform_id, game.stable_id)
           .first<{ stable_id: number; title: string }>());
-      if (existingBaseForVp && isPlatformSourceComplete(game.platform_id)) {
-        const [srcCrcsRes, baseCrcsRes] = await Promise.all([
-          env.DB.prepare(
-            `SELECT LOWER(rom_crc) AS crc FROM game_releases WHERE game_id = ? AND rom_crc IS NOT NULL AND rom_crc != ''`,
-          )
-            .bind(game.stable_id)
-            .all<{ crc: string }>(),
-          env.DB.prepare(
-            `SELECT LOWER(rom_crc) AS crc FROM game_releases WHERE game_id = ? AND rom_crc IS NOT NULL AND rom_crc != ''`,
-          )
-            .bind(existingBaseForVp.stable_id)
-            .all<{ crc: string }>(),
-        ]);
+      if (existingBaseForVp) {
+        interface VpMediaRow {
+          rom_crc: string | null;
+          serial_code?: string | null;
+          variants?: string | null;
+          verified_source?: string | null;
+          notes?: string | null;
+          rom_name?: string | null;
+        }
+        let srcRels: VpMediaRow[];
+        let baseRels: VpMediaRow[];
+        try {
+          const [srcRes, baseRes] = await Promise.all([
+            env.DB.prepare(
+              `SELECT rom_crc, serial_code, variants, verified_source, notes, rom_name
+               FROM game_releases
+               WHERE game_id = ?`,
+            )
+              .bind(game.stable_id)
+              .all<VpMediaRow>(),
+            env.DB.prepare(
+              `SELECT rom_crc, serial_code, variants, verified_source, notes, rom_name
+               FROM game_releases
+               WHERE game_id = ?`,
+            )
+              .bind(existingBaseForVp.stable_id)
+              .all<VpMediaRow>(),
+          ]);
+          srcRels = srcRes.results || [];
+          baseRels = baseRes.results || [];
+        } catch {
+          const [srcRes, baseRes] = await Promise.all([
+            env.DB.prepare(
+              `SELECT rom_crc FROM game_releases WHERE game_id = ?`,
+            )
+              .bind(game.stable_id)
+              .all<VpMediaRow>(),
+            env.DB.prepare(
+              `SELECT rom_crc FROM game_releases WHERE game_id = ?`,
+            )
+              .bind(existingBaseForVp.stable_id)
+              .all<VpMediaRow>(),
+          ]);
+          srcRels = srcRes.results || [];
+          baseRels = baseRes.results || [];
+        }
+
         const srcCrcs = new Set(
-          (srcCrcsRes.results || []).map((r) => r.crc).filter(Boolean),
+          srcRels
+            .map((r) => (r.rom_crc || '').trim().toLowerCase())
+            .filter(Boolean),
         );
         const baseCrcs = new Set(
-          (baseCrcsRes.results || []).map((r) => r.crc).filter(Boolean),
+          baseRels
+            .map((r) => (r.rom_crc || '').trim().toLowerCase())
+            .filter(Boolean),
         );
         if (srcCrcs.size > 0 && baseCrcs.size > 0) {
           const allMatchBase = Array.from(srcCrcs).every((c) =>
@@ -1459,6 +1495,53 @@ export async function syncWorkerIgdbSeriesAndCanonical(
           mediaContext = allMatchBase
             ? { sharesSingleBaseMedia: true }
             : { hasDivergentPhysicalMedia: true };
+        } else {
+          const srcSerials = new Set(
+            srcRels.flatMap((r) => normalizeSerialTokens(r.serial_code)),
+          );
+          const baseSerials = new Set(
+            baseRels.flatMap((r) => normalizeSerialTokens(r.serial_code)),
+          );
+          const serialOverlap = Array.from(srcSerials).some((tok) =>
+            baseSerials.has(tok),
+          );
+          if (serialOverlap) {
+            const isSwitchFamily =
+              game.platform_id === 26 || game.platform_id === 27;
+            if (!isSwitchFamily) {
+              mediaContext = { sharesSingleBaseMedia: true };
+            } else {
+              // Safe regex boundary: detects bounded Switch Nintendo Revised on-cart DLC/expansion phrasing.
+              const onCartDlcNoteRe =
+                /complete\s+on\s+cart|dlc\b[^.\n]{0,40}\bon\s+cart|expansion\b[^.\n]{0,40}\bon\s+cart|includes\s+dlc\s+on\s+cart/i;
+              const hasOnCartDlcNote = srcRels.some(
+                (r) =>
+                  (r.verified_source || '').trim().toLowerCase() ===
+                    'nintendo_revised' && onCartDlcNoteRe.test(r.notes || ''),
+              );
+              const baseRevTokens = new Set(
+                baseRels
+                  .map((r) =>
+                    extractExplicitMediaRevisionToken(r.variants, r.rom_name),
+                  )
+                  .filter((t): t is string => Boolean(t)),
+              );
+              const hasDivergentSwitchRev = srcRels.some((r) => {
+                const tok = extractExplicitMediaRevisionToken(
+                  r.variants,
+                  r.rom_name,
+                );
+                return Boolean(tok && !baseRevTokens.has(tok));
+              });
+              if (
+                fresh?.gameType !== 9 &&
+                !hasOnCartDlcNote &&
+                !hasDivergentSwitchRev
+              ) {
+                mediaContext = { sharesSingleBaseMedia: true };
+              }
+            }
+          }
         }
       }
     }
@@ -1843,778 +1926,6 @@ export async function syncWorkerIgdbSeriesAndCanonical(
     selfHealedRulesCount,
     updatedReleaseDatesCount: releaseDateUpdatesCount,
     cursorOffset: nextOffset,
-  };
-}
-
-/**
- * Rolling Watched-Series Discovery Cron (`watched_series_discovery`).
- * Discovers verified/likely physical console games in IGDB matching users' active
- * `rule_type = 'series'` rules, inserts missing games + releases, and triggers
- * tracking rule evaluation + watched-series Web Push notifications.
- */
-export async function syncWorkerWatchedSeriesDiscovery(
-  env: Env,
-  options?: { seriesLimit?: number },
-): Promise<{
-  skipped: boolean;
-  reason?: string;
-  seriesScanned: number;
-  ingestedGames: number;
-  ingestedReleases: number;
-  rulesApplied: number;
-  cursor: number;
-}> {
-  if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) {
-    return {
-      skipped: true,
-      reason: 'missing_igdb_credentials',
-      seriesScanned: 0,
-      ingestedGames: 0,
-      ingestedReleases: 0,
-      rulesApplied: 0,
-      cursor: 0,
-    };
-  }
-
-  const ruleSeriesRows = await env.DB.prepare(
-    `SELECT DISTINCT TRIM(match_value) AS series_name
-     FROM user_tracking_rules
-     WHERE rule_type = 'series' AND is_ignored = 0 AND TRIM(match_value) != ''
-     ORDER BY series_name COLLATE NOCASE ASC`,
-  ).all<{ series_name: string }>();
-
-  const allSeries = (ruleSeriesRows.results || [])
-    .map((r) => r.series_name)
-    .filter(Boolean);
-  if (allSeries.length === 0) {
-    return {
-      skipped: true,
-      reason: 'no_series_rules',
-      seriesScanned: 0,
-      ingestedGames: 0,
-      ingestedReleases: 0,
-      rulesApplied: 0,
-      cursor: 0,
-    };
-  }
-
-  let currentCursor = 0;
-  let prevStats = {
-    seriesScannedTotal: 0,
-    discoveredGamesTotal: 0,
-    lastRunAt: null as string | null,
-  };
-  try {
-    const { results: stateRows } = await env.DB.prepare(
-      `SELECT key, value FROM sync_state
-       WHERE key IN ('watched_series_discovery_cursor', 'watched_series_discovery_stats')`,
-    ).all<{ key: string; value: string }>();
-    for (const r of stateRows || []) {
-      if (r.key === 'watched_series_discovery_cursor') {
-        const n = parseInt(r.value, 10);
-        if (Number.isFinite(n) && n >= 0) currentCursor = n;
-      } else if (r.key === 'watched_series_discovery_stats') {
-        const parsed = JSON.parse(r.value) as typeof prevStats;
-        if (parsed && typeof parsed === 'object') {
-          prevStats = {
-            seriesScannedTotal: Number(parsed.seriesScannedTotal) || 0,
-            discoveredGamesTotal: Number(parsed.discoveredGamesTotal) || 0,
-            lastRunAt: parsed.lastRunAt ?? null,
-          };
-        }
-      }
-    }
-  } catch {
-    // Ignore sync_state fallback errors
-  }
-
-  const batchSize = Math.min(
-    IGDB_MULTIQUERY_MAX,
-    Math.max(1, options?.seriesLimit ?? IGDB_MULTIQUERY_MAX),
-  );
-  const startIdx = currentCursor % allSeries.length;
-  const batchSeries: string[] = [];
-  for (let i = 0; i < Math.min(batchSize, allSeries.length); i++) {
-    batchSeries.push(allSeries[(startIdx + i) % allSeries.length]);
-  }
-  const nextCursor = (startIdx + batchSeries.length) % allSeries.length;
-
-  const { byIgdbId: platformByIgdbId } = await loadPlatformLookupMaps(env);
-  const trackedIgdbIds = Array.from(platformByIgdbId.keys()).filter(
-    (id) => id > 0,
-  );
-  if (trackedIgdbIds.length === 0) {
-    return {
-      skipped: true,
-      reason: 'no_tracked_platforms',
-      seriesScanned: 0,
-      ingestedGames: 0,
-      ingestedReleases: 0,
-      rulesApplied: 0,
-      cursor: startIdx,
-    };
-  }
-
-  const igdbPlatformList = trackedIgdbIds.join(',');
-  const multiqueryBody = batchSeries
-    .map((seriesName, idx) => {
-      const term = sanitizeIgdbSearchTerm(seriesName);
-      return `query games "s${idx}" { fields name, cover.url, cover.image_id, first_release_date, platforms.id, platforms.name, summary, genres.name, url, collections.name, franchises.name, category, game_type, ${IGDB_VERSION_PARENT_SELECT_FIELDS}, alternative_names.name, alternative_names.comment, game_localizations.name, game_localizations.region, game_localizations.region.name, game_localizations.region.identifier, game_localizations.cover.image_id, release_dates.platform, release_dates.region, release_dates.release_region, release_dates.date, remasters.id, remasters.name, remasters.platforms, expanded_games.id, expanded_games.name, expanded_games.platforms, ports.id, ports.name, ports.platforms, dlcs, expansions, standalone_expansions, involved_companies.company.name, involved_companies.publisher; where (collections.name ~ *"${term}"* | franchises.name ~ *"${term}"*) & platforms = (${igdbPlatformList}); sort first_release_date desc; limit 50; };`;
-    })
-    .join('\n');
-
-  interface WatchedSeriesIgdbGame extends IgdbSearchCandidate {
-    category?: number;
-    game_type?: number;
-    involved_companies?: Array<{
-      company?: { name: string };
-      publisher?: boolean;
-    }>;
-  }
-
-  let mqResult: Array<{ name: string; result?: WatchedSeriesIgdbGame[] }>;
-  try {
-    mqResult = (await queryIGDBEdge(
-      'multiquery',
-      multiqueryBody,
-      env,
-    )) as Array<{
-      name: string;
-      result?: WatchedSeriesIgdbGame[];
-    }>;
-  } catch (err) {
-    console.warn('[WatchedSeriesDiscovery] IGDB multiquery failed:', err);
-    return {
-      skipped: true,
-      reason: 'igdb_query_failed',
-      seriesScanned: 0,
-      ingestedGames: 0,
-      ingestedReleases: 0,
-      rulesApplied: 0,
-      cursor: startIdx,
-    };
-  }
-
-  const candidates: Array<{
-    game: WatchedSeriesIgdbGame;
-    matchedSeries: string;
-  }> = [];
-  const seenCandIgdbIds = new Set<number>();
-  for (const entry of mqResult || []) {
-    // Safe regex boundary: strips series batch multiquery prefix (s0, s1, ...).
-    const idx = parseInt((entry.name || '').replace(/^s/, ''), 10);
-    const queriedSeries = Number.isFinite(idx) ? batchSeries[idx] : undefined;
-    if (!queriedSeries) continue;
-    const queriedLower = queriedSeries.trim().toLowerCase();
-
-    for (const g of entry.result || []) {
-      if (!g || !g.id || !g.name || !isOfficialIGDBGame(g)) continue;
-      if (seenCandIgdbIds.has(g.id)) continue;
-
-      const collectionsList =
-        g.collections?.map((c) => c.name.trim()).filter(Boolean) || [];
-      const franchisesList =
-        g.franchises?.map((f) => f.name.trim()).filter(Boolean) || [];
-      const collectionsStr = collectionsList.join(', ') || undefined;
-      const franchisesStr = franchisesList.join(', ') || undefined;
-      const computedSeries = computeGameCanonicalSeries({
-        title: g.name,
-        collections: collectionsStr,
-        franchises: franchisesStr,
-        collectionsList: collectionsList.length > 0 ? collectionsList : null,
-        franchisesList: franchisesList.length > 0 ? franchisesList : null,
-      });
-      const belongsToSeries =
-        Boolean(computedSeries) &&
-        computedSeries!.toLowerCase() === queriedLower;
-      if (!belongsToSeries) continue;
-
-      seenCandIgdbIds.add(g.id);
-      candidates.push({ game: g, matchedSeries: queriedSeries });
-    }
-  }
-
-  let ingestedGamesCount = 0;
-  let ingestedReleasesCount = 0;
-  let rulesApplied = 0;
-
-  if (candidates.length > 0) {
-    const allLookupIgdbIds = Array.from(
-      new Set(
-        candidates
-          .flatMap(({ game }) => [
-            game.id,
-            ...(typeof game.version_parent === 'object' &&
-            game.version_parent?.id
-              ? [game.version_parent.id]
-              : typeof game.version_parent === 'number'
-                ? [game.version_parent]
-                : []),
-            ...(game.remasters || []).map((r) =>
-              typeof r === 'number' ? r : r.id,
-            ),
-            ...(game.expanded_games || []).map((r) =>
-              typeof r === 'number' ? r : r.id,
-            ),
-            ...(game.ports || []).map((r) =>
-              typeof r === 'number' ? r : r.id,
-            ),
-          ])
-          .filter(
-            (id): id is number => typeof id === 'number' && Number.isFinite(id),
-          ),
-      ),
-    );
-    const candidateTitles = Array.from(
-      new Set(
-        candidates
-          .flatMap(({ game }) => [
-            game.name!,
-            typeof game.version_parent === 'object' && game.version_parent?.name
-              ? game.version_parent.name
-              : '',
-          ])
-          .filter(Boolean),
-      ),
-    );
-    const candidateNormTitles = Array.from(
-      new Set(
-        candidates
-          .flatMap(({ game }) => [
-            normalizeTitleForMatching(game.name || ''),
-            ...(typeof game.version_parent === 'object' &&
-            game.version_parent?.name
-              ? [normalizeTitleForMatching(game.version_parent.name)]
-              : []),
-            ...(game.alternative_names || []).map((a) =>
-              normalizeTitleForMatching(a.name || ''),
-            ),
-          ])
-          .filter(Boolean),
-      ),
-    );
-
-    const existingSet = new Set<string>();
-    const ownedRelatedPlatformSet = new Set<string>();
-
-    for (let i = 0; i < allLookupIgdbIds.length; i += 80) {
-      const chunk = allLookupIgdbIds.slice(i, i + 80);
-      const ph = chunk.map(() => '?').join(',');
-      const res = await env.DB.prepare(
-        `SELECT stable_id, igdb_id, platform_id, title FROM games WHERE igdb_id IN (${ph})`,
-      )
-        .bind(...chunk)
-        .all<{
-          stable_id: number;
-          igdb_id: number | null;
-          platform_id: number;
-          title: string;
-        }>();
-      for (const row of res.results || []) {
-        if (row.igdb_id) {
-          existingSet.add(`igdb-${row.igdb_id}-${row.platform_id}`);
-          ownedRelatedPlatformSet.add(`${row.igdb_id}::${row.platform_id}`);
-        }
-        existingSet.add(
-          `norm-${normalizeTitleForMatching(row.title)}-${row.platform_id}`,
-        );
-      }
-    }
-
-    for (let i = 0; i < candidateTitles.length; i += 80) {
-      const chunk = candidateTitles.slice(i, i + 80);
-      const ph = chunk.map(() => '?').join(',');
-      const res = await env.DB.prepare(
-        `SELECT platform_id, title FROM games WHERE (title COLLATE NOCASE) IN (${ph})`,
-      )
-        .bind(...chunk)
-        .all<{ platform_id: number; title: string }>();
-      for (const row of res.results || []) {
-        existingSet.add(
-          `norm-${normalizeTitleForMatching(row.title)}-${row.platform_id}`,
-        );
-      }
-    }
-
-    const canonicalByNorm = new Map<string, CanonicalRelease[]>();
-    for (let i = 0; i < candidateNormTitles.length; i += 80) {
-      const chunk = candidateNormTitles.slice(i, i + 80);
-      const ph = chunk.map(() => '?').join(',');
-      const res = await env.DB.prepare(
-        `SELECT id, platform_id, raw_title, normalized_title, region, variants, rom_name, rom_crc, serial_code, publisher, notes, source
-         FROM canonical_releases
-         WHERE normalized_title IN (${ph})`,
-      )
-        .bind(...chunk)
-        .all<CanonicalRelease>();
-      for (const cr of res.results || []) {
-        let list = canonicalByNorm.get(cr.normalized_title);
-        if (!list) {
-          list = [];
-          canonicalByNorm.set(cr.normalized_title, list);
-        }
-        list.push(cr);
-      }
-    }
-
-    const seenPlatformIds = new Set<number>();
-    for (const { game } of candidates) {
-      for (const igdbPid of extractIgdbPlatformIds(game.platforms)) {
-        const rawPlat = platformByIgdbId.get(igdbPid);
-        if (rawPlat) {
-          seenPlatformIds.add(normalizeLegacyPlatformId(rawPlat.id));
-        }
-      }
-    }
-    const platGamesForGuard: Array<{
-      stable_id: number;
-      platform_id: number;
-      title: string;
-      igdb_id?: number | null;
-      version_parent_igdb_id?: number | null;
-      bundle_parent_id?: number | null;
-      metadata_json?: string | null;
-    }> = [];
-    const usedNonBundleCanonIds = new Set<string>();
-    const usedPlatformCrcs = new Set<string>();
-    let seriesExclusivityGuard: CanonicalLinkingExclusivityGuard | null = null;
-    if (seenPlatformIds.size > 0) {
-      try {
-        const platChunks = Array.from(seenPlatformIds);
-        const platPh = platChunks.map(() => '?').join(',');
-        const [guardGamesRes, guardLinksRes] = await Promise.all([
-          env.DB.prepare(
-            `SELECT stable_id, platform_id, title, igdb_id, version_parent_igdb_id, bundle_parent_id, metadata_json
-             FROM games
-             WHERE platform_id IN (${platPh})`,
-          )
-            .bind(...platChunks)
-            .all<{
-              stable_id: number;
-              platform_id: number;
-              title: string;
-              igdb_id: number | null;
-              version_parent_igdb_id: number | null;
-              bundle_parent_id: number | null;
-              metadata_json: string | null;
-            }>(),
-          env.DB.prepare(
-            `SELECT gr.game_id, gr.canonical_release_id, gr.variants, gr.rom_crc,
-                    g.platform_id, g.title, g.igdb_id, g.version_parent_igdb_id, g.bundle_parent_id, g.metadata_json,
-                    cr.raw_title AS cr_raw_title, cr.rom_name AS cr_rom_name
-             FROM game_releases gr
-             JOIN games g ON g.stable_id = gr.game_id
-             LEFT JOIN canonical_releases cr ON cr.id = gr.canonical_release_id
-             WHERE g.platform_id IN (${platPh})
-               AND (gr.canonical_release_id IS NOT NULL OR (gr.rom_crc IS NOT NULL AND gr.rom_crc != ''))`,
-          )
-            .bind(...platChunks)
-            .all<{
-              game_id: number;
-              canonical_release_id: number | null;
-              variants: string | null;
-              rom_crc: string | null;
-              platform_id: number;
-              title: string;
-              igdb_id: number | null;
-              version_parent_igdb_id: number | null;
-              bundle_parent_id: number | null;
-              metadata_json: string | null;
-              cr_raw_title: string | null;
-              cr_rom_name: string | null;
-            }>(),
-        ]);
-        for (const pg of guardGamesRes.results || []) {
-          platGamesForGuard.push(pg);
-        }
-        seriesExclusivityGuard = new CanonicalLinkingExclusivityGuard(
-          platGamesForGuard,
-        );
-        for (const gl of guardLinksRes.results || []) {
-          const isCompContainer =
-            seriesExclusivityGuard.isCompilationContainerGame({
-              platform_id: gl.platform_id,
-              title: gl.title,
-              igdb_id: gl.igdb_id,
-              version_parent_igdb_id: gl.version_parent_igdb_id,
-              bundle_parent_id: gl.bundle_parent_id,
-              metadata_json: gl.metadata_json,
-            });
-          if (!isCompContainer) {
-            if (gl.canonical_release_id != null) {
-              usedNonBundleCanonIds.add(
-                `${gl.platform_id}::${gl.canonical_release_id}`,
-              );
-            }
-            const crcUpper = (gl.rom_crc || '').trim().toUpperCase();
-            if (crcUpper) {
-              usedPlatformCrcs.add(`${gl.platform_id}::${crcUpper}`);
-            }
-          }
-          if (gl.canonical_release_id != null) {
-            seriesExclusivityGuard.recordExistingLink(
-              {
-                stable_id: gl.game_id,
-                platform_id: gl.platform_id,
-                title: gl.title,
-                igdb_id: gl.igdb_id,
-                version_parent_igdb_id: gl.version_parent_igdb_id,
-                bundle_parent_id: gl.bundle_parent_id,
-                metadata_json: gl.metadata_json,
-              },
-              {
-                id: gl.canonical_release_id,
-                platform_id: gl.platform_id,
-                raw_title: gl.cr_raw_title,
-                rom_name: gl.cr_rom_name,
-                variants: gl.variants,
-              },
-            );
-          }
-        }
-      } catch {
-        // Minimal test schemas safeguard
-      }
-    }
-    if (!seriesExclusivityGuard) {
-      seriesExclusivityGuard = new CanonicalLinkingExclusivityGuard(
-        platGamesForGuard,
-      );
-    }
-    const MAX_SERIES_DISCOVERY_GAMES_PER_RUN = 25;
-    const usedSlugs = new Set<string>();
-    const newlyIngestedForRules: Array<{
-      stableId: number;
-      platformId: number;
-      canonicalSeries?: string | null;
-      seriesTrackable?: boolean;
-      title?: string;
-      platformName?: string | null;
-      gameSlug?: string;
-      releases: Array<{ id: string; region: string | null }>;
-    }> = [];
-
-    for (const { game, matchedSeries } of candidates) {
-      if (ingestedGamesCount >= MAX_SERIES_DISCOVERY_GAMES_PER_RUN) break;
-      const gPlats = extractIgdbPlatformIds(game.platforms);
-      const publisher =
-        game.involved_companies?.find((ic) => ic.publisher)?.company?.name ||
-        null;
-      const altNames = (game.alternative_names || [])
-        .map((a) => a.name)
-        .filter(Boolean);
-      const titleNorm = normalizeTitleForMatching(game.name || '');
-      const igdbMeta = toIgdbGameMeta(game);
-      const canonicalSeries =
-        computeGameCanonicalSeries({
-          title: game.name!,
-          collections: igdbMeta.collections ?? undefined,
-          franchises: igdbMeta.franchises ?? undefined,
-          collectionsList: igdbMeta.collections_list,
-          franchisesList: igdbMeta.franchises_list,
-          metadata_json: igdbMeta.metadata_json,
-        }) || matchedSeries;
-
-      const candidateCanonicals = [
-        ...(canonicalByNorm.get(titleNorm) || []),
-        ...altNames.flatMap(
-          (an) => canonicalByNorm.get(normalizeTitleForMatching(an)) || [],
-        ),
-      ];
-
-      const seenLocalPlatIds = new Set<number>();
-      for (const igdbPid of gPlats) {
-        if (ingestedGamesCount >= MAX_SERIES_DISCOVERY_GAMES_PER_RUN) break;
-        const localPlat = platformByIgdbId.get(igdbPid);
-        if (!localPlat) continue;
-        const effectiveLocalPid = normalizeLegacyPlatformId(localPlat.id);
-        if (seenLocalPlatIds.has(effectiveLocalPid)) continue;
-        seenLocalPlatIds.add(effectiveLocalPid);
-
-        const platIgdbMeta = toIgdbGameMeta(game, {
-          targetIgdbPlatformIds: [igdbPid],
-        });
-        const effTitle = platIgdbMeta.name || game.name!;
-        const effNorm = normalizeTitleForMatching(effTitle);
-        const effSeries =
-          computeGameCanonicalSeries({
-            title: effTitle,
-            collections: platIgdbMeta.collections ?? undefined,
-            franchises: platIgdbMeta.franchises ?? undefined,
-            collectionsList: platIgdbMeta.collections_list,
-            franchisesList: platIgdbMeta.franchises_list,
-            metadata_json: platIgdbMeta.metadata_json,
-          }) || canonicalSeries;
-        const effCanonicals =
-          effNorm !== titleNorm
-            ? [...(canonicalByNorm.get(effNorm) || []), ...candidateCanonicals]
-            : candidateCanonicals;
-
-        if (
-          existingSet.has(
-            `igdb-${platIgdbMeta.igdb_id}-${effectiveLocalPid}`,
-          ) ||
-          existingSet.has(`norm-${effNorm}-${effectiveLocalPid}`)
-        ) {
-          continue;
-        }
-
-        const detection = detectPhysicalReleaseStatus({
-          gameTitle: effTitle,
-          platformId: effectiveLocalPid,
-          parentPlatformId: null,
-          alternativeNames: game.alternative_names,
-          firstReleaseDate: platIgdbMeta.first_release_date,
-          platformLaunchDate: localPlat.launchDate,
-          publisher,
-          igdbCategory: game.game_type ?? game.category,
-          canonicalReleases: effCanonicals,
-        });
-
-        // Require verified_physical to avoid auto-ingesting unverified likely_physical entries
-        if (detection.physical_status !== 'verified_physical') {
-          continue;
-        }
-
-        const isSuppressed = shouldSuppressCrossGenBasePlatform({
-          game: {
-            id: platIgdbMeta.igdb_id,
-            name: effTitle,
-            first_release_date: platIgdbMeta.first_release_date,
-            remasters: (game.remasters || []).filter(
-              (r): r is IgdbRelatedEditionRef =>
-                typeof r === 'object' && r !== null,
-            ),
-            expanded_games: (game.expanded_games || []).filter(
-              (r): r is IgdbRelatedEditionRef =>
-                typeof r === 'object' && r !== null,
-            ),
-            ports: (game.ports || []).filter(
-              (r): r is IgdbRelatedEditionRef =>
-                typeof r === 'object' && r !== null,
-            ),
-          },
-          igdbPlatformId: igdbPid,
-          platformLaunchDate: localPlat.launchDate,
-          isBaseVerifiedPhysicalOnPlatform:
-            detection.physical_status === 'verified_physical',
-          isRelatedIgdbIdOwnedOnPlatform: (relIgdbId: number) =>
-            ownedRelatedPlatformSet.has(`${relIgdbId}::${effectiveLocalPid}`),
-        });
-        if (isSuppressed) continue;
-
-        const platReleaseDate = resolveIgdbPlatformReleaseDate(
-          platIgdbMeta.release_dates,
-          igdbPid,
-          localPlat.launchDate,
-          'USA',
-          platIgdbMeta.first_release_date,
-        );
-
-        const sortedMatched = [...detection.matched_releases].sort(
-          (a, b) =>
-            getCanonicalSourcePriority(a.source) -
-            getCanonicalSourcePriority(b.source),
-        );
-        const claimableReleases: typeof sortedMatched = [];
-        for (const cr of sortedMatched) {
-          if (usedNonBundleCanonIds.has(`${effectiveLocalPid}::${cr.id}`)) {
-            continue;
-          }
-          const crCrc = (cr.rom_crc || '').trim().toUpperCase();
-          if (crCrc && usedPlatformCrcs.has(`${effectiveLocalPid}::${crCrc}`)) {
-            continue;
-          }
-          if (
-            !seriesExclusivityGuard.canClaim(
-              {
-                stable_id: -1,
-                platform_id: effectiveLocalPid,
-                title: effTitle,
-                igdb_id: platIgdbMeta.igdb_id,
-                igdb_game_type: platIgdbMeta.game_type ?? null,
-                version_parent_igdb_id:
-                  platIgdbMeta.version_parent_igdb_id ?? null,
-                bundle_parent_id: null,
-                metadata_json: platIgdbMeta.metadata_json ?? null,
-              },
-              {
-                id: cr.id,
-                platform_id: effectiveLocalPid,
-                raw_title: cr.raw_title,
-                rom_name: cr.rom_name,
-                variants: cr.variants,
-                packin_host_normalized_title: cr.packin_host_normalized_title,
-              },
-            )
-          ) {
-            continue;
-          }
-          if (
-            isCoarseReleaseSubsumedByExisting(
-              claimableReleases.map((prev) => ({
-                region: prev.region || 'USA',
-                variants: isStorefrontExistenceSource(prev.source)
-                  ? null
-                  : prev.variants ||
-                    platIgdbMeta.resolved_variant_label ||
-                    null,
-                source: prev.source ?? null,
-              })),
-              {
-                region: cr.region || 'USA',
-                variants: isStorefrontExistenceSource(cr.source)
-                  ? null
-                  : cr.variants || platIgdbMeta.resolved_variant_label || null,
-                source: cr.source ?? null,
-              },
-            )
-          ) {
-            continue;
-          }
-          claimableReleases.push(cr);
-        }
-        if (claimableReleases.length === 0) continue;
-        const releasesToCreate = claimableReleases.map((cr, idx) => {
-          const relReg = cr.region || 'USA';
-          return {
-            slugSuffix:
-              cr.rom_crc ||
-              cr.serial_code ||
-              cr.rom_name ||
-              cr.region ||
-              `rel-${idx + 1}`,
-            region: relReg,
-            variants: isStorefrontExistenceSource(cr.source)
-              ? null
-              : cr.variants || platIgdbMeta.resolved_variant_label || null,
-            romName: cr.rom_name || null,
-            romCrc: cr.rom_crc || null,
-            releaseDate: platReleaseDate,
-            imageUrl: resolveIgdbLocalizedCoverUrl(
-              platIgdbMeta.game_localizations,
-              relReg,
-              platIgdbMeta.image_url,
-            ),
-            canonicalReleaseId: cr.id,
-            verifiedSource: cr.source ?? null,
-            serialCode: cr.serial_code ?? null,
-            canonicalTitle: cr.raw_title ?? null,
-            publisher: cr.publisher ?? null,
-            notes: cr.notes ?? null,
-          };
-        });
-
-        const inserted = await insertCatalogGameWithReleases(env, {
-          title: effTitle,
-          platformId: effectiveLocalPid,
-          platformSlugHint: localPlat.displayName || localPlat.name,
-          region: 'USA',
-          canonicalSeries: effSeries,
-          igdbMeta: platIgdbMeta,
-          usedSlugs,
-          releases: releasesToCreate,
-        });
-        if (!inserted) continue;
-        const insertedDescriptor = {
-          stable_id: -1,
-          platform_id: effectiveLocalPid,
-          title: effTitle,
-          igdb_id: platIgdbMeta.igdb_id,
-          igdb_game_type: platIgdbMeta.game_type ?? null,
-          version_parent_igdb_id: platIgdbMeta.version_parent_igdb_id ?? null,
-          bundle_parent_id: null,
-          metadata_json: platIgdbMeta.metadata_json ?? null,
-        };
-        const isInsertedComp =
-          seriesExclusivityGuard.isCompilationContainerGame(insertedDescriptor);
-        for (const cr of claimableReleases) {
-          seriesExclusivityGuard.markClaimed(insertedDescriptor, {
-            id: cr.id,
-            platform_id: effectiveLocalPid,
-            raw_title: cr.raw_title,
-            rom_name: cr.rom_name,
-            variants: cr.variants,
-            packin_host_normalized_title: cr.packin_host_normalized_title,
-          });
-          if (!isInsertedComp) {
-            usedNonBundleCanonIds.add(`${effectiveLocalPid}::${cr.id}`);
-            const crCrc = (cr.rom_crc || '').trim().toUpperCase();
-            if (crCrc) {
-              usedPlatformCrcs.add(`${effectiveLocalPid}::${crCrc}`);
-            }
-          }
-        }
-
-        existingSet.add(`igdb-${platIgdbMeta.igdb_id}-${effectiveLocalPid}`);
-        existingSet.add(`norm-${effNorm}-${effectiveLocalPid}`);
-        ingestedGamesCount++;
-        ingestedReleasesCount += inserted.insertedReleases.length;
-        newlyIngestedForRules.push({
-          stableId: inserted.stableId,
-          platformId: localPlat.id,
-          canonicalSeries: effSeries,
-          seriesTrackable: isSeriesTrackable({
-            title: effTitle,
-            collections: platIgdbMeta.collections,
-            franchises: platIgdbMeta.franchises,
-          }),
-          title: effTitle,
-          platformName: localPlat.displayName || localPlat.name,
-          gameSlug: inserted.gameSlug,
-          ...(inserted.existingReleaseIds
-            ? {
-                existingReleaseIds: inserted.existingReleaseIds,
-                isExistingCatalogGame: true,
-              }
-            : {}),
-          releases: inserted.insertedReleases,
-        });
-      }
-    }
-
-    if (newlyIngestedForRules.length > 0) {
-      rulesApplied = await evaluateTrackingRulesForNewGames(
-        env,
-        newlyIngestedForRules,
-        { notifySubscribers: true },
-      );
-      invalidateSeriesScanCache();
-      await invalidateCatalogManifest(env);
-      await markDbDirty(env);
-    }
-  }
-
-  const nextStats = {
-    seriesScannedTotal: prevStats.seriesScannedTotal + batchSeries.length,
-    discoveredGamesTotal: prevStats.discoveredGamesTotal + ingestedGamesCount,
-    lastRunAt: new Date().toISOString(),
-  };
-
-  try {
-    await env.DB.batch([
-      env.DB.prepare(
-        `INSERT INTO sync_state (key, value, updated_at)
-         VALUES ('watched_series_discovery_cursor', ?, CURRENT_TIMESTAMP)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
-      ).bind(String(nextCursor)),
-      env.DB.prepare(
-        `INSERT INTO sync_state (key, value, updated_at)
-         VALUES ('watched_series_discovery_stats', ?, CURRENT_TIMESTAMP)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
-      ).bind(JSON.stringify(nextStats)),
-    ]);
-  } catch {
-    // Ignore sync_state errors in minimal test schemas
-  }
-
-  return {
-    skipped: false,
-    seriesScanned: batchSeries.length,
-    ingestedGames: ingestedGamesCount,
-    ingestedReleases: ingestedReleasesCount,
-    rulesApplied,
-    cursor: nextCursor,
   };
 }
 
@@ -5014,6 +4325,9 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
       region: string | null;
       variants?: string | null;
       romName?: string | null;
+      romCrc?: string | null;
+      serialCode?: string | null;
+      notes?: string | null;
       canonicalReleaseId?: number | null;
       verifiedSource?: string | null;
     }> = [];
@@ -5062,6 +4376,9 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
         region: relRegion,
         variants: effectiveRelVariant,
         romName: cr.rom_name || null,
+        romCrc: cr.rom_crc || null,
+        serialCode: cr.serial_code || null,
+        notes: cr.notes || null,
         canonicalReleaseId: cr.id,
         verifiedSource: cr.source || null,
       });

@@ -6,7 +6,7 @@
       </h2>
       <p class="text-sm text-secondary m-0">
         Monitor broad catalog ingestion, daily D1 write quota, continuous IGDB
-        backfill, rolling rule healing, and watched-series discovery.
+        backfill, and rolling rule healing.
       </p>
     </div>
     <button
@@ -65,32 +65,7 @@
         </div>
       </kit-section-card>
 
-      <!-- Card 2: Watched-Series Discovery -->
-      <kit-section-card title="Watched-Series Discovery" [compact]="true">
-        <span cardActions class="pipeline-badge done">2h Rolling Cadence</span>
-
-        <div class="pipeline-card-body">
-          <kit-kv-grid
-            [items]="seriesDiscoveryKvItems()"
-            density="compact"
-            layout="list"
-          />
-
-          <div class="pipeline-card-actions">
-            <button
-              type="button"
-              class="m3-btn m3-btn-secondary btn-sm"
-              data-testid="pipeline-run-series-discovery-btn"
-              [disabled]="actionBusy()"
-              (click)="runSeriesDiscovery.emit()"
-            >
-              Run Series Discovery
-            </button>
-          </div>
-        </div>
-      </kit-section-card>
-
-      <!-- Card 3: Live Upstream Sources & Pre-Orders -->
+      <!-- Card 2: Live Upstream Sources & Pre-Orders -->
       <kit-section-card
         title="Live Upstream Sources &amp; Pre-Orders"
         [compact]="true"

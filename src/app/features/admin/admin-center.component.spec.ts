@@ -31,13 +31,6 @@ describe('AdminCenterComponent', () => {
       selfHealedRulesTotal: 9,
       lastRunAt: '2026-11-18T10:30:00Z',
     },
-    seriesDiscovery: {
-      cursor: 2,
-      totalSeriesRules: 12,
-      seriesScannedTotal: 20,
-      discoveredGamesTotal: 6,
-      lastRunAt: '2026-11-18T11:00:00Z',
-    },
     upstreamSources: {
       boutiquePreOrdersUpdatedAt: '2026-11-18T01:00:00Z',
       retailPreOrdersUpdatedAt: '2026-11-18T02:00:00Z',
@@ -206,7 +199,7 @@ describe('AdminCenterComponent', () => {
     const el = fixture.nativeElement as HTMLElement;
     expect(el.textContent).toContain('Admin Center');
     expect(el.textContent).toContain('Rolling IGDB Refresh');
-    expect(el.textContent).toContain('Watched-Series Discovery');
+    expect(el.textContent).not.toContain('Watched-Series Discovery');
     expect(el.textContent).toContain('Live Upstream Sources & Pre-Orders');
     expect(el.textContent).toContain('Catalog Ingestion Queue & Edge Cache');
     expect(el.textContent).toContain('Worker Plan Tier & Quota Guard');
@@ -224,7 +217,7 @@ describe('AdminCenterComponent', () => {
     expect(verifyLink?.getAttribute('href')).toBe('/admin/verify-ownership');
   });
 
-  it('triggers tailer batch, rolling refresh, watched series discovery, r/NSCollectors, and retail pre-orders actions', async () => {
+  it('triggers tailer batch, rolling refresh, r/NSCollectors, and retail pre-orders actions', async () => {
     await component.triggerSeedBatchNow();
     expect(mockCollectionService.updateCatalogSeedControl).toHaveBeenCalledWith(
       {
@@ -236,13 +229,6 @@ describe('AdminCenterComponent', () => {
     expect(mockCollectionService.updateCatalogSeedControl).toHaveBeenCalledWith(
       {
         runRollingRefreshNow: true,
-      },
-    );
-
-    await component.triggerSeriesDiscoveryNow();
-    expect(mockCollectionService.updateCatalogSeedControl).toHaveBeenCalledWith(
-      {
-        runSeriesDiscoveryNow: true,
       },
     );
 
