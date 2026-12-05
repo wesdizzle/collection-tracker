@@ -419,16 +419,19 @@ export function stripCreatorPrefix(s: string): string {
   );
   if (!match) return bannerCleaned;
   const candidateRest = match[2].trim();
+  // Safe regex boundary: splits studio brand subtitle on colon or spaced hyphen before checking stem words.
   const baseBeforeSub = stripTrailingNumbers(
-    candidateRest.split(':')[0].trim(),
+    candidateRest.split(/:|\s+-\s+/)[0].trim(),
   );
   // Safe regex boundary: counts ASCII/Latin tokens remaining after studio prefix removal.
   const words = baseBeforeSub.split(/\s+/).filter(Boolean);
+  const firstWordLower = (words[0] || '').toLowerCase();
   if (
-    // Safe regex boundary: checks optional trailing decimal version token (`2.0`, `3.0`) following a single generic studio brand noun.
-    (words.length === 1 ||
-      (words.length === 2 && /^\d+(?:\.\d+)*$/.test(words[1]))) &&
-    GENERIC_STUDIO_SINGLE_NOUN_STEMS.has(words[0].toLowerCase())
+    GENERIC_STUDIO_SINGLE_NOUN_STEMS.has(firstWordLower) &&
+    (firstWordLower === 'infinity' ||
+      words.length === 1 ||
+      // Safe regex boundary: checks optional trailing decimal version token (`2.0`, `3.0`) following a single generic studio brand noun.
+      (words.length === 2 && /^\d+(?:\.\d+)*$/.test(words[1])))
   ) {
     return bannerCleaned;
   }
@@ -449,6 +452,9 @@ function extractPreservedStudioBrandSeries(
     return null;
   }
   const brandPrefix = `${m[1]} ${noun}`;
+  if (noun.toLowerCase() === 'infinity') {
+    return brandPrefix;
+  }
   const normBrand = normalize(brandPrefix);
   if (
     seriesRaw.some((s) => normalize(s) === normBrand) ||
@@ -1714,13 +1720,34 @@ export function resolveIgdbGroupCanonicalSeries(
     groupRows.find((r) => r.metadata_json)?.metadata_json ?? null;
   const collectionsList = Array.from(collectionsSet.values());
   const franchisesList = Array.from(franchisesSet.values());
-
-  return computeGameCanonicalSeries({
-    title: repTitle,
+  const sharedTags = {
     collections: collectionsList.join(', ') || undefined,
     franchises: franchisesList.join(', ') || undefined,
     collectionsList: collectionsList.length > 0 ? collectionsList : null,
     franchisesList: franchisesList.length > 0 ? franchisesList : null,
     metadata_json: mergedMeta,
+  };
+
+  const firstRes = computeGameCanonicalSeriesWithSource({
+    title: repTitle,
+    ...sharedTags,
   });
+  if (
+    (collectionsList.length > 0 || franchisesList.length > 0) &&
+    firstRes.source === 'title_fallback'
+  ) {
+    for (const entry of rankedTitles) {
+      for (const candTitle of [entry.raw, entry.stemmed]) {
+        if (!candTitle || candTitle === repTitle) continue;
+        const altRes = computeGameCanonicalSeriesWithSource({
+          title: candTitle,
+          ...sharedTags,
+        });
+        if (altRes.source === 'metadata' || altRes.source === 'curated') {
+          return altRes.series;
+        }
+      }
+    }
+  }
+  return firstRes.series;
 }

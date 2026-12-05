@@ -1654,5 +1654,42 @@ describe('Canonical Series Logic Integrity Suite', () => {
       ),
       'The Legend of Zelda',
     );
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: 'Disney Infinity 2.0 - Play Without Limits',
+      }),
+      'Disney Infinity',
+    );
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: 'Disney Infinity 3.0 Starter Pack',
+      }),
+      'Disney Infinity',
+    );
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: 'Disney Infinity 3.0 Star Wars Starter Pack',
+      }),
+      'Disney Infinity',
+    );
+    assert.equal(
+      resolveIgdbGroupCanonicalSeries([
+        {
+          stable_id: 65412,
+          igdb_id: 25343,
+          title: 'Zero Escape: The Nonary Games',
+          collections: 'Zero Escape',
+          metadata_json: JSON.stringify({ game_type: 3 }),
+        },
+        {
+          stable_id: 65413,
+          igdb_id: 25343,
+          title: 'The Nonary Games',
+          collections: 'Zero Escape',
+          metadata_json: JSON.stringify({ game_type: 3 }),
+        },
+      ]),
+      'Zero Escape',
+    );
   });
 });
