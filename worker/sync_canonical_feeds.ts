@@ -8,6 +8,7 @@ import {
   cleanTitleWithoutParentheticals,
   deduplicateDatReleases,
   isCoarseExistenceSource,
+  isStorefrontExistenceSource,
   isCoarseReleaseSubsumedByExisting,
   isExistingReleaseCoveringCandidate,
   regionsOverlap,
@@ -36,8 +37,11 @@ import {
 import {
   buildCanonicalLinkerMatchKeys,
   extractPhysicalEditionForVariant,
+  formatSwitch2EditionTitle,
   normalizeInvertedArticle,
+  normalizeSwitch2EditionTitle,
   normalizeTitleForMatching,
+  parseSwitch2EditionTitle,
   resolveCanonicalDisplayTitle,
   stripEditionSuffix,
 } from '../shared/title_matching';
@@ -50,7 +54,8 @@ import {
   SerialStationReleaseItem,
   parseSerialStationRecords,
 } from '../shared/serialstation';
-import { computeGameCanonicalSeries } from '../shared/canonical_series';
+import { resolveIgdbGroupCanonicalSeries } from '../shared/canonical_series';
+import { reconcileIgdbGroupCanonicalSeries } from './sync_igdb_catalog';
 import {
   NSCOLLECTORS_TABS,
   getNsCollectorsCsvUrl,
@@ -101,7 +106,7 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
 
   // Compute SHA-256 hash of all tab CSV contents combined (prefixed with parser schema version)
   const combinedCsv =
-    'v5||' + tabContents.map((t) => `${t.tab.gid}:${t.csv}`).join('||');
+    'v6||' + tabContents.map((t) => `${t.tab.gid}:${t.csv}`).join('||');
   const encoder = new TextEncoder();
   const data = encoder.encode(combinedCsv);
   const hashBuffer = await crypto.subtle.digest('SHA-256', data);
@@ -599,6 +604,32 @@ export async function syncWorkerSwitchRevisions(env: Env): Promise<{
           ),
         );
       }
+
+      // Promote bare Switch 2 titles or non-Option-A monikers when verified Nintendo Switch 2 Edition releases attach.
+      if (g.platform_id === 27) {
+        const sw2FromRel = crs
+          .map((cr) => parseSwitch2EditionTitle(cr.raw_title))
+          .find((p): p is NonNullable<typeof p> => Boolean(p));
+        const existingSw2 = parseSwitch2EditionTitle(g.title);
+        const promotedTitle = existingSw2
+          ? formatSwitch2EditionTitle(
+              existingSw2.baseTitle,
+              existingSw2.expansion ?? sw2FromRel?.expansion ?? null,
+            )
+          : sw2FromRel &&
+              normalizeTitleForMatching(sw2FromRel.baseTitle) ===
+                normalizeTitleForMatching(g.title)
+            ? formatSwitch2EditionTitle(g.title, sw2FromRel.expansion)
+            : null;
+        if (promotedTitle && promotedTitle !== g.title) {
+          g.title = promotedTitle;
+          gameStatements.push(
+            env.DB.prepare(
+              `UPDATE games SET title = ? WHERE stable_id = ? AND title IS NOT ?`,
+            ).bind(promotedTitle, g.stable_id, promotedTitle),
+          );
+        }
+      }
     }
   }
 
@@ -687,7 +718,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
   }
 
   const combinedPayload =
-    'v2||' + nonEmptyTabs.map((t) => `${t.tab.id}:${t.csv}`).join('||');
+    'v3||' + nonEmptyTabs.map((t) => `${t.tab.id}:${t.csv}`).join('||');
   const hashBuffer = await crypto.subtle.digest(
     'SHA-256',
     new TextEncoder().encode(combinedPayload),
@@ -1068,7 +1099,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
 
   const existingRelsRes = await env.DB.prepare(
     `SELECT r.id, r.game_id, r.region, r.variants, r.canonical_release_id, r.verified_source,
-            cr.raw_title AS cr_raw_title
+            r.serial_code, cr.raw_title AS cr_raw_title
      FROM game_releases r
      JOIN games g ON g.stable_id = r.game_id
      LEFT JOIN canonical_releases cr ON cr.id = r.canonical_release_id
@@ -1080,9 +1111,26 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
     variants: string | null;
     canonical_release_id: number | null;
     verified_source: string | null;
+    serial_code: string | null;
     cr_raw_title: string | null;
   }>();
 
+  // Extract Switch 2 category-prefixed 5-character serial key (`LN-ALZLB`, `LB-AAAAH`, `LP-ABCVA`)
+  // so Switch 2 Editions (`LN-`), native Switch 2 cards (`LB-`), and Game-Key Cards (`LP-`)
+  // never collide on shared 4-char codes like `AAAA` or separate DLC reprints like `ALZLD`.
+  const extractSw2SerialKey5 = (
+    serialCode: string | null | undefined,
+  ): string | null => {
+    if (!serialCode) return null;
+    // Safe regex boundary: extracts Switch 2 category-prefixed 5-char cart product key (`LN-XXXXX`/`LB-XXXXX`/`LP-XXXXX`).
+    const m = serialCode
+      .trim()
+      .toUpperCase()
+      .match(/^(L[NBP])-(?:H-)?([A-Z0-9]{5})\b/);
+    return m ? `${m[1]}-${m[2]}` : null;
+  };
+
+  const existingGameBySw2Serial5 = new Map<string, number>();
   const existingRelsByGame = new Map<
     number,
     Array<{
@@ -1092,14 +1140,21 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
       variants: string | null;
       canonical_release_id: number | null;
       verified_source: string | null;
+      serial_code: string | null;
     }>
   >();
   for (const rel of existingRelsRes.results || []) {
     const arr = existingRelsByGame.get(rel.game_id) || [];
     arr.push(rel);
     existingRelsByGame.set(rel.game_id, arr);
+    const ownerGame = nsGameById.get(rel.game_id);
+    if (ownerGame?.platform_id === 27 && rel.serial_code) {
+      const sk = extractSw2SerialKey5(rel.serial_code);
+      if (sk && !existingGameBySw2Serial5.has(sk)) {
+        existingGameBySw2Serial5.set(sk, rel.game_id);
+      }
+    }
     if (rel.canonical_release_id != null) {
-      const ownerGame = nsGameById.get(rel.game_id);
       if (ownerGame) {
         nsExclusivityGuard.recordExistingLink(ownerGame, {
           id: rel.canonical_release_id,
@@ -1210,8 +1265,59 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
         }
       }
     }
+    if (existingStableId === undefined && entry.masterTitle) {
+      const masterNorm = normalizeTitleForMatching(entry.masterTitle);
+      const masterStrippedNorm = normalizeTitleForMatching(
+        stripEditionSuffix(entry.masterTitle, {
+          hasEntity: (cand) =>
+            nsExclusivityGuard.hasEntity(cr.platform_id, cand),
+        }),
+      );
+      const masterCandId =
+        (masterNorm
+          ? (exactGameByPlatformNorm.get(`${cr.platform_id}::${masterNorm}`) ??
+            existingGameByPlatformNorm.get(`${cr.platform_id}::${masterNorm}`))
+          : undefined) ??
+        (masterStrippedNorm
+          ? existingGameByPlatformNorm.get(
+              `${cr.platform_id}::${masterStrippedNorm}`,
+            )
+          : undefined);
+      if (masterCandId !== undefined) {
+        const masterGame = nsGameById.get(masterCandId);
+        if (
+          masterGame &&
+          nsExclusivityGuard.validateMatchSequelAndAlias(masterGame, {
+            platform_id: cr.platform_id,
+            raw_title: entry.masterTitle,
+            variants: cr.variants,
+          }).valid
+        ) {
+          existingStableId = masterCandId;
+        }
+      }
+    }
+    if (
+      existingStableId === undefined &&
+      cr.platform_id === 27 &&
+      cr.serial_code
+    ) {
+      const serialKey5 = extractSw2SerialKey5(cr.serial_code);
+      if (serialKey5) {
+        const serialCandId = existingGameBySw2Serial5.get(serialKey5);
+        if (serialCandId !== undefined) {
+          existingStableId = serialCandId;
+        }
+      }
+    }
     if (existingStableId !== undefined) {
       matchedGames++;
+      if (cr.platform_id === 27 && cr.serial_code) {
+        const serialKey5 = extractSw2SerialKey5(cr.serial_code);
+        if (serialKey5 && !existingGameBySw2Serial5.has(serialKey5)) {
+          existingGameBySw2Serial5.set(serialKey5, existingStableId);
+        }
+      }
       if (entry.releaseDate && !matchedDatesToFill.has(existingStableId)) {
         matchedDatesToFill.set(existingStableId, entry.releaseDate);
       }
@@ -1285,32 +1391,40 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
       ) {
         const unlinked = rels.find(
           (r) =>
-            r.canonical_release_id == null &&
+            (r.canonical_release_id == null ||
+              (isStorefrontExistenceSource(r.verified_source) &&
+                !r.serial_code)) &&
             regionsOverlap(r.region, cr.region || 'USA'),
         );
         if (unlinked) {
+          const wasCoarseUpgrade = unlinked.canonical_release_id != null;
           unlinked.canonical_release_id = canonId;
           unlinked.verified_source = cr.source;
+          unlinked.serial_code = unlinked.serial_code ?? cr.serial_code ?? null;
           nsExclusivityGuard.markClaimed(targetGame, {
             id: canonId,
             platform_id: cr.platform_id,
             raw_title: cr.raw_title,
             variants: cr.variants,
           });
-          linkedReleases++;
+          if (wasCoarseUpgrade) {
+            upgradedReleases++;
+          } else {
+            linkedReleases++;
+          }
           linkOrUpgradeStmts.push(
             env.DB.prepare(
               `UPDATE game_releases
                  SET canonical_release_id = ?,
                      verified_source = ?,
                      serial_code = COALESCE(serial_code, ?),
-                     canonical_title = COALESCE(canonical_title, ?),
-                     publisher = COALESCE(publisher, ?),
-                     notes = COALESCE(notes, ?),
-                     variants = COALESCE(variants, ?),
-                     release_date = COALESCE(release_date, ?)
+                     canonical_title = COALESCE(?, canonical_title),
+                     publisher = COALESCE(?, publisher),
+                     notes = COALESCE(?, notes),
+                     variants = COALESCE(?, variants),
+                     release_date = COALESCE(?, release_date)
                  WHERE id = ?
-                   AND canonical_release_id IS NULL
+                   AND (canonical_release_id IS NULL OR verified_source IN ('lgn', 'retail_catalog'))
                    AND NOT EXISTS (
                      SELECT 1 FROM game_releases gr2
                      WHERE gr2.game_id = game_releases.game_id
@@ -1379,6 +1493,36 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
             );
           }
         }
+        // Promote Switch 2 game titles lacking the Switch 2 Edition moniker or using non-Option-A formatting
+        // when corroborated by an explicit moniker title or NS1-compatible LN- cart ID.
+        if (cr.platform_id === 27 && targetGame) {
+          const sw2Parsed = parseSwitch2EditionTitle(cr.raw_title);
+          const isCorroboratedLn =
+            entry.ns1Compatible === true &&
+            // Safe regex boundary: checks Nintendo Switch 2 Edition hardware cart prefix `LN-`.
+            /^LN-/i.test(cr.serial_code || '');
+          const existingSw2 = parseSwitch2EditionTitle(targetGame.title);
+          let nextSw2Title: string | null = null;
+          if (existingSw2) {
+            nextSw2Title = formatSwitch2EditionTitle(
+              existingSw2.baseTitle,
+              existingSw2.expansion ?? sw2Parsed?.expansion ?? null,
+            );
+          } else if (sw2Parsed || isCorroboratedLn) {
+            nextSw2Title = formatSwitch2EditionTitle(
+              targetGame.title,
+              sw2Parsed?.expansion ?? null,
+            );
+          }
+          if (nextSw2Title && nextSw2Title !== targetGame.title) {
+            targetGame.title = nextSw2Title;
+            linkOrUpgradeStmts.push(
+              env.DB.prepare(
+                `UPDATE games SET title = ? WHERE stable_id = ? AND title IS NOT ?`,
+              ).bind(nextSw2Title, targetGame.stable_id, nextSw2Title),
+            );
+          }
+        }
       }
       continue;
     }
@@ -1428,13 +1572,16 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
 
     const { byId: platformById } = await loadPlatformLookupMaps(env);
     const igdbLookupItems = Array.from(pendingIngest.entries())
-      .map(([key, entry]) => ({
-        key,
-        title: entry.release.raw_title,
-        normalizedTitle: entry.release.normalized_title,
-        igdbPlatformId:
-          platformById.get(entry.release.platform_id)?.igdbId ?? null,
-      }))
+      .map(([key, entry]) => {
+        const lookupTitle = entry.masterTitle || entry.release.raw_title;
+        return {
+          key,
+          title: lookupTitle,
+          normalizedTitle: normalizeTitleForMatching(lookupTitle),
+          igdbPlatformId:
+            platformById.get(entry.release.platform_id)?.igdbId ?? null,
+        };
+      })
       .filter((i) => i.igdbPlatformId && i.igdbPlatformId > 0);
     const igdbMetaMap =
       igdbLookupItems.length > 0
@@ -1535,6 +1682,7 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
               variants: effectiveVariants,
               canonical_release_id: canonicalId,
               verified_source: cr.source ?? null,
+              serial_code: cr.serial_code ?? null,
             });
             existingRelsByGame.set(existingTarget.stable_id, targetRels);
             await env.DB.prepare(
@@ -1564,18 +1712,26 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
         }
       }
       const platInfo = platformById.get(cr.platform_id);
-      const canonicalTitle = resolveCanonicalDisplayTitle(
+      const rawResolvedTitle = resolveCanonicalDisplayTitle(
         extractedEd.baseTitle || cr.raw_title,
         igdbMeta?.name,
       );
-      const canonicalSeries = computeGameCanonicalSeries({
-        title: canonicalTitle,
-        collections: igdbMeta?.collections ?? undefined,
-        franchises: igdbMeta?.franchises ?? undefined,
-        collectionsList: igdbMeta?.collections_list,
-        franchisesList: igdbMeta?.franchises_list,
-        metadata_json: igdbMeta?.metadata_json ?? null,
-      });
+      const canonicalTitle =
+        cr.platform_id === 27 && parseSwitch2EditionTitle(rawResolvedTitle)
+          ? normalizeSwitch2EditionTitle(rawResolvedTitle)
+          : rawResolvedTitle;
+      const canonicalSeries = resolveIgdbGroupCanonicalSeries([
+        {
+          stable_id: 0,
+          igdb_id: igdbMeta?.igdb_id ?? null,
+          title: canonicalTitle,
+          collections: igdbMeta?.collections ?? undefined,
+          franchises: igdbMeta?.franchises ?? undefined,
+          collectionsList: igdbMeta?.collections_list,
+          franchisesList: igdbMeta?.franchises_list,
+          metadata_json: igdbMeta?.metadata_json ?? null,
+        },
+      ]);
 
       const inserted = await insertCatalogGameWithReleases(env, {
         title: canonicalTitle,
@@ -1633,6 +1789,12 @@ export async function syncWorkerNsCollectors(env: Env): Promise<{
     }
 
     if (ingestedForRules.length > 0) {
+      const ingestedIgdbIds = Array.from(pendingIngest.keys())
+        .map((k) => igdbMetaMap.get(k)?.igdb_id)
+        .filter((id): id is number => typeof id === 'number' && id > 0);
+      if (ingestedIgdbIds.length > 0) {
+        await reconcileIgdbGroupCanonicalSeries(env, ingestedIgdbIds);
+      }
       await evaluateTrackingRulesForNewGames(env, ingestedForRules, {
         notifySubscribers: !isColdStartSeed,
       });

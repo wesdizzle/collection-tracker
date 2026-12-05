@@ -131,4 +131,50 @@ describe('r/NSCollectors Physical Release Parser', () => {
     expect(parsed[1].release.variants).toBe('Game-Key Card');
     expect(parsed[2].release.variants).toBe('Game-Key Card');
   });
+
+  it('captures Master Title, NS1 Compatible flags, and normalizes inverted articles on raw_title', () => {
+    const sw2Details = NSCOLLECTORS_TABS.find((t) => t.id === 'sw2_details')!;
+    const sw2Upcoming = NSCOLLECTORS_TABS.find((t) => t.id === 'sw2_upcoming')!;
+    const parsed = parseNsCollectorsCsv([
+      {
+        tab: sw2Details,
+        csv: [
+          'Master Title,Game Title,Region,Release Date,Card Type,Cart ID,Publisher,Editions,NS1 Compatible,LP #,Verified By',
+          'Xenoblade Chronicles 2 Nintendo Switch 2 Edition,Xenoblade 2 Nintendo Switch 2 Edition,JPN,2026-08-20,Game Card,LN-ADENG-JPN-0,Nintendo,Standard,Yes,,Admin',
+          '"Elder Scrolls IV: Oblivion Remaster, The","Elder Scrolls IV: Oblivion Remaster - Deluxe Edition, The",USA,2026-08-11,Game Card,LB-AA8PB-USA-0,Bethesda,Standard,No,,Admin',
+        ].join('\n'),
+      },
+      {
+        tab: sw2Upcoming,
+        csv: [
+          'Game Title,Region,Release Date,Card Type,Cart ID,Publisher,Editions,NS1 Compatible',
+          '"Adventures of Elliot: The Millennium Tales, The",USA,2026-06-18,Game-Key Card,,Square Enix,Standard,No',
+        ].join('\n'),
+      },
+    ]);
+
+    const xeno = parsed.find((e) => e.release.region === 'Japan')!;
+    expect(xeno.masterTitle).toBe(
+      'Xenoblade Chronicles 2 Nintendo Switch 2 Edition',
+    );
+    expect(xeno.ns1Compatible).toBe(true);
+
+    const oblivion = parsed.find(
+      (e) => e.release.serial_code === 'LB-AA8PB-USA-0',
+    )!;
+    expect(oblivion.masterTitle).toBe(
+      'The Elder Scrolls IV: Oblivion Remaster',
+    );
+    expect(oblivion.release.raw_title).toBe(
+      'The Elder Scrolls IV: Oblivion Remaster - Deluxe Edition',
+    );
+    expect(oblivion.ns1Compatible).toBe(false);
+
+    const elliot = parsed.find(
+      (e) => e.release.source === 'nscollectors_upcoming',
+    )!;
+    expect(elliot.release.raw_title).toBe(
+      'The Adventures of Elliot: The Millennium Tales',
+    );
+  });
 });

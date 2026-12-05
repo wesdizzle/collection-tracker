@@ -17,6 +17,12 @@ import {
   isTrueEditionOrRevisionVariant,
 } from './source_format.js';
 import {
+  normalizeInvertedArticle,
+  normalizeTitleForMatching,
+  parseSwitch2EditionTitle,
+  stripStructuralStoreFraming,
+} from './title_matching.js';
+import {
   BOX_SET_DEFINITIONS,
   BOX_SET_DISC_LABELS,
   BOX_SET_ROM_GROUPING_MAP,
@@ -2384,6 +2390,37 @@ export function parseGameMetadataOnce(
 }
 
 /**
+ * Returns true when `canonicalTitle` and `gameTitle` represent the exact same underlying
+ * title and differ only by punctuation, separator style (`–` vs `-` vs `:` vs `|`),
+ * casing, inverted catalog articles (`, The`), storefront framing, or Switch 2 Edition
+ * moniker formatting noise. Genuine localized/alternate titles return `false`.
+ */
+function isCanonicalTitleNoiseOnlyDiff(
+  canonicalTitle: string,
+  gameTitle: string,
+): boolean {
+  const cClean = normalizeInvertedArticle(canonicalTitle.trim());
+  const gClean = normalizeInvertedArticle(gameTitle.trim());
+  if (!cClean || !gClean) return false;
+  if (cClean === gClean) return true;
+
+  const cNorm = normalizeTitleForMatching(cClean);
+  const gNorm = normalizeTitleForMatching(gClean);
+  if (cNorm && gNorm && cNorm === gNorm) {
+    return true;
+  }
+
+  // Also ignore superficial Switch 2 Edition / storefront framing differences on the exact same base title
+  const cFramed = stripStructuralStoreFraming(cClean);
+  const gFramed = stripStructuralStoreFraming(gClean);
+  const cStem = parseSwitch2EditionTitle(cFramed)?.baseTitle ?? cFramed;
+  const gStem = parseSwitch2EditionTitle(gFramed)?.baseTitle ?? gFramed;
+  const cStemNorm = normalizeTitleForMatching(cStem);
+  const gStemNorm = normalizeTitleForMatching(gStem);
+  return Boolean(cStemNorm && gStemNorm && cStemNorm === gStemNorm);
+}
+
+/**
  * Resolves the appropriate localized or alternate release title from IGDB metadata_json
  * (game_localizations and alternative_names) or canonical source raw_title.
  * Respects the native language for each release region (e.g. Japanese Kanji/Kana, Korean Hangul).
@@ -2424,10 +2461,10 @@ export function resolveLocalizedReleaseTitle(
     if (
       canonicalTitle &&
       canonicalTitle.trim() &&
-      canonicalTitle.trim() !== gameTitle.trim() &&
+      !isCanonicalTitleNoiseOnlyDiff(canonicalTitle, gameTitle) &&
       !NATIVE_ASIAN_SCRIPT_REGEX.test(canonicalTitle)
     ) {
-      return canonicalTitle.trim();
+      return normalizeInvertedArticle(canonicalTitle.trim());
     }
     return gameTitle;
   }
@@ -2556,9 +2593,9 @@ export function resolveLocalizedReleaseTitle(
   if (
     canonicalTitle &&
     canonicalTitle.trim() &&
-    canonicalTitle.trim() !== gameTitle.trim()
+    !isCanonicalTitleNoiseOnlyDiff(canonicalTitle, gameTitle)
   ) {
-    return canonicalTitle.trim();
+    return normalizeInvertedArticle(canonicalTitle.trim());
   }
   return gameTitle;
 }

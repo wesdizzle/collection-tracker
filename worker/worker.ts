@@ -200,6 +200,7 @@ export {
   type IgdbSeriesSyncOptions,
   DAILY_IGDB_RETRY_WRITE_BUDGET,
   DAILY_IGDB_RETRY_PAID_WRITE_BUDGET,
+  reconcileIgdbGroupCanonicalSeries,
   syncWorkerUnmatchedIgdbRetry,
   syncWorkerIgdbSeriesAndCanonical,
   syncWorkerWatchedSeriesDiscovery,

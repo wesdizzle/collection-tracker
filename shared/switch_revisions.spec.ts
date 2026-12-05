@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   parseCsvRows,
   normalizeSpreadsheetRegion,
+  extractSwitch2CartFamilyKey,
   formatSwitchRevisionVariant,
   parseSwitchRevisionsCsv,
   parseNxdumptoolFilename,
@@ -35,6 +36,11 @@ describe('Switch Revisions & nxdumptool Matching Engine', () => {
       expect(normalizeSpreadsheetRegion('USA, EUR')).toBe('USA, Europe');
       expect(normalizeSpreadsheetRegion('MSE')).toBe('Asia');
       expect(normalizeSpreadsheetRegion('N/A')).toBeNull();
+      expect(normalizeSpreadsheetRegion('LN-A8XTB-USA-0')).toBe('USA');
+      expect(normalizeSpreadsheetRegion('LB-AAAAA-EUR-0')).toBe('Europe');
+      expect(normalizeSpreadsheetRegion('LN-12345')).toBeNull();
+      expect(extractSwitch2CartFamilyKey('LN-AAAAH-USA-0')).toBe('LN-AAAA');
+      expect(extractSwitch2CartFamilyKey('LB-AAAAH-EUR-0')).toBe('LB-AAAA');
     });
   });
 

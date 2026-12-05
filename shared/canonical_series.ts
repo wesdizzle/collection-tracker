@@ -5,6 +5,8 @@
  * and IGDB metadata (collections, franchises) to unified canonical series names.
  */
 
+import { extractSeriesTitleStem } from './title_matching.js';
+
 export interface GameMetadata {
   title: string;
   collections?: string;
@@ -12,6 +14,12 @@ export interface GameMetadata {
   collectionsList?: readonly string[] | null;
   franchisesList?: readonly string[] | null;
   metadata_json?: string | null;
+}
+
+export interface IgdbGroupSeriesRow extends GameMetadata {
+  stable_id: number;
+  igdb_id?: number | null;
+  version_parent_igdb_id?: number | null;
 }
 
 const MAXIS_SIM_TITLES = new Set([
@@ -345,36 +353,113 @@ export function normalize(s: string): string {
 }
 
 // Safe regex boundary: strips explicit creator/publisher banners ("Tom Clancy's", "Sid Meier's",
-// "Disney-Pixar") rather than using brittle sub-series allowlists to guess Disney/Nickelodeon IPs.
+// "Disney's", "Disney-Pixar") while keeping non-possessive brand umbrellas (`Disney Infinity`,
+// `Disney Princess`, `Disney Fairies`) intact on tags.
+const CREATOR_BANNER_PREFIX_PATTERNS: readonly RegExp[] = [
+  /^Sid Meier's\s+/i,
+  /^Tom Clancy's\s+/i,
+  /^American McGee's\s+/i,
+  /^Will Wright's\s+/i,
+  /^Clive Barker's\s+/i,
+  /^Peter Molyneux's\s+/i,
+  /^Mike Tyson's\s+/i,
+  /^Classic NES Series:\s+/i,
+  /^Walt Disney Pictures Presents\s+/i,
+  /^Walt Disney Pictures\s+/i,
+  /^Walt Disney's\s+/i,
+  /^Disney(?:'s|s)\s+/i,
+  /^Disney(?:'s|s)?[\s/-]+Pixar(?:'s)?\s+/i,
+  /^Disney Presents\s+/i,
+  /^DreamWorks(?:'s?|s'|s)\s+/i,
+  /^Nickelodeon(?:'s|s)\s+/i,
+  /^DreamWorks & Aardman\s+/i,
+];
+
 function stripCreatorBannerOnly(s: string): string {
-  return s
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/^Sid Meier's\s+/i, '')
-    .replace(/^Tom Clancy's\s+/i, '')
-    .replace(/^American McGee's\s+/i, '')
-    .replace(/^Will Wright's\s+/i, '')
-    .replace(/^Clive Barker's\s+/i, '')
-    .replace(/^Peter Molyneux's\s+/i, '')
-    .replace(/^Mike Tyson's\s+/i, '')
-    .replace(/^Classic NES Series:\s+/i, '')
-    .replace(/^Walt Disney Pictures Presents\s+/i, '')
-    .replace(/^Walt Disney Pictures\s+/i, '')
-    .replace(/^Walt Disney's\s+/i, '')
-    .replace(/^Disney(?:'s|s)?[\s/-]+Pixar(?:'s)?\s+/i, '')
-    .replace(/^Disney Presents\s+/i, '')
-    .replace(/^DreamWorks & Aardman\s+/i, '');
+  // Safe regex boundary: normalizes curly apostrophes prior to finite banner pattern removal.
+  let out = s.replace(/[\u2018\u2019]/g, "'");
+  for (const rx of CREATOR_BANNER_PREFIX_PATTERNS) {
+    out = out.replace(rx, '');
+  }
+  return out;
 }
+
+const GENERIC_STUDIO_SINGLE_NOUN_STEMS = new Set([
+  'infinity',
+  'princess',
+  'princesse',
+  'prinzessinnen',
+  'princesas',
+  'principesse',
+  'fairies',
+  'universe',
+  'sports',
+  'channel',
+  'move',
+  'golf',
+  'dance',
+  'fit',
+  'guts',
+  'learning',
+  'think',
+  'party',
+]);
 
 /**
  * Strips known creator, studio, network umbrella, and classic reissue prefixes
- * from game titles or tags so IP comparison resolves to the underlying franchise.
+ * from game titles or tags so IP comparison resolves to the underlying franchise,
+ * while preserving studio-named brand umbrellas (`Disney Infinity`, `Disney Princess`,
+ * `Disney Universe`, `Nickelodeon Dance`, `Nickelodeon Fit`, `Nickelodeon Guts`).
  */
 export function stripCreatorPrefix(s: string): string {
-  // Safe regex boundary: strips finite studio/network umbrella banners (Disney, DreamWorks, Nickelodeon).
-  return stripCreatorBannerOnly(s)
-    .replace(/^Disney(?:'s|s)?\s+/i, '')
-    .replace(/^DreamWorks(?:'s)?\s+/i, '')
-    .replace(/^Nickelodeon(?:'s)?\s+/i, '');
+  const bannerCleaned = stripCreatorBannerOnly(s);
+  // Safe regex boundary: strips non-possessive leading studio banner (`Disney`, `DreamWorks`, `Nickelodeon`).
+  const match = bannerCleaned.match(
+    /^(Disney|DreamWorks|Nickelodeon)\s+(.+)$/i,
+  );
+  if (!match) return bannerCleaned;
+  const candidateRest = match[2].trim();
+  const baseBeforeSub = stripTrailingNumbers(
+    candidateRest.split(':')[0].trim(),
+  );
+  // Safe regex boundary: counts ASCII/Latin tokens remaining after studio prefix removal.
+  const words = baseBeforeSub.split(/\s+/).filter(Boolean);
+  if (
+    // Safe regex boundary: checks optional trailing decimal version token (`2.0`, `3.0`) following a single generic studio brand noun.
+    (words.length === 1 ||
+      (words.length === 2 && /^\d+(?:\.\d+)*$/.test(words[1]))) &&
+    GENERIC_STUDIO_SINGLE_NOUN_STEMS.has(words[0].toLowerCase())
+  ) {
+    return bannerCleaned;
+  }
+  return candidateRest;
+}
+
+function extractPreservedStudioBrandSeries(
+  cleanTitle: string,
+  titleLower: string,
+  seriesRaw: readonly string[],
+): string | null {
+  // Safe regex boundary: matches non-possessive `<Studio> <GenericNoun>` franchise lines preserved by `stripCreatorPrefix`.
+  const m = cleanTitle.match(/^(Disney|DreamWorks|Nickelodeon)\s+(\S+)/i);
+  if (!m) return null;
+  // Safe regex boundary: strips trailing divider punctuation from studio brand noun.
+  const noun = m[2].replace(/[:\-–—.,!?]+$/, '').trim();
+  if (!GENERIC_STUDIO_SINGLE_NOUN_STEMS.has(noun.toLowerCase())) {
+    return null;
+  }
+  const brandPrefix = `${m[1]} ${noun}`;
+  const normBrand = normalize(brandPrefix);
+  if (
+    seriesRaw.some((s) => normalize(s) === normBrand) ||
+    (!titleLower.includes('star wars') &&
+      !titleLower.includes('lego') &&
+      !titleLower.includes('marvel') &&
+      !titleLower.includes('dc'))
+  ) {
+    return brandPrefix;
+  }
+  return null;
 }
 
 // Safe regex boundary: matches grammatical trailing sequence markers (Vol./Part/Episode + number
@@ -546,9 +631,9 @@ function computeGameCanonicalSeriesInternal(
   // Safe regex boundary: strips parenthetical metadata noise (`(Video Game)`, `(2018)`) from IGDB collection/franchise names.
   const cleanCollectionTag = (t: string) =>
     stripCreatorBannerOnly(t.replace(/\([^)]*\)/g, '').trim());
-  // Safe regex boundary: strips parenthetical metadata noise before creator/network banner stripping.
+  // Safe regex boundary: strips parenthetical metadata noise and possessive creator banners from IGDB franchise names without corrupting brand lines (`Disney Princess`, `Disney Fairies`).
   const cleanTag = (t: string) =>
-    stripCreatorPrefix(t.replace(/\([^)]*\)/g, '').trim());
+    stripCreatorBannerOnly(t.replace(/\([^)]*\)/g, '').trim());
 
   const seriesRaw = rawCollections
     .filter((s) => getSpinoffRedirect(s) !== null)
@@ -617,11 +702,13 @@ function computeGameCanonicalSeriesInternal(
   if (titleLower.startsWith('ghost of tsushima')) {
     return 'Ghost of Tsushima';
   }
-  if (
-    rawBannerCleanTitle.toLowerCase().startsWith('disney infinity') ||
-    titleLower.startsWith('disney infinity')
-  ) {
-    return 'Disney Infinity';
+  const preservedStudioBrand = extractPreservedStudioBrandSeries(
+    cleanTitle,
+    titleLower,
+    seriesRaw,
+  );
+  if (preservedStudioBrand) {
+    return preservedStudioBrand;
   }
   if (titleLower.startsWith('scribblenauts')) {
     return 'Scribblenauts';
@@ -1510,10 +1597,16 @@ function computeGameCanonicalSeriesInternal(
 
   // FALLBACK
   out.source = 'title_fallback';
-  const fallbackBase =
+  // Preserve leading Pokémon IP for tagless legacy regional DAT rows (`Pokemon - Blattgruene Edition`, `#59583`)
+  // Safe regex boundary: matches closed leading `Pokémon` / `Pokemon` franchise prefix when metadata tags are absent.
+  if (/^pok[eé]mon\b/i.test(cleanTitle)) {
+    return 'Pokémon';
+  }
+  const stemmedFallbackRaw =
     nonBrandFranchises.length >= 2
-      ? stripCreatorBannerOnly((game.title || '').split(':')[0].trim())
-      : stripCreatorPrefix(cleanTitle.split(':')[0].trim());
+      ? stripCreatorBannerOnly(extractSeriesTitleStem(game.title || ''))
+      : stripCreatorPrefix(extractSeriesTitleStem(cleanTitle));
+  const fallbackBase = stemmedFallbackRaw.split(':')[0].trim();
   const prefix = stripTrailingNumbers(fallbackBase);
   const prefixRedir = getSpinoffRedirect(prefix);
   if (prefixRedir) {
@@ -1525,4 +1618,109 @@ function computeGameCanonicalSeriesInternal(
     return prefixCanonical;
   }
   return prefix;
+}
+
+/**
+ * Resolves a single deterministic `canonical_series` across all rows sharing an `igdb_id`:
+ * 1. Unions `collections` / `franchises` across same-`igdb_id` siblings.
+ * 2. Applies one-way parent -> child tag inheritance across `version_parent_igdb_id`
+ *    (so tag-starved child editions like `NieR: Automata YoRHa` or `Tales of Arise: Beyond the Dawn`
+ *    inherit parent `collections`/`franchises` without polluting parents when a child carries a special promo tag).
+ * 3. Selects one deterministic canonical representative base title for fallback consistency.
+ */
+export function resolveIgdbGroupCanonicalSeries(
+  groupRows: readonly IgdbGroupSeriesRow[],
+  parentByIgdbId?: ReadonlyMap<number, IgdbGroupSeriesRow>,
+): string {
+  if (groupRows.length === 0) return '';
+
+  const collectionsSet = new Map<string, string>();
+  const franchisesSet = new Map<string, string>();
+  const addTag = (map: Map<string, string>, tag: string) => {
+    const clean = tag.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!map.has(key)) map.set(key, clean);
+  };
+
+  for (const row of groupRows) {
+    for (const c of resolveStructuredOrCommaTags(
+      row.collections,
+      row.collectionsList,
+      row.metadata_json,
+      'collections_list',
+    )) {
+      addTag(collectionsSet, c);
+    }
+    for (const f of resolveStructuredOrCommaTags(
+      row.franchises,
+      row.franchisesList,
+      row.metadata_json,
+      'franchises_list',
+    )) {
+      addTag(franchisesSet, f);
+    }
+  }
+
+  // One-way parent -> child tag inheritance (when version_parent_igdb_id exists in lookup)
+  if (parentByIgdbId) {
+    for (const row of groupRows) {
+      const parentId = row.version_parent_igdb_id;
+      if (!parentId || !Number.isFinite(parentId)) continue;
+      const parent = parentByIgdbId.get(parentId);
+      if (!parent) continue;
+      for (const c of resolveStructuredOrCommaTags(
+        parent.collections,
+        parent.collectionsList,
+        parent.metadata_json,
+        'collections_list',
+      )) {
+        addTag(collectionsSet, c);
+      }
+      for (const f of resolveStructuredOrCommaTags(
+        parent.franchises,
+        parent.franchisesList,
+        parent.metadata_json,
+        'franchises_list',
+      )) {
+        addTag(franchisesSet, f);
+      }
+    }
+  }
+
+  // Pick a single deterministic representative title for the group:
+  // prefer single (non ` ~ ` / ` / `) titles and shortest clean stemmed base, tie-broken by stable_id.
+  const rankedTitles = groupRows
+    .map((r) => {
+      const stemmed = extractSeriesTitleStem(r.title || '') || r.title || '';
+      // Safe regex boundary: checks whether title uses Neo Geo / dual-region `~` or spaced `/` separator.
+      const hasDualSep = /\s[~/]\s/.test(r.title || '') ? 1 : 0;
+      return {
+        raw: r.title || '',
+        stemmed,
+        hasDualSep,
+        len: stemmed.length,
+        stableId: r.stable_id,
+      };
+    })
+    .sort((a, b) => {
+      if (a.hasDualSep !== b.hasDualSep) return a.hasDualSep - b.hasDualSep;
+      if (a.len !== b.len) return a.len - b.len;
+      return a.stableId - b.stableId;
+    });
+
+  const repTitle = rankedTitles[0]?.stemmed || groupRows[0].title || '';
+  const mergedMeta =
+    groupRows.find((r) => r.metadata_json)?.metadata_json ?? null;
+  const collectionsList = Array.from(collectionsSet.values());
+  const franchisesList = Array.from(franchisesSet.values());
+
+  return computeGameCanonicalSeries({
+    title: repTitle,
+    collections: collectionsList.join(', ') || undefined,
+    franchises: franchisesList.join(', ') || undefined,
+    collectionsList: collectionsList.length > 0 ? collectionsList : null,
+    franchisesList: franchisesList.length > 0 ? franchisesList : null,
+    metadata_json: mergedMeta,
+  });
 }

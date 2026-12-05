@@ -134,7 +134,22 @@ export function normalizeSpreadsheetRegion(
     .filter(Boolean);
 
   const mapped = new Set<string>();
-  for (const token of tokens) {
+  for (let rawToken of tokens) {
+    // Recover embedded region if a Switch cartridge serial (e.g. "LN-A8XTB-USA-0") was placed into the Region column.
+    // Safe regex boundary: matches shifted Nintendo Switch cart serial syntax `L[A-Z]-(?:H-)?XXXXX-REG` in region cells.
+    const serialRegionMatch = rawToken.match(
+      /^L[A-Z]-(?:H-)?[A-Z0-9]{5}-([A-Z]{2,3})(?:-|$)/i,
+    );
+    if (serialRegionMatch) {
+      rawToken = serialRegionMatch[1].toUpperCase();
+    } else {
+      // Safe regex boundary: rejects bare Switch cart serial missing any region code from polluting `region`.
+      if (/^L[A-Z]-(?:H-)?[A-Z0-9]{4,5}/i.test(rawToken)) {
+        continue;
+      }
+    }
+
+    const token = rawToken;
     switch (token) {
       case 'USA':
       case 'NA':
@@ -346,6 +361,24 @@ export function extractSwitchProductCode5(
     .toUpperCase()
     .match(/^L[A-Z]-(?:H-)?([A-Z0-9]{5})\b/);
   return match ? match[1] : null;
+}
+
+/**
+ * Extracts the Switch 2 category-prefixed 4-character cart product family key
+ * (e.g. `"LN-ALZL"` from `"LN-ALZLB-USA-0"`, `"LB-AAAA"` from `"LB-AAAAH-EUR-0"`,
+ * `"LP-ABCV"` from `"LP-ABCVA-JPN-0"`) so `LN-` (NS2 Edition), `LB-` (native Switch 2),
+ * and `LP-` (Game-Key Card) families never collide on overlapping 4-char codes like `AAAA`.
+ */
+export function extractSwitch2CartFamilyKey(
+  serialCode: string | null | undefined,
+): string | null {
+  if (!serialCode) return null;
+  // Safe regex boundary: extracts fixed `L[N|B|P]` hardware category prefix and 4-char game product ID (`LN-AAAA`, `LB-AAAA`, `LP-ABCV`).
+  const match = serialCode
+    .trim()
+    .toUpperCase()
+    .match(/^(L[NBP])-(?:H-)?([A-Z0-9]{4})[A-Z0-9]?\b/);
+  return match ? `${match[1]}-${match[2]}` : null;
 }
 
 /**

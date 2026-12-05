@@ -40,17 +40,24 @@ import {
   cleanCanonicalDisplayTitle,
   cleanTitleForIgdbLookup,
   extractPhysicalEditionForVariant,
+  formatSwitch2EditionTitle,
   gameMatchesReleaseWithAlternatives,
   hasMetadataConstituentGames,
   isStructuralCompilationOrBundle,
   normalizeForIgdbMatch,
   normalizeSafeSequelNumerals,
+  normalizeSwitch2EditionTitle,
   normalizeTitleForMatching,
+  parseSwitch2EditionTitle,
   resolveCanonicalDisplayTitle,
   resolveEditionSplitWithCatalog,
   stripEditionSuffix,
 } from '../shared/title_matching';
-import { computeGameCanonicalSeries } from '../shared/canonical_series';
+import {
+  computeGameCanonicalSeries,
+  resolveIgdbGroupCanonicalSeries,
+  type IgdbGroupSeriesRow,
+} from '../shared/canonical_series';
 import { cleanRetailTitle } from '../shared/retail';
 import { classifyStorefrontProduct } from '../shared/storefront_classifier';
 import {
@@ -114,6 +121,121 @@ import {
  * 2. It burns only 1 row write per day to advance the cursor, plus diff-only row writes
  *    for games with actual metadata changes.
  */
+/**
+ * Reconciles `canonical_series` deterministically across all platform rows sharing any
+ * touched `igdb_id` (plus child editions referencing it via `version_parent_igdb_id`),
+ * enforcing one-way parent -> child tag inheritance and identical sibling series assignment.
+ */
+export async function reconcileIgdbGroupCanonicalSeries(
+  env: Env,
+  igdbIds: Iterable<number | null | undefined>,
+): Promise<number> {
+  const uniqueIds = Array.from(
+    new Set(
+      Array.from(igdbIds).filter(
+        (id): id is number =>
+          typeof id === 'number' && Number.isFinite(id) && id > 0,
+      ),
+    ),
+  );
+  if (uniqueIds.length === 0) return 0;
+
+  type DbGroupRow = IgdbGroupSeriesRow & { canonical_series: string | null };
+  const allRowsByStableId = new Map<number, DbGroupRow>();
+
+  try {
+    for (let i = 0; i < uniqueIds.length; i += 40) {
+      const chunk = uniqueIds.slice(i, i + 40);
+      const ph = chunk.map(() => '?').join(',');
+      const res = await env.DB.prepare(
+        `SELECT stable_id, title, igdb_id, version_parent_igdb_id, collections, franchises, canonical_series, metadata_json
+         FROM games
+         WHERE igdb_id IN (${ph}) OR version_parent_igdb_id IN (${ph})`,
+      )
+        .bind(...chunk, ...chunk)
+        .all<DbGroupRow>();
+      for (const row of res.results || []) {
+        allRowsByStableId.set(row.stable_id, row);
+      }
+    }
+  } catch {
+    return 0;
+  }
+
+  if (allRowsByStableId.size === 0) return 0;
+
+  const extraGroupIds = new Set<number>();
+  const neededParentIds = new Set<number>();
+  const knownByIgdb = new Map<number, DbGroupRow[]>();
+  for (const row of allRowsByStableId.values()) {
+    if (row.igdb_id && row.igdb_id > 0) {
+      const arr = knownByIgdb.get(row.igdb_id) || [];
+      arr.push(row);
+      knownByIgdb.set(row.igdb_id, arr);
+      if (!uniqueIds.includes(row.igdb_id)) {
+        extraGroupIds.add(row.igdb_id);
+      }
+    }
+    if (row.version_parent_igdb_id && row.version_parent_igdb_id > 0) {
+      neededParentIds.add(row.version_parent_igdb_id);
+    }
+  }
+
+  // Pull complete sibling sets for any child groups or missing parent rows
+  const missingLookupIds = Array.from(
+    new Set([...extraGroupIds, ...neededParentIds]),
+  ).filter((id) => !uniqueIds.includes(id));
+  for (let i = 0; i < missingLookupIds.length; i += 80) {
+    const chunk = missingLookupIds.slice(i, i + 80);
+    const ph = chunk.map(() => '?').join(',');
+    const res = await env.DB.prepare(
+      `SELECT stable_id, title, igdb_id, version_parent_igdb_id, collections, franchises, canonical_series, metadata_json
+       FROM games
+       WHERE igdb_id IN (${ph})`,
+    )
+      .bind(...chunk)
+      .all<DbGroupRow>();
+    for (const row of res.results || []) {
+      allRowsByStableId.set(row.stable_id, row);
+    }
+  }
+
+  const groupsByIgdb = new Map<number, DbGroupRow[]>();
+  const parentByIgdb = new Map<number, DbGroupRow>();
+  for (const row of allRowsByStableId.values()) {
+    if (!row.igdb_id || row.igdb_id <= 0) continue;
+    const arr = groupsByIgdb.get(row.igdb_id) || [];
+    arr.push(row);
+    groupsByIgdb.set(row.igdb_id, arr);
+    if (!parentByIgdb.has(row.igdb_id)) {
+      parentByIgdb.set(row.igdb_id, row);
+    }
+  }
+
+  const updateStmts: D1PreparedStatement[] = [];
+  for (const groupRows of groupsByIgdb.values()) {
+    const expectedSeries = resolveIgdbGroupCanonicalSeries(
+      groupRows,
+      parentByIgdb,
+    );
+    if (!expectedSeries) continue;
+    for (const row of groupRows) {
+      if (row.canonical_series !== expectedSeries) {
+        updateStmts.push(
+          env.DB.prepare(
+            `UPDATE games SET canonical_series = ? WHERE stable_id = ? AND canonical_series IS NOT ?`,
+          ).bind(expectedSeries, row.stable_id, expectedSeries),
+        );
+      }
+    }
+  }
+
+  for (let i = 0; i < updateStmts.length; i += 100) {
+    await env.DB.batch(updateStmts.slice(i, i + 100));
+  }
+  return updateStmts.length;
+}
+
 export interface IgdbSeriesSyncOptions {
   batchSize?: number;
   forceSelfHeal?: boolean;
@@ -626,6 +748,7 @@ export async function syncWorkerUnmatchedIgdbRetry(
   let stoppedOnBudget = false;
   let lastAttemptedStableId = rows[rows.length - 1].stable_id;
   const updateStatements: D1PreparedStatement[] = [];
+  const touchedIgdbIds = new Set<number>();
   const dateBackfillCandidates: PassiveReleaseDateCandidate[] = [];
   const trackableCandidates: TrackableHealCandidate[] = [];
   const claimedInBatch = new Map<
@@ -678,8 +801,41 @@ export async function syncWorkerUnmatchedIgdbRetry(
       title: game.title,
     });
 
+    const baseDisplayTitle =
+      meta.resolved_variant_label && meta.name
+        ? meta.name
+        : resolveCanonicalDisplayTitle(game.title, meta.name);
+    let hasNs2Alt = false;
+    if (
+      game.platform_id === 27 &&
+      !parseSwitch2EditionTitle(baseDisplayTitle) &&
+      meta.metadata_json
+    ) {
+      try {
+        const parsedMeta = JSON.parse(meta.metadata_json) as {
+          alternative_names?: Array<{ name?: string }>;
+        };
+        if (Array.isArray(parsedMeta.alternative_names)) {
+          hasNs2Alt = parsedMeta.alternative_names.some((a) =>
+            Boolean(parseSwitch2EditionTitle(a?.name)),
+          );
+        }
+      } catch {
+        // ignore malformed metadata_json
+      }
+    }
     const nextTitle =
-      meta.resolved_variant_label && meta.name ? meta.name : game.title;
+      game.platform_id === 27 &&
+      (hasNs2Alt || parseSwitch2EditionTitle(baseDisplayTitle))
+        ? normalizeSwitch2EditionTitle(
+            hasNs2Alt && !parseSwitch2EditionTitle(baseDisplayTitle)
+              ? formatSwitch2EditionTitle(baseDisplayTitle)
+              : baseDisplayTitle,
+          )
+        : baseDisplayTitle;
+    if (meta.igdb_id && meta.igdb_id > 0) {
+      touchedIgdbIds.add(meta.igdb_id);
+    }
     const nextImageUrl =
       game.image_url && game.image_url.startsWith('/')
         ? game.image_url
@@ -806,6 +962,13 @@ export async function syncWorkerUnmatchedIgdbRetry(
 
   for (let i = 0; i < updateStatements.length; i += 100) {
     await env.DB.batch(updateStatements.slice(i, i + 100));
+  }
+  if (touchedIgdbIds.size > 0) {
+    const reconciled = await reconcileIgdbGroupCanonicalSeries(
+      env,
+      touchedIgdbIds,
+    );
+    tickWritesUsed += reconciled * 10;
   }
 
   // Fallback for unmatched multi-game physical combo carts: resolve all constituent titles
@@ -1343,7 +1506,11 @@ export async function syncWorkerIgdbSeriesAndCanonical(
         const canonicalMeta = toIgdbGameMeta(fresh!.rawItem, {
           targetIgdbPlatformIds: platIgdbId,
         });
-        const nextTitle = canonicalMeta.name || game.title;
+        const nextTitle = canonicalMeta.name
+          ? parseSwitch2EditionTitle(canonicalMeta.name)
+            ? normalizeSwitch2EditionTitle(canonicalMeta.name)
+            : canonicalMeta.name
+          : game.title;
         foldedTargetsByPlatIgdb.set(
           `${game.platform_id}::${canonicalMeta.igdb_id}`,
           { stable_id: game.stable_id, title: nextTitle },
@@ -1606,6 +1773,13 @@ export async function syncWorkerIgdbSeriesAndCanonical(
     for (let i = 0; i < gameUpdateStatements.length; i += CHUNK_SIZE) {
       await env.DB.batch(gameUpdateStatements.slice(i, i + CHUNK_SIZE));
     }
+  }
+  const seriesReconcileIds = new Set<number>();
+  for (const g of batchGames) {
+    if (g.igdb_id && g.igdb_id > 0) seriesReconcileIds.add(g.igdb_id);
+  }
+  if (seriesReconcileIds.size > 0) {
+    await reconcileIgdbGroupCanonicalSeries(env, seriesReconcileIds);
   }
 
   // Passively backfill missing game_releases.release_date values using the already-fetched
@@ -4261,10 +4435,14 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
         )?.base ||
         extractPhysicalEditionForVariant(rawDisplaySrc).baseTitle ||
         rawDisplaySrc;
-    const displayTitle = resolveCanonicalDisplayTitle(
+    const resolvedDisplayTitle = resolveCanonicalDisplayTitle(
       sourceTitle,
       igdbMeta?.name,
     );
+    const displayTitle =
+      group.platform_id === 27 && parseSwitch2EditionTitle(resolvedDisplayTitle)
+        ? normalizeSwitch2EditionTitle(resolvedDisplayTitle)
+        : resolvedDisplayTitle;
     const displayNorm = normalizeTitleForMatching(displayTitle);
 
     let resolvedComboJson: string | null = null;
@@ -4958,6 +5136,12 @@ export async function syncWorkerBroadCatalogPopulation(env: Env): Promise<{
       newlyIngestedForTracking,
       { notifySubscribers: true },
     );
+    const ingestedIgdbIds = newlyIngestedForTracking
+      .map((g) => g.igdbId)
+      .filter((id): id is number => typeof id === 'number' && id > 0);
+    if (ingestedIgdbIds.length > 0) {
+      await reconcileIgdbGroupCanonicalSeries(env, ingestedIgdbIds);
+    }
     // Each user_game_releases row insert incurs 1 + 1 = 2 billable writes
     const ruleWrites = matchedSeekingRows * 2;
     tickWritesUsed += ruleWrites;

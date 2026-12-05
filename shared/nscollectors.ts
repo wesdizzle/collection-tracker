@@ -16,6 +16,7 @@ import {
 } from './switch_revisions.js';
 import {
   extractPhysicalEditionForVariant,
+  normalizeInvertedArticle,
   normalizeTitleForMatching,
 } from './title_matching.js';
 
@@ -33,6 +34,8 @@ export interface NsCollectorsTabConfig {
 export interface NsCollectorsParsedEntry {
   release: CanonicalRelease;
   releaseDate: string | null;
+  masterTitle?: string | null;
+  ns1Compatible?: boolean | null;
 }
 
 export const SW1_SHEET_ID = '1FNyvbbU64Pb9lheg28gC_5fMalIYJ0aD763T7M1QqF0';
@@ -182,12 +185,14 @@ export function normalizeNsCollectorsDate(raw?: string | null): string | null {
 
 interface NsCollectorsColIndices {
   headerRowIdx: number;
+  masterTitleCol: number;
   titleCol: number;
   regionCol: number;
   dateCol: number;
   publisherCol: number;
   cardTypeCol: number;
   cartIdCol: number;
+  ns1CompatibleCol: number;
   formatCol: number;
 }
 
@@ -201,6 +206,8 @@ function locateColumns(rows: string[][]): NsCollectorsColIndices | null {
     );
     if (titleCol === -1) continue;
 
+    // Safe regex boundary: locates optional "Master Title" CSV header grouping localized box titles.
+    const masterTitleCol = cells.findIndex((c) => /^master\s*title$/i.test(c));
     // Safe regex boundary: locates "Region" CSV column header.
     const regionCol = cells.findIndex((c) => /\bregion\b/.test(c));
     // Safe regex boundary: locates release date/window CSV column header.
@@ -213,6 +220,10 @@ function locateColumns(rows: string[][]): NsCollectorsColIndices | null {
     const cardTypeCol = cells.findIndex((c) => /^card\s*type$/i.test(c));
     // Safe regex boundary: locates "Cart ID" / "Cartridge ID" CSV column header.
     const cartIdCol = cells.findIndex((c) => /^cart(?:ridge)?\s*id$/i.test(c));
+    // Safe regex boundary: locates Switch 2 "NS1 Compatible" CSV column header (`Yes`/`No`).
+    const ns1CompatibleCol = cells.findIndex((c) =>
+      /^ns1\s*compatible$/i.test(c),
+    );
     // Safe regex boundary: locates cart format/type/edition/notes CSV column header.
     const formatCol = cells.findIndex((c) =>
       /\b(cart(?:ridge)?\s*(?:type|format|size)?|game[\s-]?key|format|type|edition|distribution|notes)\b/.test(
@@ -222,12 +233,14 @@ function locateColumns(rows: string[][]): NsCollectorsColIndices | null {
 
     return {
       headerRowIdx: r,
+      masterTitleCol,
       titleCol,
       regionCol,
       dateCol,
       publisherCol,
       cardTypeCol,
       cartIdCol,
+      ns1CompatibleCol,
       formatCol,
     };
   }
@@ -235,11 +248,12 @@ function locateColumns(rows: string[][]): NsCollectorsColIndices | null {
 }
 
 function cleanNsCollectorsTitle(rawTitle: string): string {
-  // Safe regex boundary: strips trailing spreadsheet footnote asterisks (`*`) and collapses spaces.
-  return rawTitle
+  // Safe regex boundary: strips trailing spreadsheet footnote asterisks (`*`), normalizes inverted articles, and collapses spaces.
+  const trimmed = rawTitle
     .replace(/\s*\*+\s*$/, '')
     .replace(/\s+/g, ' ')
     .trim();
+  return trimmed ? normalizeInvertedArticle(trimmed) : '';
 }
 
 function normalizeNsCollectorsRegionToken(rawRegion: string): string[] {
@@ -290,9 +304,24 @@ export function parseNsCollectorsCsv(
         continue;
 
       const extracted = extractPhysicalEditionForVariant(cleanedTitle);
+      const rawMasterTitle =
+        cols.masterTitleCol >= 0
+          ? cleanNsCollectorsTitle(row[cols.masterTitleCol] || '')
+          : '';
+      const masterTitle =
+        rawMasterTitle && rawMasterTitle !== cleanedTitle
+          ? rawMasterTitle
+          : rawMasterTitle || null;
       const rawTitle = cleanedTitle;
       const normTitle = normalizeTitleForMatching(cleanedTitle);
       if (!normTitle) continue;
+
+      const rawNs1 =
+        cols.ns1CompatibleCol >= 0
+          ? (row[cols.ns1CompatibleCol] || '').trim().toLowerCase()
+          : '';
+      const ns1Compatible =
+        rawNs1 === 'yes' ? true : rawNs1 === 'no' ? false : null;
 
       const rawCardType =
         cols.cardTypeCol >= 0 ? (row[cols.cardTypeCol] || '').trim() : '';
@@ -359,6 +388,8 @@ export function parseNsCollectorsCsv(
               source: tab.source,
             },
             releaseDate,
+            ...(masterTitle ? { masterTitle } : {}),
+            ...(ns1Compatible !== null ? { ns1Compatible } : {}),
           });
         } else {
           if (!existing.releaseDate && releaseDate) {
@@ -366,6 +397,12 @@ export function parseNsCollectorsCsv(
           }
           if (!existing.release.serial_code && serialCode) {
             existing.release.serial_code = serialCode;
+          }
+          if (!existing.masterTitle && masterTitle) {
+            existing.masterTitle = masterTitle;
+          }
+          if (existing.ns1Compatible == null && ns1Compatible !== null) {
+            existing.ns1Compatible = ns1Compatible;
           }
         }
       }

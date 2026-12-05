@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   computeGameCanonicalSeries,
   computeGameCanonicalSeriesWithSource,
+  resolveIgdbGroupCanonicalSeries,
 } from './canonical_series.js';
 
 describe('computeGameCanonicalSeriesWithSource', () => {
@@ -1534,6 +1535,124 @@ describe('Canonical Series Logic Integrity Suite', () => {
         franchises: 'Nickelodeon',
       }),
       'All-Star Brawl',
+    );
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: "Disney's Aladdin",
+        franchises: "Disney, Disney's Aladdin",
+      }),
+      'Aladdin',
+    );
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: 'Disney Princess: Enchanted Journey',
+        franchises: 'Disney Princess, Disney',
+      }),
+      'Disney Princess',
+    );
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: 'Disney Fairies: Tinker Bell and the Lost Treasure',
+        franchises: "Disney, Disney Fairies, Disney's Peter Pan",
+      }),
+      'Disney Fairies',
+    );
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: 'Disney Universe',
+        franchises: 'Disney',
+      }),
+      'Disney Universe',
+    );
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: 'Nickelodeon Dance 2',
+        collections: 'Nickelodeon',
+      }),
+      'Nickelodeon Dance',
+    );
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: 'DreamWorks Madagascar',
+      }),
+      'Madagascar',
+    );
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: '1000xResist - Nintendo Switch 2 Edition',
+      }),
+      '1000xResist',
+    );
+    assert.equal(
+      computeGameCanonicalSeries({
+        title: 'Pokemon - Blattgruene Edition',
+      }),
+      'Pokémon',
+    );
+    assert.equal(
+      resolveIgdbGroupCanonicalSeries([
+        {
+          stable_id: 59662,
+          igdb_id: 218282,
+          title: '1000xResist',
+        },
+        {
+          stable_id: 62355,
+          igdb_id: 218282,
+          title: '1000xRESIST - Nintendo Switch 2 Edition',
+        },
+      ]),
+      '1000xResist',
+    );
+    const parentLookup = new Map([
+      [
+        119270,
+        {
+          stable_id: 9001,
+          igdb_id: 119270,
+          title: 'Tales of Arise',
+          collections: 'Tales',
+          franchises: 'Tales of',
+        },
+      ],
+      [
+        10001,
+        {
+          stable_id: 9002,
+          igdb_id: 10001,
+          title: 'Game Boy Camera',
+        },
+      ],
+    ]);
+    assert.equal(
+      resolveIgdbGroupCanonicalSeries(
+        [
+          {
+            stable_id: 59628,
+            igdb_id: 267775,
+            version_parent_igdb_id: 119270,
+            title: 'Tales of Arise: Beyond the Dawn Edition',
+          },
+        ],
+        parentLookup,
+      ),
+      'Tales of',
+    );
+    // Child promo tag does not pollute parent, while child keeps its themed tag
+    assert.equal(
+      resolveIgdbGroupCanonicalSeries(
+        [
+          {
+            stable_id: 11858,
+            igdb_id: 99999,
+            version_parent_igdb_id: 10001,
+            title: 'Game Boy Camera Gold',
+            franchises: 'The Legend of Zelda',
+          },
+        ],
+        parentLookup,
+      ),
+      'The Legend of Zelda',
     );
   });
 });

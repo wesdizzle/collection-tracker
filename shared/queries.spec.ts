@@ -191,6 +191,35 @@ describe('resolveLocalizedReleaseTitle', () => {
     expect(base).toBe('Breakout');
   });
 
+  it('suppresses punctuation, separator, casing, inverted-article, and Switch 2 Edition noise across regional canonical titles', () => {
+    expect(
+      resolveLocalizedReleaseTitle(
+        '1000xResist - Nintendo Switch 2 Edition',
+        'Europe',
+        null,
+        '1000xRESIST – Nintendo Switch 2 Edition',
+      ),
+    ).toBe('1000xResist - Nintendo Switch 2 Edition');
+
+    expect(
+      resolveLocalizedReleaseTitle(
+        'The Adventures of Elliot: The Millennium Tales',
+        'USA',
+        null,
+        'Adventures of Elliot: The Millennium Tales, The',
+      ),
+    ).toBe('The Adventures of Elliot: The Millennium Tales');
+
+    expect(
+      resolveLocalizedReleaseTitle(
+        'Truxton Extreme',
+        'Japan',
+        null,
+        'Tatsujin Extreme',
+      ),
+    ).toBe('Tatsujin Extreme');
+  });
+
   it('prefers local language over Japanese for Ape Escape on Japan, USA releases', () => {
     const title = resolveLocalizedReleaseTitle(
       'Ape Escape',

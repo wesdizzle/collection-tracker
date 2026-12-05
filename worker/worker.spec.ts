@@ -54,6 +54,7 @@ import worker, {
   performScheduledBackup,
   queryIGDBEdge,
   recomputeCatalogCoverageStats,
+  reconcileIgdbGroupCanonicalSeries,
   resetWorkerRateLimits,
   resolveAmiiboRegionsAndMetadata,
   resolveCatalogManifest,
@@ -17918,6 +17919,138 @@ describe('Worker API Logic', () => {
         ).toBe(true);
       } finally {
         (globalThis as Record<string, unknown>)['caches'] = prevCaches;
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('normalizes Switch 2 Edition titles via resolveCanonicalDisplayTitle, reconciles cross-platform igdb_id series, and promotes bare Switch 2 titles during NSCollectors sync', async () => {
+      db.exec(`
+        DELETE FROM sync_state WHERE key IN ('igdb_retry_tracked_cursor', 'igdb_retry_tracked_cooldown_until', 'igdb_retry_catalog_cursor', 'nscollectors_sync_hash');
+        UPDATE games SET igdb_id = 1001 WHERE stable_id = 1;
+        INSERT OR IGNORE INTO platforms (id, name, display_name) VALUES
+          (27, 'switch-2', 'Nintendo Switch 2'),
+          (35, 'ps5', 'PlayStation 5');
+        UPDATE platforms SET igdb_id = 508 WHERE id = 27;
+        UPDATE platforms SET igdb_id = 167 WHERE id = 35;
+
+        INSERT INTO canonical_releases (id, platform_id, raw_title, normalized_title, region, source) VALUES
+          (99601, 27, '1000xRESIST Nintendo Switch 2 Edition', '${normalizeTitleForMatching('1000xRESIST Nintendo Switch 2 Edition')}', 'USA', 'retail_catalog'),
+          (99602, 27, 'Metroid Prime 4: Beyond', '${normalizeTitleForMatching('Metroid Prime 4: Beyond')}', 'USA', 'lgn');
+
+        INSERT INTO games (stable_id, id, title, platform_id, igdb_id, canonical_series, collections, franchises) VALUES
+          (99610, '99610', '1000xResist', 35, 218282, '1000xResist', NULL, NULL),
+          (99611, '99611', '1000xRESIST Nintendo Switch 2 Edition', 27, NULL, '1000xRESIST Nintendo Switch 2 Edition', NULL, NULL),
+          (99612, '99612', 'Metroid Prime 4: Beyond', 27, 37136, 'Metroid', 'Metroid', 'Metroid');
+
+        INSERT INTO game_releases (id, game_id, region, canonical_release_id, verified_source, canonical_title) VALUES
+          ('99610-1', 99610, 'USA', NULL, NULL, NULL),
+          ('99611-1', 99611, 'USA', 99601, 'retail_catalog', '1000xRESIST Nintendo Switch 2 Edition'),
+          ('99612-1', 99612, 'USA', 99602, 'lgn', 'Metroid Prime 4: Beyond');
+      `);
+
+      const igdbEnv = {
+        ...mockEnv,
+        TWITCH_CLIENT_ID: mockEnv.TWITCH_CLIENT_ID || 'test-client-id',
+        TWITCH_CLIENT_SECRET:
+          mockEnv.TWITCH_CLIENT_SECRET || 'test-client-secret',
+      };
+
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const urlStr = String(input);
+          if (urlStr.includes('id.twitch.tv/oauth2/token')) {
+            return Response.json({ access_token: 'tok', expires_in: 3600 });
+          }
+          if (urlStr.includes('api.igdb.com/v4/multiquery')) {
+            const body = String(init?.body || '');
+            const queries = [
+              ...body.matchAll(/query games "(q\d+)" \{([^}]*)\}/g),
+            ];
+            return Response.json(
+              queries.map((m) => ({
+                name: m[1],
+                result: m[2].toLowerCase().includes('1000xresist')
+                  ? [
+                      {
+                        id: 218282,
+                        name: '1000xResist',
+                        platforms: [167, 508],
+                        collections: [],
+                        franchises: [],
+                        alternative_names: [],
+                      },
+                    ]
+                  : [],
+              })),
+            );
+          }
+          if (urlStr.includes('api.igdb.com/v4/games')) {
+            return Response.json([]);
+          }
+          if (urlStr.includes('gid=764784245')) {
+            return Response.json({}, { status: 200 });
+          }
+          return new Response('', { status: 200 });
+        });
+
+      try {
+        await syncWorkerUnmatchedIgdbRetry(igdbEnv, { batchSize: 10 });
+        const sw2Row = db
+          .prepare(
+            `SELECT title, igdb_id, canonical_series FROM games WHERE stable_id = 99611`,
+          )
+          .get() as {
+          title: string;
+          igdb_id: number | null;
+          canonical_series: string | null;
+        };
+        expect(sw2Row.igdb_id).toBe(218282);
+        expect(sw2Row.title).toBe('1000xResist - Nintendo Switch 2 Edition');
+        expect(sw2Row.canonical_series).toBe('1000xResist');
+
+        await reconcileIgdbGroupCanonicalSeries(igdbEnv, [218282]);
+
+        fetchSpy.mockImplementation(async (input) => {
+          const urlStr = String(input);
+          if (urlStr.includes('gid=764784245')) {
+            const csv = [
+              'Master Title,Game Title,Region,Release Date,Card Type,Cart ID,Publisher,Editions,NS1 Compatible,LP #,Verified By',
+              'Metroid Prime 4: Beyond - Nintendo Switch 2 Edition,Metroid Prime 4: Beyond - Nintendo Switch 2 Edition,USA,2025-12-04,Game Card,LN-BGW5B-USA-0,Nintendo,Standard,Yes,,Admin',
+            ].join('\n');
+            return new Response(csv, { status: 200 });
+          }
+          if (urlStr.includes('gid=238551450') && urlStr.includes('1LEIJU')) {
+            const csv = [
+              'Game Title,Region,Release Date,Card Type,Cart ID,Publisher,Editions,NS1 Compatible',
+              '1000xRESIST – Nintendo Switch 2 Edition,USA,2026-09-01,Game Card,,Fellow Traveller,Standard,Yes',
+            ].join('\n');
+            return new Response(csv, { status: 200 });
+          }
+          if (urlStr.includes('docs.google.com/spreadsheets')) {
+            return new Response('', { status: 200 });
+          }
+          return Response.json([]);
+        });
+
+        await syncWorkerNsCollectors(igdbEnv);
+        const promotedMetroid = db
+          .prepare(`SELECT title FROM games WHERE stable_id = 99612`)
+          .get() as { title: string };
+        expect(promotedMetroid.title).toBe(
+          'Metroid Prime 4: Beyond - Nintendo Switch 2 Edition',
+        );
+
+        const upgraded1000xRel = db
+          .prepare(
+            `SELECT verified_source, canonical_title FROM game_releases WHERE id = '99611-1'`,
+          )
+          .get() as { verified_source: string; canonical_title: string };
+        expect(upgraded1000xRel.verified_source).toBe('nscollectors_upcoming');
+        expect(upgraded1000xRel.canonical_title).toBe(
+          '1000xRESIST – Nintendo Switch 2 Edition',
+        );
+      } finally {
         fetchSpy.mockRestore();
       }
     });

@@ -28,6 +28,11 @@ import {
   buildCanonicalLinkerMatchKeys,
   buildStructuralTitleCandidates,
   parseComboCartConstituentTitles,
+  extractSeriesTitleStem,
+  parseSwitch2EditionTitle,
+  formatSwitch2EditionTitle,
+  normalizeSwitch2EditionTitle,
+  dedupeStutteredTitleEdition,
   generateEditionSplitCandidates,
   resolveEditionSplitWithCatalog,
   stripStructuralStoreFraming,
@@ -2246,6 +2251,140 @@ describe('Title Matching Strategies', () => {
           'Indigo 7: Quest for Love - PS VITA [PLAY EXCLUSIVES]',
         ),
       ).toBe('Indigo 7: Quest for Love');
+    });
+
+    it('normalizes Switch 2 Edition monikers under Option A, prevents bare Edition splits, dedupes stuttered subtitles, and extracts series stems', () => {
+      // Option A formatting across all separator styles and trailing expansions
+      expect(
+        normalizeSwitch2EditionTitle('1000xRESIST Nintendo Switch 2 Edition'),
+      ).toBe('1000xRESIST - Nintendo Switch 2 Edition');
+      expect(
+        normalizeSwitch2EditionTitle('1000xRESIST – Nintendo Switch 2 Edition'),
+      ).toBe('1000xRESIST - Nintendo Switch 2 Edition');
+      expect(
+        normalizeSwitch2EditionTitle('Go-Go Town! | Nintendo Switch 2 Edition'),
+      ).toBe('Go-Go Town! - Nintendo Switch 2 Edition');
+      expect(
+        normalizeSwitch2EditionTitle(
+          'Tamagotchi Plaza: Nintendo Switch 2 Edition',
+        ),
+      ).toBe('Tamagotchi Plaza - Nintendo Switch 2 Edition');
+      expect(
+        normalizeSwitch2EditionTitle(
+          'Sonic Racing: Crossworlds Switch 2 Edition',
+        ),
+      ).toBe('Sonic Racing: Crossworlds - Nintendo Switch 2 Edition');
+      expect(
+        normalizeSwitch2EditionTitle(
+          'Culdcept Begins -Nintendo Switch 2 Edition-',
+        ),
+      ).toBe('Culdcept Begins - Nintendo Switch 2 Edition');
+      expect(
+        normalizeSwitch2EditionTitle(
+          'Kuukiyomi 4: Consider It Nintendo Switch 2 Edition+',
+        ),
+      ).toBe('Kuukiyomi 4: Consider It - Nintendo Switch 2 Edition');
+      expect(
+        normalizeSwitch2EditionTitle(
+          'Super Mario Party Jamboree: Nintendo Switch 2 Edition + Jamboree TV',
+        ),
+      ).toBe(
+        'Super Mario Party Jamboree - Nintendo Switch 2 Edition + Jamboree TV',
+      );
+      expect(
+        normalizeSwitch2EditionTitle(
+          'Hello Kitty Island Adventure Nintendo Switch 2 Edition: Friendship Bundle',
+        ),
+      ).toBe(
+        'Hello Kitty Island Adventure - Nintendo Switch 2 Edition: Friendship Bundle',
+      );
+      expect(
+        normalizeSwitch2EditionTitle(
+          'A-Train Hajimaru Kankou Keikaku - Nintendo Switch 2 Edition - Guidebook Pack',
+        ),
+      ).toBe(
+        'A-Train Hajimaru Kankou Keikaku - Nintendo Switch 2 Edition - Guidebook Pack',
+      );
+      expect(
+        normalizeSwitch2EditionTitle(
+          'Demon Slayer -Kimetsu no Yaiba- The Hinokami Chronicles 2 + "Infinite Castle" Character Pass Nintendo Switch 2 Edition',
+        ),
+      ).toBe(
+        'Demon Slayer -Kimetsu no Yaiba- The Hinokami Chronicles 2 - Nintendo Switch 2 Edition + "Infinite Castle" Character Pass',
+      );
+      expect(
+        resolveCanonicalDisplayTitle(
+          '1000xRESIST Nintendo Switch 2 Edition',
+          '1000xResist',
+        ),
+      ).toBe('1000xResist - Nintendo Switch 2 Edition');
+      expect(
+        resolveCanonicalDisplayTitle(
+          'Hollow Knight: Silksong Nintendo Switch 2 Edition',
+          'Hollow Knight: Silksong',
+        ),
+      ).toBe('Hollow Knight: Silksong - Nintendo Switch 2 Edition');
+      expect(formatSwitch2EditionTitle('Hades II')).toBe(
+        'Hades II - Nintendo Switch 2 Edition',
+      );
+      expect(
+        parseSwitch2EditionTitle('Nintendo Switch 2 Welcome Tour'),
+      ).toBeNull();
+
+      // Prevents bare "Edition" emission and stranding "(Nintendo Switch 2) - Edition"
+      expect(
+        generateEditionSplitCandidates('Terranigma Nintendo Switch 2 Edition')
+          .map((c) => c.suffix)
+          .some((s) => /^Editions?$/i.test(s)),
+      ).toBe(false);
+      expect(
+        stripStructuralStoreFraming('Terranigma (Nintendo Switch 2) - Edition'),
+      ).toBe('Terranigma (Nintendo Switch 2) - Edition');
+
+      // Stuttered subtitle editions & pipe edition separators
+      expect(
+        dedupeStutteredTitleEdition(
+          'Wo Long: Fallen Dynasty - Fallen Dynasty Complete Edition',
+        ),
+      ).toBe('Wo Long: Fallen Dynasty - Complete Edition');
+      expect(
+        dedupeStutteredTitleEdition(
+          'Dead Cells: Return to Castlevania - Return to Castlevania Edition',
+        ),
+      ).toBe('Dead Cells: Return to Castlevania Edition');
+      expect(
+        dedupeStutteredTitleEdition('EA Sports FIFA 22 | Legacy Edition'),
+      ).toBe('EA Sports FIFA 22: Legacy Edition');
+      expect(
+        dedupeStutteredTitleEdition(
+          "Steven Universe: Save the Light | OK K.O.! Let's Play Heroes",
+        ),
+      ).toBe("Steven Universe: Save the Light | OK K.O.! Let's Play Heroes");
+
+      // Series fallback stem extraction
+      expect(
+        extractSeriesTitleStem('1000xResist - Nintendo Switch 2 Edition'),
+      ).toBe('1000xResist');
+      expect(extractSeriesTitleStem('Viractal |')).toBe('Viractal');
+      expect(
+        extractSeriesTitleStem(
+          'Octopath Traveler + Octopath Traveler II Bundle',
+        ),
+      ).toBe('Octopath Traveler');
+      expect(extractSeriesTitleStem('Watch Dogs 1+2 Double Pack')).toBe(
+        'Watch Dogs',
+      );
+      expect(
+        extractSeriesTitleStem(
+          'Subnautica + Subnautica Below Zero Double Pack',
+        ),
+      ).toBe('Subnautica');
+      expect(extractSeriesTitleStem('Remothered Remastered Double Pack')).toBe(
+        'Remothered',
+      );
+      expect(extractSeriesTitleStem("Tony Hawk's Pro Skater 3 + 4")).toBe(
+        "Tony Hawk's Pro Skater 3 + 4",
+      );
     });
   });
 });
